@@ -187,14 +187,15 @@ type TriageInput = { category?: string; subcategory?: string; impact?: string; u
 async function triagePlan(ctx: Ctx, t: TicketRow, input: TriageInput) {
   const patch: Record<string, unknown> = {};
   const lines: string[] = [];
-  const set = async (field: string, type: string, ref: string | undefined, label: string) => {
+  const set = async (field: string, type: string, ref: string | undefined, label: string, scope: { parentId?: string | null } = {}) => {
     if (!ref) return;
-    const o = (await resolveOption(ctx, type, ref))!;
+    const o = (await resolveOption(ctx, type, ref, { ticketType: t.type, ...scope }))!;
     patch[field] = o.id;
     lines.push(`${label} → ${o.label}`);
   };
+  // The classification resolves within the ticket type's slice; the leaf within the category being set (or the ticket's current one).
   await set('categoryId', 'ticket_category', input.category, 'category');
-  await set('subcategoryId', 'ticket_subcategory', input.subcategory, 'subcategory');
+  await set('subcategoryId', 'ticket_subcategory', input.subcategory, 'subcategory', { parentId: (patch.categoryId as string | undefined) ?? t.categoryId ?? null });
   await set('impactId', 'ticket_impact', input.impact, 'impact');
   await set('urgencyId', 'ticket_urgency', input.urgency, 'urgency');
   await set('priorityId', 'ticket_priority', input.priority, 'priority');

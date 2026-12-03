@@ -78,15 +78,24 @@ export const numParam = (params: ReportParams, key: string, fallback: number, mi
 /** `AND col = ANY(uuid[])` when ids are present. */
 export const inUuids = (col: SQL, ids: string[]) => (ids.length ? sql`AND ${col} = ANY(ARRAY[${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)}])` : EMPTY);
 
-/** Standard ticket label joins (aliases: pr, st, cat, cu, sv, asg, tm). */
+/** Standard ticket label joins (aliases: pr, st, cat, root, cu, sv, asg, tm); `root` is the category's classification root. */
 export const ticketJoins = sql`
   LEFT JOIN config_options pr ON pr.id = t.priority_id
   LEFT JOIN config_options st ON st.id = t.status_id
   LEFT JOIN config_options cat ON cat.id = t.category_id
+  LEFT JOIN config_options root ON root.id = cat.parent_id
   LEFT JOIN customers cu ON cu.id = t.customer_id
   LEFT JOIN services sv ON sv.id = t.service_id
   LEFT JOIN users asg ON asg.id = t.assignee_id
   LEFT JOIN teams tm ON tm.id = t.assigned_team_id`;
+
+/** "Root › Category" over the `cat` and `root` aliases (null without a category), so two catalogs of one name never read alike in a report. */
+export const CATEGORY_PATH = sql`CASE WHEN cat.id IS NULL THEN NULL ELSE concat_ws(' › ', root.label, cat.label) END`;
+/** The classification root's label (the category's own when it has no parent), the default grouping of every "by category" chart. */
+export const ROOT_LABEL = sql`coalesce(root.label, cat.label)`;
+/** Reports that break tickets down by classification offer the root (default) or the category. */
+export const classificationLevelParam = { key: 'classificationLevel', label: 'Classification level', type: 'select' as const, options: [{ value: 'root', label: 'Service area' }, { value: 'category', label: 'Category' }], default: 'root' };
+export const classificationLevel = (p: ReportParams): 'root' | 'category' => (strParam(p, 'classificationLevel') === 'category' ? 'category' : 'root');
 
 export const minutesBetween = (a: SQL, b: SQL) => sql`round((EXTRACT(EPOCH FROM (${a} - ${b})) / 60)::numeric, 1)`;
 

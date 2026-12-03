@@ -65,7 +65,7 @@ export const genericAdapter: IntegrationAdapter = {
     occurredAt: '2026-10-02T14:03:12Z',
     tags: ['storage'],
   },
-  defaultRules: { domain: 'noc', defaultCategoryKey: 'availability', titleTemplate: '{{host}}: {{message}}' },
+  defaultRules: { domain: 'noc', defaultCategoryKey: 'managed_hosting__server_infrastructure_incident', titleTemplate: '{{host}}: {{message}}' },
   docs: `### Generic webhook
 
 POST a JSON object (or an array of objects) to \`{{webhookUrl}}\` with the header \`X-API-Key: {{apiKey}}\` (or \`?key={{apiKey}}\`).

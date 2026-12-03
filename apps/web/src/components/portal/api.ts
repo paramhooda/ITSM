@@ -143,6 +143,8 @@ export interface PortalTicket {
   impact: OptionLabel | null;
   urgency: OptionLabel | null;
   category: OptionLabel | null;
+  /** "Service area › Category", so the badge never reads "DNS Incident" without its area. */
+  pathLabel?: string | null;
   site: { id: string; name: string; code: string } | null;
   service: { id: string; name: string; key: string } | null;
   requester: { id: string; name: string } | null;

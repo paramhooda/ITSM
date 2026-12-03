@@ -183,6 +183,13 @@
       "when": 1793200000000,
       "tag": "0025_sla_pause_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1793300000000,
+      "tag": "0026_catalog_defaults",
+      "breakpoints": true
     }
   ]
 }

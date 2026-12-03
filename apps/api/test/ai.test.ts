@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 import { withSystem, closeDb, schema } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
@@ -48,7 +48,8 @@ beforeAll(async () => {
     const [u] = await tx.insert(schema.users).values({ email: `ai-customer-${S}@test.local`, name: 'AI Portal User', userType: 'customer', customerId: ca!.id, status: 'active' }).returning({ id: schema.users.id });
     ids.userA = u!.id;
     await tx.insert(schema.userRoles).values({ userId: u!.id, roleId: role!.id });
-    const [cat] = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(eq(schema.configOptions.key, 'backup')).limit(1);
+    // The loaded catalog a backup incident classifies under (Backup & Recovery › Backup Incident).
+    const [cat] = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_category'), eq(schema.configOptions.key, 'backup_recovery__backup_incident'))).limit(1);
     ids.backupCat = cat?.id ?? '';
   });
   admin = await principalFor('admin@msp.local');
@@ -204,16 +205,17 @@ describe('AI-assisted ITSM fallbacks (provider disabled)', () => {
     expect(res.suggestionId).toMatch(/[0-9a-f-]{36}/);
   });
 
-  it('classify uses keyword heuristics and the priority matrix', async () => {
+  it('classify uses the label heuristic over the loaded tree and the priority matrix', async () => {
     const res = await asAdmin((ctx) => sug.classify(ctx, ticketIds[0]!));
     expect(res.aiGenerated).toBe(false);
-    expect(res.categoryKey).toBe('backup');
-    expect(res.subcategoryKey).toBe('job_failure');
+    expect(res.categoryKey).toBe('backup_recovery__backup_incident');
+    expect(res.labels.subcategory).toBe('Backup Job Failure');
+    expect(res.labels.path).toBe('Backup & Recovery › Backup Incident › Backup Job Failure');
     expect(res.impactKey).toBe('high');
     expect(res.priorityKey).toBeTruthy();
     expect(res.confidence).toBeGreaterThan(0);
     const draft = await asAdmin((ctx) => sug.classifyDraft(ctx, { title: 'Cannot login, password reset needed for one user', description: 'no rush' }));
-    expect(draft.categoryKey).toBe('access');
+    expect(draft.categoryKey).toBe('end_user_computing__user_authentication_incident');
     expect(draft.urgencyKey).toBe('low');
   });
 

@@ -9,6 +9,7 @@ import { applySlas, markAcknowledged, slaSummary, worstSla } from '@/modules/sla
 import type { RiskLevel } from '@/modules/sla/risk';
 import type { Sentiment } from '@/modules/ai/sentiment';
 import { nextTicketNumber } from './numbers';
+import { ticketPathLabels } from './classification';
 import { classifyScope, contractForTicket } from './scope';
 import { evaluateAssignment } from './assignment';
 import { declareCore } from './major';
@@ -327,6 +328,7 @@ export async function getTicket(ctx: Ctx, id: string) {
   const [catalogItem] = t.catalogItemId ? await ctx.tx.select({ id: schema.catalogItems.id, name: schema.catalogItems.name, formSchema: schema.catalogItems.formSchema, fulfilmentInstructions: schema.catalogItems.fulfilmentInstructions }).from(schema.catalogItems).where(eq(schema.catalogItems.id, t.catalogItemId)).limit(1) : [];
   const [parent] = t.parentTicketId ? await ctx.tx.select({ id: schema.tickets.id, number: schema.tickets.number, title: schema.tickets.title }).from(schema.tickets).where(eq(schema.tickets.id, t.parentTicketId)).limit(1) : [];
 
+  const [path] = await ticketPathLabels(ctx.tx, [{ categoryId: t.categoryId, subcategoryId: t.subcategoryId }]);
   const slas = await slaSummary(ctx.tx, t.id);
   const policyIds = [...new Set([...slas.map((s) => s.policyId), t.slaPolicyId, contract?.slaPolicyId].filter((x): x is string => !!x))];
   const policies = policyIds.length ? await ctx.tx.select({ id: schema.slaPolicies.id, name: schema.slaPolicies.name }).from(schema.slaPolicies).where(inArray(schema.slaPolicies.id, policyIds)) : [];
@@ -360,6 +362,9 @@ export async function getTicket(ctx: Ctx, id: string) {
     urgency: toLabel(opts.get(t.urgencyId ?? '')),
     category: toLabel(opts.get(t.categoryId ?? '')),
     subcategory: toLabel(opts.get(t.subcategoryId ?? '')),
+    /** The classification root (the category's parent, or the category itself when it has none) and the full "Root › Category › Leaf" label. */
+    root: path.rootId ? { id: path.rootId, label: path.rootLabel } : null,
+    pathLabel: path.pathLabel,
     source: toLabel(opts.get(t.sourceId ?? '')),
     securitySeverity: toLabel(opts.get(t.securitySeverityId ?? '')),
     resolutionCode: toLabel(opts.get(t.resolutionCodeId ?? '')),

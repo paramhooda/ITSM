@@ -11,7 +11,7 @@ import { reloadTicket, systemCtx } from '@/modules/tickets/common';
 import type { CreateTicketInput } from '@/modules/tickets/schemas';
 import { addWorkingMinutes, CALENDAR_24X7, type CalendarDef } from '@/lib/calendar';
 import { calendarOf } from '@/modules/sla/engine';
-import { ctxFor, integrationPrincipal, principalOf, user, type DemoCi, type DemoCustomer, type DemoSite, type DemoState } from './state';
+import { ctxFor, integrationPrincipal, principalOf, user, type ClassificationRef, type DemoCi, type DemoCustomer, type DemoSite, type DemoState } from './state';
 import { findEntitlement } from './contracts';
 import { backdateRuns, rewriteSla, type Phase, type TicketRun, type Timeline } from './backdate';
 import { INCIDENT_TEMPLATES, REQUEST_TEMPLATES, PROBLEM_TEMPLATES, CHANGE_TEMPLATES, type IncidentTemplate, type RequestTemplate, type ProblemTemplate, type ChangeTemplate, type Vars } from './ticket-templates';
@@ -34,8 +34,8 @@ interface Plan {
   request?: RequestTemplate;
   problem?: ProblemTemplate;
   change?: ChangeTemplate;
-  categoryKey: string | null;
-  subcategoryKey: string | null;
+  /** The classification resolved from the template's label path (`refs.classification`); null for requests, which classify through the catalog item. */
+  classification: ClassificationRef | null;
   serviceKey: string | null;
   impactKey: string;
   urgencyKey: string;
@@ -68,11 +68,18 @@ const LEVELS = ['high', 'medium', 'low'];
 const TEAM_OF_DOMAIN: Record<string, string> = { noc: 'noc', soc: 'soc', amc: 'field', service_desk: 'service_desk', general: 'service_desk' };
 const MANAGER_OF_TEAM: Record<string, string> = { noc: 'rajesh', soc: 'sneha', field: 'ananya', service_desk: 'ananya', cloud: 'rajesh' };
 
-function assigneeFor(rng: Rng, teamKey: string, categoryKey: string | null, cust: DemoCustomer): string {
+/** Service areas worked by the cloud team rather than the NOC. */
+const CLOUD_ROOTS = new Set(['azure_cloud', 'aws_cloud', 'public_cloud']);
+/** Service areas whose changes are physical work for the field team. */
+const FIELD_ROOTS = new Set(['hardware', 'power_electrical', 'dc_facilities', 'dc_colocation', 'amc_field']);
+const isCloud = (c: ClassificationRef | null) => !!c && CLOUD_ROOTS.has(c.rootKey);
+const isFieldWork = (c: ClassificationRef | null) => !!c && FIELD_ROOTS.has(c.rootKey);
+
+function assigneeFor(rng: Rng, teamKey: string, cls: ClassificationRef | null, cust: DemoCustomer): string {
   switch (teamKey) {
     case 'noc':
-      if (['network', 'connectivity'].includes(categoryKey ?? '')) return rng.weighted([['priya', 0.7], ['arjun', 0.15], ['deepak', 0.15]]);
-      if (['virtualization', 'cloud'].includes(categoryKey ?? '')) return rng.weighted([['deepak', 0.7], ['arjun', 0.3]]);
+      if (cls?.rootKey === 'network') return rng.weighted([['priya', 0.7], ['arjun', 0.15], ['deepak', 0.15]]);
+      if (isCloud(cls) || cls?.rootKey === 'virtualization' || cls?.categoryKey === 'managed_hosting__virtualization_incident') return rng.weighted([['deepak', 0.7], ['arjun', 0.3]]);
       return rng.weighted([['arjun', 0.6], ['priya', 0.15], ['deepak', 0.25]]);
     case 'cloud':
       return 'deepak';
@@ -133,6 +140,8 @@ function buildPlans(state: DemoState): Plan[] {
   const { rng, now } = state;
   const plans: Plan[] = [];
   let seq = 0;
+  /** Request templates drawn so far; every template is used at least once (see the requests loop). */
+  const seenRequestTemplates = new Set<string>();
   for (const cust of state.customers) {
     const n = Math.round((TOTAL * (CUSTOMER_WEIGHTS[cust.key] ?? 5)) / 100);
     const problems = Math.max(1, Math.round(n * 0.07));
@@ -170,9 +179,10 @@ function buildPlans(state: DemoState): Plan[] {
     const covered = new Set(cust.contracts.filter((c) => ['active', 'expiring'].includes(c.status) && c.startDate <= isoDate(now) && c.endDate >= isoDate(now)).flatMap((c) => c.serviceKeys));
     const weighted = INCIDENT_TEMPLATES.map((t): [IncidentTemplate, number] => {
       let w = t.weight;
+      const cls = state.refs.classification(t.path);
       if (t.domain === 'soc') w *= cust.domains.soc ? 3 : 0.06;
       if (t.domain === 'amc') w *= cust.domains.amc ? 1 : 0.08;
-      if (t.categoryKey === 'cloud') w *= cust.domains.cloud ? 2 : 0;
+      if (isCloud(cls)) w *= cust.domains.cloud ? 2 : 0;
       if (t.domain === 'service_desk') w *= cust.domains.eus ? 2.2 : 0.12;
       if (t.key === 'store_switch_replace') w *= cust.key === 'apex' ? 3 : 0.3;
       // Work mostly lands on services the customer actually buys; a few out-of-scope requests remain realistic.
@@ -181,6 +191,7 @@ function buildPlans(state: DemoState): Plan[] {
     }).filter(([, w]) => w > 0);
     for (let i = 0; i < incidents; i++) {
       const t = rng.weighted(weighted);
+      const cls = state.refs.classification(t.path);
       const site = pickSite(rng, cust, t.domain === 'amc' && amc?.siteKeys.length ? amc.siteKeys : null);
       const ci = pickCi(rng, cust, site, t.ciTypes);
       const effectiveSite = ci?.siteKey ? cust.sites.find((s) => s.key === ci.siteKey)! : site;
@@ -192,15 +203,15 @@ function buildPlans(state: DemoState): Plan[] {
       const open = rng.chance(0.1);
       const anyHour = sourceKey === 'monitoring' || sourceKey === 'siem' || priorityKey === 'p1';
       const createdAt = sampleCreatedAt(rng, now, open, anyHour, worksWeekends);
-      let teamKey = t.categoryKey === 'cloud' ? 'cloud' : TEAM_OF_DOMAIN[t.domain]!;
+      let teamKey = isCloud(cls) ? 'cloud' : TEAM_OF_DOMAIN[t.domain]!;
       if (teamKey === 'field' && !cust.fieldEngineerKeys.length) teamKey = 'noc';
       const outcome: Outcome = !open ? 'resolved' : rng.weighted([['new', 0.15], ['in_progress', 0.6], ['pending_customer', t.pendingVendor ? 0.1 : 0.2], ['pending_vendor', t.pendingVendor ? 0.15 : 0.05]]);
-      const assigneeKey = outcome === 'new' ? null : assigneeFor(rng, teamKey, t.categoryKey, cust);
-      const creator: Actor = req.creator.kind === 'msp' && req.creator.key === '__assignee__' ? { kind: 'msp', key: assigneeKey ?? assigneeFor(rng, teamKey, t.categoryKey, cust) } : req.creator;
+      const assigneeKey = outcome === 'new' ? null : assigneeFor(rng, teamKey, cls, cust);
+      const creator: Actor = req.creator.kind === 'msp' && req.creator.key === '__assignee__' ? { kind: 'msp', key: assigneeKey ?? assigneeFor(rng, teamKey, cls, cust) } : req.creator;
       const vars = varsFor(rng, cust, effectiveSite, ci, req.name, createdAt);
       plans.push({
         key: `inc-${++seq}`, type: 'incident', cust, site: effectiveSite, ci, vars, incident: t,
-        categoryKey: t.categoryKey, subcategoryKey: t.subcategoryKey ?? null, serviceKey: t.serviceKey,
+        classification: cls, serviceKey: t.serviceKey,
         impactKey: t.impact, urgencyKey: urgency, priorityKey, sourceKey, creator,
         requesterContactId: req.contactId, requesterUserId: req.userId, teamKey, assigneeKey, managerKey: MANAGER_OF_TEAM[teamKey]!,
         assignedAtCreation: creator.kind === 'msp' && !!assigneeKey && rng.chance(0.65),
@@ -211,7 +222,12 @@ function buildPlans(state: DemoState): Plan[] {
 
     // ------------------------------------------------------------ requests
     for (let i = 0; i < requests; i++) {
-      const t = rng.weighted(REQUEST_TEMPLATES.map((r): [RequestTemplate, number] => [r, (r.key === 'maintenance_window' && !cust.domains.amc ? 0.2 : r.weight) * (r.serviceKey && !covered.has(r.serviceKey) ? 0.12 : 1)]));
+      // Every request template appears at least once across the demo, so each Workplace form (the new-joiner start date, the
+      // certificate expiry, the maintenance window) has a filled example whatever the draw sequence: a customer that buys the
+      // template's service takes the templates not yet seen before drawing by weight.
+      const owed = REQUEST_TEMPLATES.find((r) => !seenRequestTemplates.has(r.key) && (!r.serviceKey || covered.has(r.serviceKey)));
+      const t = owed ?? rng.weighted(REQUEST_TEMPLATES.map((r): [RequestTemplate, number] => [r, (r.key === 'maintenance_window' && !cust.domains.amc ? 0.2 : r.weight) * (r.serviceKey && !covered.has(r.serviceKey) ? 0.12 : 1)]));
+      seenRequestTemplates.add(t.key);
       const site = pickSite(rng, cust, null);
       const ci = pickCi(rng, cust, site, t.catalogKey === 'config_change' ? ['firewall', 'network_switch'] : t.catalogKey === 'certificate_renewal' ? ['application'] : []);
       const sourceKey = rng.weighted(t.sources.map(([k, w]): [string, number] => [k, w]));
@@ -224,11 +240,11 @@ function buildPlans(state: DemoState): Plan[] {
       const teamKey = svc?.teamKey ?? 'service_desk';
       const outcome: Outcome = !open ? 'resolved' : rng.weighted([['new', 0.25], ['in_progress', 0.6], ['pending_customer', 0.15]]);
       const approvalDecision = hasApproval ? (open && rng.chance(0.4) ? 'pending' : rng.chance(0.08) ? 'rejected' : 'approved') : null;
-      const assigneeKey = outcome === 'new' || approvalDecision === 'pending' || approvalDecision === 'rejected' ? null : assigneeFor(rng, teamKey, svc?.categoryKey ?? null, cust);
+      const assigneeKey = outcome === 'new' || approvalDecision === 'pending' || approvalDecision === 'rejected' ? null : assigneeFor(rng, teamKey, svc?.classification ?? null, cust);
       const vars = varsFor(rng, cust, site, ci, req.name, createdAt);
       plans.push({
         key: `req-${++seq}`, type: 'request', cust, site, ci, vars, request: t,
-        categoryKey: null, subcategoryKey: null, serviceKey: t.serviceKey, impactKey: 'low', urgencyKey: 'medium', priorityKey: 'p4', sourceKey,
+        classification: null, serviceKey: t.serviceKey, impactKey: 'low', urgencyKey: 'medium', priorityKey: 'p4', sourceKey,
         creator: req.creator.kind === 'msp' && req.creator.key === '__assignee__' ? { kind: 'msp', key: 'rohan' } : req.creator, requesterContactId: req.contactId, requesterUserId: req.userId,
         teamKey, assigneeKey, managerKey: MANAGER_OF_TEAM[teamKey]!, assignedAtCreation: false,
         createdAt, outcome, responseMet: rng.chance(0.92), resolutionMet: rng.chance(0.94), workNotes: rng.weighted([[0, 0.3], [1, 0.5], [2, 0.2]]), reopen: false, customerComment: req.creator.kind === 'portal' && rng.chance(0.3),
@@ -247,7 +263,8 @@ function buildPlans(state: DemoState): Plan[] {
       const effectiveSite = ci?.siteKey ? cust.sites.find((s) => s.key === ci.siteKey)! : site;
       const open = rng.chance(0.3);
       const createdAt = sampleCreatedAt(rng, now, false, false, false);
-      const assigneeKey = assigneeFor(rng, 'noc', t.categoryKey, cust);
+      const cls = state.refs.classification(t.path);
+      const assigneeKey = assigneeFor(rng, 'noc', cls, cust);
       const vars = varsFor(rng, cust, effectiveSite, ci, cust.contacts.find((c) => c.isPrimary)!.name, createdAt);
       const problemStageFor = (isOpen: boolean): Plan['problemStage'] => {
         if (!isOpen) return 'resolved';
@@ -258,7 +275,7 @@ function buildPlans(state: DemoState): Plan[] {
       };
       plans.push({
         key: `prb-${++seq}`, type: 'problem', cust, site: effectiveSite, ci, vars, problem: t,
-        categoryKey: t.categoryKey, subcategoryKey: t.subcategoryKey ?? null, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: 'medium', priorityKey: 'p3', sourceKey: 'engineer',
+        classification: cls, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: 'medium', priorityKey: 'p3', sourceKey: 'engineer',
         creator: { kind: 'msp', key: assigneeKey }, requesterContactId: null, requesterUserId: null, teamKey: 'noc', assigneeKey, managerKey: 'rajesh', assignedAtCreation: true,
         createdAt, outcome: open ? 'in_progress' : 'resolved', responseMet: true, resolutionMet: true, workNotes: 1, reopen: false, customerComment: false,
         approvalDecision: null, changeStage: null, problemStage: problemStageFor(open), title: t.title(vars),
@@ -273,13 +290,14 @@ function buildPlans(state: DemoState): Plan[] {
       const effectiveSite = ci?.siteKey ? cust.sites.find((s) => s.key === ci.siteKey)! : site;
       const open = rng.chance(0.3);
       const createdAt = sampleCreatedAt(rng, now, open, false, false);
-      const assigneeKey = assigneeFor(rng, t.categoryKey === 'hardware' ? 'field' : 'noc', t.categoryKey, cust);
+      const cls = state.refs.classification(t.path);
+      const assigneeKey = assigneeFor(rng, isFieldWork(cls) ? 'field' : 'noc', cls, cust);
       const stage: Plan['changeStage'] = open ? rng.weighted([['draft', 0.15], ['awaiting', 0.35], ['scheduled', 0.35], ['implementing', 0.15]]) : rng.weighted([['implemented', 0.82], ['failed', 0.08], ['rejected', 0.1]]);
       const vars = varsFor(rng, cust, effectiveSite, ci, cust.contacts.find((c) => c.isPrimary)!.name, createdAt);
       plans.push({
         key: `chg-${++seq}`, type: 'change', cust, site: effectiveSite, ci, vars, change: t,
-        categoryKey: t.categoryKey, subcategoryKey: null, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: t.changeType === 'emergency' ? 'high' : 'low', priorityKey: t.changeType === 'emergency' ? 'p2' : 'p4', sourceKey: 'engineer',
-        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: cust.contacts.find((c) => c.isPrimary)!.id, requesterUserId: null, teamKey: t.categoryKey === 'hardware' && cust.fieldEngineerKeys.length ? 'field' : 'noc', assigneeKey, managerKey: 'rajesh', assignedAtCreation: true,
+        classification: cls, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: t.changeType === 'emergency' ? 'high' : 'low', priorityKey: t.changeType === 'emergency' ? 'p2' : 'p4', sourceKey: 'engineer',
+        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: cust.contacts.find((c) => c.isPrimary)!.id, requesterUserId: null, teamKey: isFieldWork(cls) && cust.fieldEngineerKeys.length ? 'field' : 'noc', assigneeKey, managerKey: 'rajesh', assignedAtCreation: true,
         createdAt, outcome: open ? 'in_progress' : 'resolved', responseMet: true, resolutionMet: true, workNotes: 1, reopen: false, customerComment: false,
         approvalDecision: null, changeStage: stage, problemStage: null, title: t.title(vars),
       });
@@ -479,8 +497,8 @@ class Runner {
       serviceId: svc?.id ?? null,
       title: plan.title,
       description: '',
-      categoryId: plan.categoryKey ? refs.option('ticket_category', plan.categoryKey) : null,
-      subcategoryId: plan.subcategoryKey ? refs.option('ticket_subcategory', plan.subcategoryKey) : null,
+      categoryId: plan.classification?.categoryId ?? null,
+      subcategoryId: plan.classification?.subcategoryId ?? null,
       impactId: refs.option('ticket_impact', plan.impactKey),
       urgencyId: refs.option('ticket_urgency', plan.urgencyKey),
       sourceId: creatorIsPortal ? null : refs.option('ticket_source', plan.sourceKey),
@@ -890,7 +908,7 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
     return r.result(ticket, tl);
   }
   const endAt = addMinutes(implAt, duration);
-  await r.workNotesAndTime(ticket.id, assignee, [addMinutes(implAt, Math.round(duration / 2))], [() => 'Implementation in progress per plan; pre-checks complete, backup taken.'], t.categoryKey === 'hardware');
+  await r.workNotesAndTime(ticket.id, assignee, [addMinutes(implAt, Math.round(duration / 2))], [() => 'Implementation in progress per plan; pre-checks complete, backup taken.'], isFieldWork(plan.classification));
   times.push(endAt);
   r.mark(endAt);
   if (stage === 'failed') {
@@ -958,7 +976,7 @@ async function linkTickets(state: DemoState, tx: Tx, plans: Plan[]) {
   const incidentsOf = (custKey: string) => plans.filter((p) => p.type === 'incident' && p.cust.key === custKey && reg.has(p.key));
   for (const prb of plans.filter((p) => p.type === 'problem')) {
     const related = incidentsOf(prb.cust.key).filter((p) => prb.problem!.relatedIncidentKeys.includes(p.incident!.key) && Math.abs(p.createdAt.getTime() - prb.createdAt.getTime()) < 45 * DAY);
-    const fallback = incidentsOf(prb.cust.key).filter((p) => p.categoryKey === prb.categoryKey);
+    const fallback = incidentsOf(prb.cust.key).filter((p) => p.classification?.categoryId === prb.classification?.categoryId);
     const pool = related.length ? related : fallback;
     for (const inc of rng.sample(pool, Math.min(3, pool.length))) await addLink(inc.key, prb.key, 'problem_of');
     // the problem's related incidents become children for navigation
@@ -1047,7 +1065,7 @@ export async function seedTickets(state: DemoState) {
         try {
           const run = await runPlan(state, tx, plan);
           runs.push(run);
-          state.tickets.set(plan.key, { id: run.ticketId, number: run.number, customerKey: plan.cust.key, type: plan.type, createdAt: plan.createdAt, title: plan.title, categoryKey: plan.categoryKey ?? '', ciId: plan.ci?.id ?? null, siteKey: plan.site?.key ?? null, resolvedAt: run.tl.resolvedAt, open: !run.tl.resolvedAt && !run.tl.cancelledAt, priorityKey: plan.priorityKey, templateKey: plan.problem?.key });
+          state.tickets.set(plan.key, { id: run.ticketId, number: run.number, customerKey: plan.cust.key, type: plan.type, createdAt: plan.createdAt, title: plan.title, rootKey: plan.classification?.rootKey ?? '', categoryKey: plan.classification?.categoryKey ?? '', ciId: plan.ci?.id ?? null, siteKey: plan.site?.key ?? null, resolvedAt: run.tl.resolvedAt, open: !run.tl.resolvedAt && !run.tl.cancelledAt, priorityKey: plan.priorityKey, templateKey: plan.incident?.key ?? plan.problem?.key ?? plan.change?.key ?? plan.request?.key });
         } catch (err) {
           logger.error({ err, plan: plan.key, title: plan.title, type: plan.type, customer: plan.cust.key }, 'demo ticket failed');
           throw err;

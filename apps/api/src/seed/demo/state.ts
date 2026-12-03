@@ -7,11 +7,35 @@ import type { Principal } from '@/core/principal';
 import { Rng } from './rng';
 import { INDIA_HOLIDAY_CALENDAR, UK_HOLIDAY_CALENDAR } from '../holidays';
 
+/** A node of the classification tree resolved by its label path. */
+export interface ClassificationRef {
+  /** The deepest node named (a root, a category or a leaf). */
+  id: string;
+  rootId: string;
+  /** The root option key (`network`, `security_soc`), for the demo heuristics that group by service area. */
+  rootKey: string;
+  /** The `ticket_category` option key (`network__switch_incident`), null when the path names a root only. */
+  categoryKey: string | null;
+  /** The `ticket_category` id, null when the path names a root only. */
+  categoryId: string | null;
+  /** The `ticket_subcategory` id, null unless the path goes to a leaf. */
+  subcategoryId: string | null;
+  pathLabel: string;
+}
+
 /** Resolved ids of configuration data created by the default seed. */
 export interface Refs {
   option(type: string, key: string): string;
   optionRow(type: string, key: string): typeof schema.configOptions.$inferSelect;
   optionsOf(type: string): (typeof schema.configOptions.$inferSelect)[];
+  /**
+   * A classification node by its label path over the active loaded tree:
+   * `['Network']` (a root, for scope items), `['Network', 'Firewall Incident']`
+   * (a category) or `['Network', 'Firewall Incident', 'Firewall Down']` (a leaf).
+   * Labels match case-insensitively; a path that names an inactive copy (the
+   * Q10 duplicates) or nothing throws `default seed missing classification "…"`.
+   */
+  classification(path: string[]): ClassificationRef;
   team(key: string): string;
   role(key: string): string;
   ciType(key: string): string;
@@ -137,7 +161,8 @@ export interface DemoService {
   name: string;
   domain: string;
   teamKey: string;
-  categoryKey: string | null;
+  /** The service's default ticket classification (a category on the incident tree), null for services without one. */
+  classification: ClassificationRef | null;
 }
 
 export interface DemoState {
@@ -151,8 +176,8 @@ export interface DemoState {
   customers: DemoCustomer[];
   services: Map<string, DemoService>;
   counts: Record<string, number>;
-  /** Ticket ids by plan key, filled by the ticket phase. */
-  tickets: Map<string, { id: string; number: string; customerKey: string; type: string; createdAt: Date; title: string; categoryKey: string; ciId: string | null; siteKey: string | null; resolvedAt: Date | null; open: boolean; priorityKey: string; templateKey?: string }>;
+  /** Ticket ids by plan key, filled by the ticket phase; `rootKey`/`categoryKey` are the classification option keys (empty when unclassified), `templateKey` the demo template. */
+  tickets: Map<string, { id: string; number: string; customerKey: string; type: string; createdAt: Date; title: string; rootKey: string; categoryKey: string; templateKey?: string; ciId: string | null; siteKey: string | null; resolvedAt: Date | null; open: boolean; priorityKey: string }>;
   /** Field visit ids created by the field phase. */
   visits: { id: string; number: string; customerKey: string; ticketId: string | null }[];
   /** Knowledge article ids by key. */
@@ -240,10 +265,33 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
     if (v === undefined) throw new Error(`default seed missing ${what} "${key}"`);
     return v;
   };
+  const TREE = ['ticket_service_area', 'ticket_category', 'ticket_subcategory'];
+  const classificationCache = new Map<string, ClassificationRef>();
+  const classification = (path: string[]): ClassificationRef => {
+    const pathLabel = path.join(' › ');
+    const cached = classificationCache.get(pathLabel);
+    if (cached) return cached;
+    if (!path.length || path.length > TREE.length) throw new Error(`default seed missing classification "${pathLabel}" (a path names a root, a category or a leaf)`);
+    let parentId: string | null = null;
+    const nodes: (typeof options)[number][] = [];
+    path.forEach((label, depth) => {
+      const want = label.trim().toLowerCase();
+      const candidates = (byType.get(TREE[depth]!) ?? []).filter((o) => o.label.trim().toLowerCase() === want && (depth === 0 ? true : o.parentId === parentId));
+      const active = candidates.filter((o) => o.isActive);
+      if (!active.length) throw new Error(`default seed missing classification "${pathLabel}"${candidates.length ? ' (only an inactive copy exists)' : ''}`);
+      if (active.length > 1) throw new Error(`default seed classification "${pathLabel}" is ambiguous at "${label}" (${active.map((o) => o.key).join(', ')})`);
+      nodes.push(active[0]!);
+      parentId = active[0]!.id;
+    });
+    const ref: ClassificationRef = { id: nodes[nodes.length - 1]!.id, rootId: nodes[0]!.id, rootKey: nodes[0]!.key, categoryKey: nodes[1]?.key ?? null, categoryId: nodes[1]?.id ?? null, subcategoryId: nodes[2]?.id ?? null, pathLabel };
+    classificationCache.set(pathLabel, ref);
+    return ref;
+  };
   return {
     option: (type, key) => need(byTypeKey, `${type}:${key}`, 'option').id,
     optionRow: (type, key) => need(byTypeKey, `${type}:${key}`, 'option'),
     optionsOf: (type) => byType.get(type) ?? [],
+    classification,
     team: (key) => need(teams, key, 'team'),
     role: (key) => need(roles, key, 'role'),
     ciType: (key) => need(ciTypes, key, 'CI type'),

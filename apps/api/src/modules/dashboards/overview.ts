@@ -120,7 +120,8 @@ const DIMENSIONS = {
   engineer: { id: sql`asg.id`, label: sql`coalesce(asg.name, 'Unassigned')`, join: sql`LEFT JOIN users asg ON asg.id = t.assignee_id` },
   service: { id: sql`sv.id`, label: sql`coalesce(sv.name, 'No service')`, join: sql`LEFT JOIN services sv ON sv.id = t.service_id` },
   customer: { id: sql`cu.id`, label: sql`coalesce(cu.name, 'No customer')`, join: sql`LEFT JOIN customers cu ON cu.id = t.customer_id` },
-  category: { id: sql`cat.id`, label: sql`coalesce(cat.label, 'Uncategorised')`, join: sql`LEFT JOIN config_options cat ON cat.id = t.category_id` },
+  // The classification root (the category's parent, or the category itself when it has none); `openLoad` adds the categories as `children`.
+  category: { id: sql`coalesce(root.id, cat.id)`, label: sql`coalesce(root.label, cat.label, 'Uncategorised')`, join: sql`LEFT JOIN config_options cat ON cat.id = t.category_id LEFT JOIN config_options root ON root.id = cat.parent_id` },
   site: { id: sql`si.id`, label: sql`coalesce(si.name, 'No site')`, join: sql`LEFT JOIN sites si ON si.id = t.site_id` },
 } as const;
 export type LoadDimension = keyof typeof DIMENSIONS;
@@ -131,6 +132,8 @@ export interface LoadRow {
   open: number;
   breached: number;
   atRisk: number;
+  /** The category dimension only: the categories under the root, largest first (each a `categoryId` door like the root). */
+  children?: LoadRow[];
 }
 
 /** Open tickets now grouped by one dimension (the "who carries the load" panel), the shared SLA vocabulary on each row, largest first; every row, so the web can fold the tail into a true "Other". */
@@ -139,7 +142,15 @@ export async function openLoad(ctx: Ctx, by: LoadDimension, cond: ReturnType<typ
   const rows = await q<Row>(ctx, sql`
     SELECT ${dim.id}::text AS id, ${dim.label} AS label, count(*)::int AS open, count(*) FILTER (WHERE ${BREACHED})::int AS breached, count(*) FILTER (WHERE ${AT_RISK})::int AS at_risk
     FROM tickets t ${dim.join} WHERE ${openCond()} ${cond} GROUP BY 1, 2 ORDER BY open DESC, label`);
-  return rows.map((r) => ({ id: r.id === null || r.id === undefined ? null : String(r.id), label: String(r.label), open: num(r.open), breached: num(r.breached), atRisk: num(r.at_risk) }));
+  const out: LoadRow[] = rows.map((r) => ({ id: r.id === null || r.id === undefined ? null : String(r.id), label: String(r.label), open: num(r.open), breached: num(r.breached), atRisk: num(r.at_risk) }));
+  if (by !== 'category') return out;
+  // The drill-down: the categories of each root (a parentless category is its own root and gets no children).
+  const cats = await q<Row>(ctx, sql`
+    SELECT cat.parent_id::text AS root_id, cat.id::text AS id, cat.label, count(*)::int AS open, count(*) FILTER (WHERE ${BREACHED})::int AS breached, count(*) FILTER (WHERE ${AT_RISK})::int AS at_risk
+    FROM tickets t JOIN config_options cat ON cat.id = t.category_id WHERE cat.parent_id IS NOT NULL AND ${openCond()} ${cond} GROUP BY cat.parent_id, cat.id, cat.label ORDER BY open DESC, cat.label`);
+  const byRoot = new Map<string, LoadRow[]>();
+  for (const c of cats) byRoot.set(String(c.root_id), [...(byRoot.get(String(c.root_id)) ?? []), { id: String(c.id), label: String(c.label), open: num(c.open), breached: num(c.breached), atRisk: num(c.at_risk) }]);
+  return out.map((r) => ({ ...r, children: r.id ? byRoot.get(r.id) ?? [] : [] }));
 }
 
 export interface DeskDay {

@@ -112,35 +112,24 @@ function fallbackSummary(d: Detail, items: TimelineItems): z.infer<typeof summar
 const classificationSchema = z.object({ categoryKey: z.string().nullable(), subcategoryKey: z.string().nullable(), impactKey: z.string().nullable(), urgencyKey: z.string().nullable(), priorityKey: z.string().nullable(), confidence: z.number().min(0).max(100), rationale: z.string().max(600) });
 export type Classification = z.infer<typeof classificationSchema> & { categoryId: string | null; subcategoryId: string | null; impactId: string | null; urgencyId: string | null; priorityId: string | null; labels: Record<string, string | null> };
 
-const KEYWORDS: Record<string, string[]> = {
-  network: ['network', 'switch', 'router', 'wan', 'link down', 'vpn', 'wifi', 'wireless', 'lan', 'isp', 'packet loss', 'bgp', 'ospf', 'vlan', 'port'],
-  server: ['server', 'windows server', 'linux', 'reboot', 'cpu', 'memory', 'service down', 'iis', 'sql server', 'host', 'patch'],
-  storage: ['storage', 'san', 'nas', 'volume', 'capacity', 'disk full', 'lun', 'raid'],
-  backup: ['backup', 'restore', 'veeam', 'job failed', 'job failure', 'snapshot', 'retention', 'tape'],
-  virtualization: ['vmware', 'esxi', 'vcenter', 'hyper-v', 'virtual machine', 'vm '],
-  connectivity: ['cannot connect', 'unreachable', 'no internet', 'internet down', 'connectivity', 'latency', 'timeout'],
-  hardware: ['hardware', 'psu', 'power supply', 'fan', 'failed disk', 'replace', 'physical'],
-  performance: ['slow', 'performance', 'degraded', 'high utilisation', 'high utilization', 'lag'],
-  availability: ['outage', 'unavailable', 'down', 'not responding', 'offline'],
-  cloud: ['aws', 'azure', 'gcp', 'cloud', 'o365', 'm365', 'office 365', 'saas'],
-  security_incident: ['security incident', 'breach', 'compromise', 'ransomware', 'incident response'],
-  malware: ['malware', 'virus', 'trojan', 'ransomware', 'infected'],
-  phishing: ['phishing', 'suspicious email', 'spoof', 'scam email'],
-  authentication: ['login failure', 'brute force', 'mfa', 'authentication', 'failed logins'],
-  firewall: ['firewall', 'fortigate', 'palo alto', 'ips', 'blocked', 'nat rule'],
-  endpoint_security: ['edr', 'antivirus', 'endpoint', 'quarantine'],
-  vulnerability: ['vulnerability', 'cve', 'patch missing', 'exposure'],
-  suspicious_activity: ['suspicious', 'anomal', 'unusual activity', 'siem alert'],
-  policy_violation: ['policy violation', 'usb', 'unauthorised software', 'unauthorized software', 'dlp'],
-  preventive_maintenance: ['preventive maintenance', 'pm visit', 'scheduled maintenance', 'health check visit'],
-  breakdown_support: ['breakdown', 'amc', 'on-site repair', 'onsite repair'],
-  site_visit: ['site visit', 'visit', 'engineer on site'],
-  hardware_support: ['hardware support', 'spare', 'rma', 'warranty'],
-  access: ['access', 'account', 'password reset', 'password', 'login', 'permission', 'locked out', 'unlock', 'new user', 'onboarding'],
-  software: ['install', 'software', 'application', 'license', 'licence', 'upgrade', 'app crash'],
-  email_collab: ['email', 'outlook', 'mailbox', 'exchange', 'teams', 'sharepoint', 'onedrive', 'calendar'],
-  end_user_device: ['laptop', 'desktop', 'printer', 'monitor', 'keyboard', 'mouse', 'docking', 'phone', 'mobile'],
-};
+/**
+ * The no-model heuristic follows the loaded tree instead of a hard-coded keyword
+ * table: every category is scored by the words of its own label (weight 2), of
+ * its classification root (1.5) and of the leaves under it (1, distinct), after
+ * stemming and with the words every label shares removed, so an administrator's
+ * edit to a label changes what the heuristic finds and the Microsoft 365, Azure,
+ * AWS, SAP Basis, MFT and DC & Colocation areas are covered from the first build.
+ */
+const LABEL_STOP_WORDS = new Set(['and', 'the', 'for', 'with', 'issue', 'issues', 'incident', 'incidents', 'other', 'non', 'or', 'to', 'in', 'on', 'of', 'at', 'is', 'by', 'an', 'as', 'if', 'it', 'be', 'no', 'up', 'do', 'us', 'we', 'my', 'vs']);
+/** Heuristic confidence: 35 plus 7 per weighted token hit, 10 for a leaf, capped at 90; only a title that hits several words of one node reaches the auto-apply threshold. */
+const CONFIDENCE_PER_POINT = 7;
+const CATEGORY_TOKEN_WEIGHT = 2;
+const ROOT_TOKEN_WEIGHT = 1.5;
+const LEAF_TOKEN_WEIGHT = 1;
+const PHRASE_BONUS = 2;
+/** Leaves offered to the model for the likeliest categories only; the two-step prompt of a later commit replaces this cap. */
+const MODEL_LEAF_CATEGORIES = 10;
+
 /** Phrases and words ending in "!" count double (strong signal). */
 const HIGH_IMPACT = ['all users', 'everyone', 'entire!', 'whole site', 'site down', 'outage!', 'multiple users', 'several users', 'many users', 'department', 'company-wide', 'production!', 'all sites', 'business stopped', 'team'];
 const LOW_IMPACT = ['one user', 'single user', 'my laptop', 'my account', 'my pc', 'only me', 'cosmetic!'];
@@ -159,14 +148,23 @@ function scoreKeywords(text: string, words: string[]) {
 
 /** Crude stemmer so "failed" / "failure" / "failing" match a "Job Failure" label. */
 const stem = (w: string) => w.toLowerCase().replace(/(ing|ures?|ed|es|s)$/, '');
-const textStems = (text: string) => new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2).map(stem));
+/** Words of a label or a text: split on non-alphanumerics and on letter/digit boundaries ("m365" → "m", "365"), two characters or more ("VM", "AD" and "DR" are words of the tree) minus the small words. */
+const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+|(?<=[a-z])(?=[0-9])|(?<=[0-9])(?=[a-z])/).filter((w) => w.length > 1 && !LABEL_STOP_WORDS.has(w));
+const textStems = (text: string) => new Set(words(text).map(stem));
+/** The discriminating stems of a label: its words without the ones every label shares. */
+const labelStems = (label: string) => new Set(words(label).filter((w) => !LABEL_STOP_WORDS.has(w)).map(stem));
 /** Fraction of the label's significant words whose stem appears in the text (0..1), weighted ×2 to be comparable with phrase hits. */
 function scoreLabel(stems: Set<string>, label: string) {
-  const words = label.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !['and', 'the', 'for'].includes(w));
-  if (!words.length) return 0;
-  const hits = words.filter((w) => stems.has(stem(w))).length;
-  return hits === words.length ? 2 : hits > 0 ? hits / words.length : 0;
+  const ws = [...labelStems(label)];
+  if (!ws.length) return 0;
+  const hits = ws.filter((w) => stems.has(w)).length;
+  return hits === ws.length ? 2 : hits > 0 ? hits / ws.length : 0;
 }
+/** The phrase a label stands for in running text: the label without the word every incident catalog ends with. */
+const phraseOf = (label: string) => label.toLowerCase().replace(/\s+incidents?$/, '').trim();
+const isOtherLeaf = (o: OptionRow) => (o.metadata as { other?: unknown } | null)?.other === true;
+/** Which ticket types an option applies to: an empty `appliesTo` means every type. */
+const appliesTo = (o: Pick<OptionRow, 'appliesTo'>, type: string | null | undefined) => !type || !o.appliesTo.length || o.appliesTo.includes(type);
 
 async function priorityFromMatrix(ctx: Ctx, impactId: string | null, urgencyId: string | null) {
   if (!impactId || !urgencyId) return null;
@@ -177,22 +175,44 @@ async function priorityFromMatrix(ctx: Ctx, impactId: string | null, urgencyId: 
 type ClassifyInput = { title: string; description?: string | null; type?: string | null; domainHint?: string | null };
 type Gathered = Awaited<ReturnType<typeof gatherClassification>>;
 
-/** Step 1 (database): the option lists and the deterministic heuristic, which is also the fallback. */
+/**
+ * Step 1 (database): the option lists, sliced to the ticket type's `appliesTo`
+ * (an incident never sees the request subs, a change never the incident
+ * catalogs), and the deterministic heuristic, which is also the fallback.
+ */
 export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
-  const [categories, subcategories, impacts, urgencies, priorities] = await Promise.all([optionsOfType(ctx.tx, 'ticket_category'), optionsOfType(ctx.tx, 'ticket_subcategory'), optionsOfType(ctx.tx, 'ticket_impact'), optionsOfType(ctx.tx, 'ticket_urgency'), optionsOfType(ctx.tx, 'ticket_priority')]);
+  const [roots, categories, subcategories, impacts, urgencies, priorities] = await Promise.all([optionsOfType(ctx.tx, 'ticket_service_area'), optionsOfType(ctx.tx, 'ticket_category'), optionsOfType(ctx.tx, 'ticket_subcategory'), optionsOfType(ctx.tx, 'ticket_impact'), optionsOfType(ctx.tx, 'ticket_urgency'), optionsOfType(ctx.tx, 'ticket_priority')]);
   const active = (o: OptionRow) => o.isActive;
-  const cats = categories.filter(active);
-  const subs = subcategories.filter(active);
+  const type = input.type ?? null;
+  const rootById = new Map(roots.filter(active).map((r) => [r.id, r]));
+  const cats = categories.filter(active).filter((c) => appliesTo(c, type));
+  const catIds = new Set(cats.map((c) => c.id));
+  const subs = subcategories.filter(active).filter((s) => appliesTo(s, type) && (!s.parentId || catIds.has(s.parentId)));
+  const leavesOf = new Map<string, OptionRow[]>();
+  for (const s of subs) if (s.parentId) leavesOf.set(s.parentId, [...(leavesOf.get(s.parentId) ?? []), s]);
+  const rootLabelOf = (c: OptionRow) => (c.parentId ? rootById.get(c.parentId)?.label ?? null : null);
   const text = `${input.title}\n${input.description ?? ''}`.toLowerCase();
-
-  // deterministic heuristic first (also the fallback)
-  const scored = cats
-    .map((c) => ({ c, score: scoreKeywords(text, [...(KEYWORDS[c.key] ?? []), c.label.toLowerCase()]) + (input.domainHint && c.domain === input.domainHint ? 0.5 : 0) }))
-    .sort((a, b) => b.score - a.score);
-  const bestCat = scored[0] && scored[0].score > 0 ? scored[0].c : null;
   const stems = textStems(text);
-  const sub = bestCat ? subs.filter((s) => s.parentId === bestCat.id).map((s) => ({ s, score: scoreKeywords(text, [s.label.toLowerCase()]) + scoreLabel(stems, s.label) })).sort((a, b) => b.score - a.score)[0] : undefined;
+
+  // The deterministic heuristic first (also the fallback): label-derived tokens per category, its root and its leaves, plus phrase hits.
+  const scoreCategory = (c: OptionRow) => {
+    let score = 0;
+    for (const w of labelStems(c.label)) if (stems.has(w)) score += CATEGORY_TOKEN_WEIGHT;
+    const rootLabel = rootLabelOf(c);
+    if (rootLabel) for (const w of labelStems(rootLabel)) if (stems.has(w)) score += ROOT_TOKEN_WEIGHT;
+    const leafWords = new Set<string>();
+    for (const leaf of leavesOf.get(c.id) ?? []) if (!isOtherLeaf(leaf)) for (const w of labelStems(leaf.label)) leafWords.add(w);
+    for (const w of leafWords) if (stems.has(w)) score += LEAF_TOKEN_WEIGHT;
+    if (text.includes(phraseOf(c.label))) score += PHRASE_BONUS;
+    if (input.domainHint && c.domain === input.domainHint) score += 0.5;
+    return score;
+  };
+  const scored = cats.map((c) => ({ c, score: scoreCategory(c) })).sort((a, b) => b.score - a.score || a.c.sortOrder - b.c.sortOrder);
+  const bestCat = scored[0] && scored[0].score > 0 ? scored[0].c : null;
+  // The leaf inside the chosen category: phrase and word hits; a catalog's `Other` is never the heuristic's pick.
+  const sub = bestCat ? (leavesOf.get(bestCat.id) ?? []).filter((s) => !isOtherLeaf(s)).map((s) => ({ s, score: scoreKeywords(text, [s.label.toLowerCase()]) + scoreLabel(stems, s.label) })).sort((a, b) => b.score - a.score)[0] : undefined;
   const bestSub = sub && sub.score >= 1 ? sub.s : null;
+  const bestRoot = bestCat ? rootLabelOf(bestCat) : null;
   const impactScore = scoreKeywords(text, HIGH_IMPACT) - scoreKeywords(text, LOW_IMPACT);
   const urgencyScore = scoreKeywords(text, HIGH_URGENCY) - scoreKeywords(text, LOW_URGENCY);
   const pickLevel = (opts: OptionRow[], s: number) => {
@@ -212,22 +232,24 @@ export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
     impactKey: impact?.key ?? null,
     urgencyKey: urgency?.key ?? null,
     priorityKey: priority?.key ?? null,
-    confidence: Math.min(90, 35 + (scored[0]?.score ?? 0) * 12 + (bestSub ? 10 : 0)),
-    rationale: bestCat ? `Keywords match "${bestCat.label}"${bestSub ? ` / ${bestSub.label}` : ''}; impact ${impact?.key ?? '-'} × urgency ${urgency?.key ?? '-'} → ${priority?.label ?? 'default priority'} from the priority matrix.` : 'No category keywords matched; priority inputs default to medium.',
+    confidence: Math.min(90, Math.round(35 + (scored[0]?.score ?? 0) * CONFIDENCE_PER_POINT + (bestSub ? 10 : 0))),
+    rationale: bestCat ? `Words match "${[bestRoot, bestCat.label, bestSub?.label].filter(Boolean).join(' › ')}"; impact ${impact?.key ?? '-'} × urgency ${urgency?.key ?? '-'} → ${priority?.label ?? 'default priority'} from the priority matrix.` : 'No category words matched; priority inputs default to medium.',
     categoryId: bestCat?.id ?? null,
     subcategoryId: bestSub?.id ?? null,
     impactId: impact?.id ?? null,
     urgencyId: urgency?.id ?? null,
     priorityId: priority?.id ?? null,
-    labels: { category: bestCat?.label ?? null, subcategory: bestSub?.label ?? null, impact: impact?.label ?? null, urgency: urgency?.label ?? null, priority: priority?.label ?? null },
+    labels: { root: bestRoot, category: bestCat?.label ?? null, subcategory: bestSub?.label ?? null, path: bestCat ? [bestRoot, bestCat.label, bestSub?.label].filter(Boolean).join(' › ') : null, impact: impact?.label ?? null, urgency: urgency?.label ?? null, priority: priority?.label ?? null },
   };
+  // The model sees every category of the slice with its root, and the leaves of the likeliest categories only (the whole tree would cost ten thousand tokens a call).
+  const withLeaves = new Set(scored.slice(0, MODEL_LEAF_CATEGORIES).map((x) => x.c.id));
   const options = {
-    categories: cats.map((c) => ({ key: c.key, label: c.label, domain: c.domain, subcategories: subs.filter((s) => s.parentId === c.id).map((s) => ({ key: s.key, label: s.label })) })),
+    categories: cats.map((c) => ({ key: c.key, label: c.label, root: rootLabelOf(c), domain: c.domain, ...(withLeaves.has(c.id) ? { subcategories: (leavesOf.get(c.id) ?? []).map((s) => ({ key: s.key, label: s.label })) } : {}) })),
     impact: impacts.filter(active).map((o) => ({ key: o.key, label: o.label })),
     urgency: urgencies.filter(active).map((o) => ({ key: o.key, label: o.label })),
     priority: priorities.filter(active).map((o) => ({ key: o.key, label: o.label })),
   };
-  return { input, heuristic, options, cats, subs, impacts, urgencies, priorities, impact, urgency, priority };
+  return { input, heuristic, options, roots: [...rootById.values()], cats, subs, impacts, urgencies, priorities, impact, urgency, priority };
 }
 
 /** Step 2 (model, no transaction): the provider's pick from the real option keys; null when disabled or unusable. */
@@ -241,6 +263,7 @@ export async function finishClassification(ctx: Ctx, g: Gathered, llm: Awaited<R
   if (!llm) return { result: g.heuristic, aiGenerated: false };
   const { cats, subs, impacts, urgencies, priorities } = g;
   const cat = cats.find((c) => c.key === llm.data.categoryKey) ?? null;
+  const rootLabel = cat?.parentId ? g.roots.find((r) => r.id === cat.parentId)?.label ?? null : null;
   const subc = cat ? subs.find((s) => s.parentId === cat.id && s.key === llm.data.subcategoryKey) ?? null : null;
   const imp = impacts.find((o) => o.key === llm.data.impactKey && o.isActive) ?? g.impact;
   const urg = urgencies.find((o) => o.key === llm.data.urgencyKey && o.isActive) ?? g.urgency;
@@ -260,7 +283,7 @@ export async function finishClassification(ctx: Ctx, g: Gathered, llm: Awaited<R
       impactId: imp?.id ?? null,
       urgencyId: urg?.id ?? null,
       priorityId: prio?.id ?? null,
-      labels: { category: cat?.label ?? null, subcategory: subc?.label ?? null, impact: imp?.label ?? null, urgency: urg?.label ?? null, priority: prio?.label ?? null },
+      labels: { root: rootLabel, category: cat?.label ?? null, subcategory: subc?.label ?? null, path: cat ? [rootLabel, cat.label, subc?.label].filter(Boolean).join(' › ') : null, impact: imp?.label ?? null, urgency: urg?.label ?? null, priority: prio?.label ?? null },
     },
   };
 }
@@ -305,6 +328,9 @@ export async function recommendAssignmentIn(ctx: Ctx, ticketId: string) {
   const { row, detail } = await readTicket(ctx, ticketId);
   if (isCustomerUser(ctx)) throw new ForbiddenError();
   const rule = await evaluateAssignment(ctx.tx, { ticketType: row.type, categoryId: row.categoryId, serviceId: row.serviceId, customerId: row.customerId, priorityId: row.priorityId, domain: row.domain, sourceId: row.sourceId, contractTeamId: null });
+  // A request raised from a catalog item is fulfilled by the item's team: the owner is proposed within it.
+  const [item] = row.catalogItemId ? await ctx.tx.select({ name: schema.catalogItems.name, teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(eq(schema.catalogItems.id, row.catalogItemId)).limit(1) : [];
+  const itemTeamId = item?.teamId ?? null;
   const since = new Date(Date.now() - 90 * 86_400_000);
   // Engineers who resolved similar work for this customer recently, with their current open load.
   const candidates = await ctx.tx.execute(sql`
@@ -334,10 +360,11 @@ export async function recommendAssignmentIn(ctx: Ctx, ticketId: string) {
   const teams = await ctx.tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name }).from(schema.teams).where(eq(schema.teams.isActive, true));
   const teamOf = (id: string | null | undefined) => teams.find((t) => t.id === id) ?? null;
 
-  let teamId: string | null = rule.teamId;
-  let userId: string | null = rule.userId;
+  let teamId: string | null = itemTeamId ?? rule.teamId;
+  let userId: string | null = itemTeamId ? null : rule.userId;
   const reasons: string[] = [];
-  if (rule.source === 'rule') reasons.push(`Assignment rule "${rule.ruleName}" matches this ticket`);
+  if (itemTeamId) reasons.push(`Fulfilment team of the catalog item "${item!.name}"`);
+  else if (rule.source === 'rule') reasons.push(`Assignment rule "${rule.ruleName}" matches this ticket`);
   else if (rule.source === 'service') reasons.push(`Default team of service ${detail.service?.name ?? ''}`);
   if (!teamId && detail.cis.length) {
     const [ci] = await ctx.tx.select({ ownerTeamId: schema.cis.ownerTeamId }).from(schema.cis).where(eq(schema.cis.id, detail.cis[0]!.id)).limit(1);
@@ -885,4 +912,4 @@ export async function decide(ctx: Ctx, suggestionId: string, status: 'accepted' 
 }
 
 export type { TicketRow };
-export const _internal = { fallbackSummary, fallbackDraft, splitSteps, tokens, jaccard };
+export const _internal = { fallbackSummary, fallbackDraft, splitSteps, tokens, jaccard, labelStems, textStems };

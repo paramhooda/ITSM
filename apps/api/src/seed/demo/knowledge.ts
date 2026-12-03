@@ -19,6 +19,7 @@ interface ArticleSeed {
   reviewerKey: string;
   tags: string[];
   /** Ticket categories whose tickets are linked as related. */
+  /** Classification root keys (`network`) or category keys (`security_soc__endpoint_security_incident`) whose demo tickets the article links to. */
   relatedCategories?: string[];
   versions?: number;
   ageDays: number;
@@ -27,7 +28,7 @@ interface ArticleSeed {
 
 const ARTICLES: ArticleSeed[] = [
   {
-    key: 'p1_major_incident', title: 'SOP: Major incident (P1) handling', summary: 'Who does what in the first 60 minutes of a P1, the communication cadence and how the incident is closed out.', categoryKey: 'noc_procedures', type: 'sop', domain: 'noc', visibility: 'internal', authorKey: 'rajesh', reviewerKey: 'ananya', tags: ['p1', 'major-incident', 'communication'], relatedCategories: ['network', 'server'], versions: 3, ageDays: 210,
+    key: 'p1_major_incident', title: 'SOP: Major incident (P1) handling', summary: 'Who does what in the first 60 minutes of a P1, the communication cadence and how the incident is closed out.', categoryKey: 'noc_procedures', type: 'sop', domain: 'noc', visibility: 'internal', authorKey: 'rajesh', reviewerKey: 'ananya', tags: ['p1', 'major-incident', 'communication'], relatedCategories: ['network', 'managed_hosting'], versions: 3, ageDays: 210,
     body: `# Major incident (P1) handling
 
 ## Scope
@@ -60,7 +61,7 @@ Applies to every incident classified **P1 - Critical** or flagged *major*, for a
 > Never resolve a P1 without a customer-facing summary and a linked problem or change where follow-up is required.`,
   },
   {
-    key: 'prtg_alert_triage', title: 'Runbook: PRTG alert triage', summary: 'How to triage PRTG Down / Warning / Unusual alarms, when a ticket is auto-created and how to acknowledge in PRTG.', categoryKey: 'runbooks', type: 'runbook', domain: 'noc', visibility: 'internal', serviceKey: 'noc_monitoring', authorKey: 'priya', reviewerKey: 'rajesh', tags: ['prtg', 'monitoring', 'triage'], relatedCategories: ['availability', 'performance'], versions: 2, ageDays: 150,
+    key: 'prtg_alert_triage', title: 'Runbook: PRTG alert triage', summary: 'How to triage PRTG Down / Warning / Unusual alarms, when a ticket is auto-created and how to acknowledge in PRTG.', categoryKey: 'runbooks', type: 'runbook', domain: 'noc', visibility: 'internal', serviceKey: 'noc_monitoring', authorKey: 'priya', reviewerKey: 'rajesh', tags: ['prtg', 'monitoring', 'triage'], relatedCategories: ['managed_hosting__server_infrastructure_incident', 'managed_hosting__iis_incident'], versions: 2, ageDays: 150,
     body: `# PRTG alert triage
 
 ## How alarms reach the platform
@@ -111,7 +112,7 @@ Connect through the site console server (\`ssh noc@<site>-cons01\`, port = stack
 Open the TAC case with \`show tech\` from the console and the serial number from the asset record. Pre-configure the cold spare from the configuration backup (\`/backups/network/<hostname>/latest.cfg\`) before dispatching the field engineer.`,
   },
   {
-    key: 'veeam_vss', title: 'Known error: Veeam backup fails with VSS snapshot timeout', summary: 'VSS freeze timeouts on Windows guests when antivirus scans overlap the backup window; workaround and permanent fix.', categoryKey: 'known_errors', type: 'known_error', domain: 'noc', visibility: 'internal', serviceKey: 'backup_management', ciTypeKey: 'backup_system', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['veeam', 'vss', 'backup'], relatedCategories: ['backup'], versions: 2, ageDays: 95,
+    key: 'veeam_vss', title: 'Known error: Veeam backup fails with VSS snapshot timeout', summary: 'VSS freeze timeouts on Windows guests when antivirus scans overlap the backup window; workaround and permanent fix.', categoryKey: 'known_errors', type: 'known_error', domain: 'noc', visibility: 'internal', serviceKey: 'backup_management', ciTypeKey: 'backup_system', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['veeam', 'vss', 'backup'], relatedCategories: ['backup_recovery'], versions: 2, ageDays: 95,
     body: `# Veeam: "VSSControl: Failed to freeze guest, wait timeout"
 
 ## Symptoms
@@ -135,7 +136,7 @@ Set-MpPreference -ScanScheduleTime 22:00
 Tracked as problem **PRB** (linked). Apply the fix through the standard change for each customer.`,
   },
   {
-    key: 'phishing_response', title: 'SOP: Phishing report handling', summary: 'Steps for reported phishing emails: purge, block, check for compromise and close the loop with the reporter.', categoryKey: 'soc_procedures', type: 'sop', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'sneha', reviewerKey: 'sneha', tags: ['phishing', 'email', 'soc'], relatedCategories: ['phishing'], ageDays: 160,
+    key: 'phishing_response', title: 'SOP: Phishing report handling', summary: 'Steps for reported phishing emails: purge, block, check for compromise and close the loop with the reporter.', categoryKey: 'soc_procedures', type: 'sop', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'sneha', reviewerKey: 'sneha', tags: ['phishing', 'email', 'soc'], relatedCategories: ['security_soc__email_security_incident'], ageDays: 160,
     body: `# Phishing report handling
 
 ## Intake
@@ -158,7 +159,7 @@ Reports arrive via the portal (category *Phishing*), the report-phishing button 
 Reporter feedback within 4 business hours; purge within 1 hour for High and above.`,
   },
   {
-    key: 'ransomware_playbook', title: 'Runbook: Ransomware containment', summary: 'Immediate containment, evidence preservation and recovery steps for ransomware indicators detected by the EDR or SIEM.', categoryKey: 'soc_procedures', type: 'runbook', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'karan', reviewerKey: 'sneha', tags: ['ransomware', 'ir', 'edr'], relatedCategories: ['malware'], versions: 2, ageDays: 120,
+    key: 'ransomware_playbook', title: 'Runbook: Ransomware containment', summary: 'Immediate containment, evidence preservation and recovery steps for ransomware indicators detected by the EDR or SIEM.', categoryKey: 'soc_procedures', type: 'runbook', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'karan', reviewerKey: 'sneha', tags: ['ransomware', 'ir', 'edr'], relatedCategories: ['security_soc__endpoint_security_incident'], versions: 2, ageDays: 120,
     body: `# Ransomware containment
 
 **Treat as P1 / major incident. Engage the SOC incident commander immediately.**
@@ -184,7 +185,7 @@ Reporter feedback within 4 business hours; purge within 1 hour for High and abov
 Deliver the incident report within 2 business days: timeline, scope, root cause, actions, lessons learned.`,
   },
   {
-    key: 'siem_rule_tuning', title: 'Procedure: FortiSIEM rule tuning and false-positive handling', summary: 'When and how to tune SIEM rules, with the approval and documentation required.', categoryKey: 'soc_procedures', type: 'procedure', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'fatima', reviewerKey: 'sneha', tags: ['fortisiem', 'tuning'], relatedCategories: ['suspicious_activity'], ageDays: 75,
+    key: 'siem_rule_tuning', title: 'Procedure: FortiSIEM rule tuning and false-positive handling', summary: 'When and how to tune SIEM rules, with the approval and documentation required.', categoryKey: 'soc_procedures', type: 'procedure', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', authorKey: 'fatima', reviewerKey: 'sneha', tags: ['fortisiem', 'tuning'], relatedCategories: ['security_soc__security_monitoring_incident'], ageDays: 75,
     body: `# FortiSIEM rule tuning
 
 ## When to tune
@@ -293,7 +294,7 @@ Priority is calculated from **impact** (how much of the organisation is affected
 Premium contracts run every priority on a 24x7 clock with tighter targets. Your contract page in the portal shows the policy that applies to you.`,
   },
   {
-    key: 'vpn_tunnel_down', title: 'Troubleshooting: FortiGate IPsec tunnel down', summary: 'Phase 1 / phase 2 diagnostics for site-to-site tunnels after firmware upgrades or ISP changes.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'noc', visibility: 'internal', serviceKey: 'network_management', ciTypeKey: 'firewall', authorKey: 'priya', reviewerKey: 'rajesh', tags: ['fortigate', 'ipsec', 'vpn'], relatedCategories: ['network', 'connectivity'], ageDays: 110,
+    key: 'vpn_tunnel_down', title: 'Troubleshooting: FortiGate IPsec tunnel down', summary: 'Phase 1 / phase 2 diagnostics for site-to-site tunnels after firmware upgrades or ISP changes.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'noc', visibility: 'internal', serviceKey: 'network_management', ciTypeKey: 'firewall', authorKey: 'priya', reviewerKey: 'rajesh', tags: ['fortigate', 'ipsec', 'vpn'], relatedCategories: ['network'], ageDays: 110,
     body: `# IPsec tunnel down (FortiGate)
 
 ## Quick checks
@@ -319,7 +320,7 @@ get router info routing-table all | grep <remote subnet>
 Document the final working proposals in the customer's network baseline article.`,
   },
   {
-    key: 'esxi_disconnect', title: 'Known error: ESXi host disconnects from vCenter (hostd memory leak)', summary: 'ESXi 8.0 U2 hosts with the i40en driver disconnect from vCenter every ~2 weeks; agent restart restores management.', categoryKey: 'known_errors', type: 'known_error', domain: 'noc', visibility: 'internal', serviceKey: 'virtualization_management', ciTypeKey: 'hypervisor', authorKey: 'deepak', reviewerKey: 'rajesh', tags: ['vmware', 'esxi', 'hostd'], relatedCategories: ['virtualization'], ageDays: 60,
+    key: 'esxi_disconnect', title: 'Known error: ESXi host disconnects from vCenter (hostd memory leak)', summary: 'ESXi 8.0 U2 hosts with the i40en driver disconnect from vCenter every ~2 weeks; agent restart restores management.', categoryKey: 'known_errors', type: 'known_error', domain: 'noc', visibility: 'internal', serviceKey: 'virtualization_management', ciTypeKey: 'hypervisor', authorKey: 'deepak', reviewerKey: 'rajesh', tags: ['vmware', 'esxi', 'hostd'], relatedCategories: ['managed_hosting__virtualization_incident'], ageDays: 60,
     body: `# ESXi host "Not responding" in vCenter
 
 ## Symptoms
@@ -339,7 +340,7 @@ Upgrade to ESXi 8.0 U3 (VMware KB 93423). Raise a normal change per customer; us
 A PRTG sensor on \`hostd\` memory (threshold 1.2 GB) warns before the disconnect so the restart can be done proactively.`,
   },
   {
-    key: 'storage_capacity', title: 'Procedure: Storage capacity management (NetApp / Dell PowerStore)', summary: 'Thresholds, snapshot housekeeping and volume extension procedure with customer approval points.', categoryKey: 'noc_procedures', type: 'procedure', domain: 'noc', visibility: 'internal', serviceKey: 'storage_management', ciTypeKey: 'storage_array', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['storage', 'capacity'], relatedCategories: ['storage'], ageDays: 130,
+    key: 'storage_capacity', title: 'Procedure: Storage capacity management (NetApp / Dell PowerStore)', summary: 'Thresholds, snapshot housekeeping and volume extension procedure with customer approval points.', categoryKey: 'noc_procedures', type: 'procedure', domain: 'noc', visibility: 'internal', serviceKey: 'storage_management', ciTypeKey: 'storage_array', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['storage', 'capacity'], relatedCategories: ['managed_hosting__storage_incident'], ageDays: 130,
     body: `# Storage capacity management
 
 ## Thresholds
@@ -362,7 +363,7 @@ volume show -volume <vol> -fields size,used,percent-used
 Customer approval is required when the extension exceeds the committed capacity in the contract. Record the new size in the CI attributes (capacityTb).`,
   },
   {
-    key: 'ups_runtime', title: 'Troubleshooting: UPS on battery and runtime alarms (APC)', summary: 'What to do when a site UPS goes on battery, including the shutdown sequence and generator coordination.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'noc', visibility: 'internal', serviceKey: 'noc_monitoring', ciTypeKey: 'ups', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['ups', 'power', 'apc'], relatedCategories: ['hardware'], ageDays: 170,
+    key: 'ups_runtime', title: 'Troubleshooting: UPS on battery and runtime alarms (APC)', summary: 'What to do when a site UPS goes on battery, including the shutdown sequence and generator coordination.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'noc', visibility: 'internal', serviceKey: 'noc_monitoring', ciTypeKey: 'ups', authorKey: 'arjun', reviewerKey: 'rajesh', tags: ['ups', 'power', 'apc'], relatedCategories: ['dc_colocation', 'managed_hosting__storage_incident'], ageDays: 170,
     body: `# UPS on battery
 
 ## Immediate actions
@@ -437,7 +438,7 @@ Production runs in 3 shifts. Network changes on the plant VLANs (VLAN 20/21) req
 - The on-site engineer must wear the hospital visitor badge and follow infection-control instructions in clinical areas.`,
   },
   {
-    key: 'office365_outlook', title: 'Troubleshooting: Outlook "Trying to connect" / autodiscover issues', summary: 'Service desk guide for Outlook connectivity problems with Microsoft 365.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'service_desk', visibility: 'public', serviceKey: 'end_user_support', authorKey: 'meera', reviewerKey: 'ananya', tags: ['outlook', 'm365', 'service-desk'], relatedCategories: ['email_collab'], ageDays: 85,
+    key: 'office365_outlook', title: 'Troubleshooting: Outlook "Trying to connect" / autodiscover issues', summary: 'Service desk guide for Outlook connectivity problems with Microsoft 365.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'service_desk', visibility: 'public', serviceKey: 'end_user_support', authorKey: 'meera', reviewerKey: 'ananya', tags: ['outlook', 'm365', 'service-desk'], relatedCategories: ['microsoft_365'], ageDays: 85,
     body: `# Outlook "Trying to connect"
 
 ## Quick checks (user)
@@ -456,7 +457,7 @@ Production runs in 3 shifts. Network changes on the plant VLANs (VLAN 20/21) req
 More than one user at a site is affected at the same time (likely network/proxy) - raise to the NOC with the site and a traceroute to \`outlook.office365.com\`.`,
   },
   {
-    key: 'new_user_onboarding', title: 'Procedure: New user onboarding (service desk)', summary: 'Account creation, licensing, device enrolment and handover steps for the New User Onboarding catalog item.', categoryKey: 'runbooks', type: 'runbook', domain: 'service_desk', visibility: 'internal', serviceKey: 'end_user_support', authorKey: 'rohan', reviewerKey: 'ananya', tags: ['onboarding', 'intune', 'service-desk'], relatedCategories: ['access'], ageDays: 140,
+    key: 'new_user_onboarding', title: 'Procedure: New user onboarding (service desk)', summary: 'Account creation, licensing, device enrolment and handover steps for the New User Onboarding catalog item.', categoryKey: 'runbooks', type: 'runbook', domain: 'service_desk', visibility: 'internal', serviceKey: 'end_user_support', authorKey: 'rohan', reviewerKey: 'ananya', tags: ['onboarding', 'intune', 'service-desk'], relatedCategories: ['end_user_computing__user_authentication_incident'], ageDays: 140,
     body: `# New user onboarding
 
 Triggered by the **New User Onboarding** catalog item after customer approval.
@@ -469,7 +470,7 @@ Triggered by the **New User Onboarding** catalog item after customer approval.
 6. Fulfil the request with the checklist completed; the asset record and the CI (if the device is monitored) are linked to the ticket.`,
   },
   {
-    key: 'firewall_rule_request', title: 'Procedure: Firewall rule change requests', summary: 'Standards for implementing customer firewall change requests: least privilege, logging, documentation and testing.', categoryKey: 'noc_procedures', type: 'procedure', domain: 'noc', visibility: 'internal', serviceKey: 'network_management', ciTypeKey: 'firewall', authorKey: 'priya', reviewerKey: 'sneha', tags: ['firewall', 'change', 'policy'], relatedCategories: ['firewall', 'network'], ageDays: 115,
+    key: 'firewall_rule_request', title: 'Procedure: Firewall rule change requests', summary: 'Standards for implementing customer firewall change requests: least privilege, logging, documentation and testing.', categoryKey: 'noc_procedures', type: 'procedure', domain: 'noc', visibility: 'internal', serviceKey: 'network_management', ciTypeKey: 'firewall', authorKey: 'priya', reviewerKey: 'sneha', tags: ['firewall', 'change', 'policy'], relatedCategories: ['network'], ageDays: 115,
     body: `# Firewall rule changes
 
 ## Before implementing
@@ -486,7 +487,7 @@ Triggered by the **New User Onboarding** catalog item after customer approval.
 Test with the requester on the call; record the test result in the ticket. Temporary rules get an expiry comment and a task to remove them.`,
   },
   {
-    key: 'cloud_ec2_recovery', title: 'Runbook: AWS EC2 instance failed status checks', summary: 'Recovery steps and preventive settings for EC2 instances failing system or instance status checks.', categoryKey: 'runbooks', type: 'runbook', domain: 'noc', visibility: 'internal', serviceKey: 'cloud_support', ciTypeKey: 'cloud_resource', authorKey: 'deepak', reviewerKey: 'rajesh', tags: ['aws', 'ec2', 'cloud'], relatedCategories: ['cloud'], ageDays: 90,
+    key: 'cloud_ec2_recovery', title: 'Runbook: AWS EC2 instance failed status checks', summary: 'Recovery steps and preventive settings for EC2 instances failing system or instance status checks.', categoryKey: 'runbooks', type: 'runbook', domain: 'noc', visibility: 'internal', serviceKey: 'cloud_support', ciTypeKey: 'cloud_resource', authorKey: 'deepak', reviewerKey: 'rajesh', tags: ['aws', 'ec2', 'cloud'], relatedCategories: ['azure_cloud', 'aws_cloud'], ageDays: 90,
     body: `# EC2 failed status checks
 
 ## System status check failed (AWS hardware)
@@ -572,7 +573,7 @@ Attach the RCA to the problem record and share through the portal within 2 busin
 - End user issues (POS client, Office, printers) go to the service desk under the End User Support contract.`,
   },
   {
-    key: 'edr_stale_agents', title: 'Procedure: EDR stale agent handling', summary: 'Monthly hygiene for endpoints that stop reporting to the EDR console.', categoryKey: 'soc_procedures', type: 'procedure', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', ciTypeKey: 'endpoint', authorKey: 'fatima', reviewerKey: 'sneha', tags: ['edr', 'endpoint', 'hygiene'], relatedCategories: ['endpoint_security'], ageDays: 50,
+    key: 'edr_stale_agents', title: 'Procedure: EDR stale agent handling', summary: 'Monthly hygiene for endpoints that stop reporting to the EDR console.', categoryKey: 'soc_procedures', type: 'procedure', domain: 'soc', visibility: 'internal', serviceKey: 'security_monitoring', ciTypeKey: 'endpoint', authorKey: 'fatima', reviewerKey: 'sneha', tags: ['edr', 'endpoint', 'hygiene'], relatedCategories: ['security_soc__endpoint_security_incident'], ageDays: 50,
     body: `# EDR stale agents
 
 1. Export the *not seen in 14+ days* list from the EDR console on the first business day of the month.
@@ -608,7 +609,7 @@ export async function seedKnowledge(state: DemoState, tx: Tx) {
     const versions = a.versions ?? 1;
     const publishedAt = addDays(createdAt, rng.int(1, 5));
     const updatedAt = versions > 1 ? addDays(publishedAt, rng.int(10, Math.max(11, a.ageDays - 10))) : publishedAt;
-    const related = a.relatedCategories?.length ? rng.sample(tickets.filter((t) => a.relatedCategories!.includes(t.categoryKey) && (!a.customerKey || t.customerKey === a.customerKey)), rng.int(1, 3)).map((t) => t.id) : [];
+    const related = a.relatedCategories?.length ? rng.sample(tickets.filter((t) => (a.relatedCategories!.includes(t.rootKey) || a.relatedCategories!.includes(t.categoryKey)) && (!a.customerKey || t.customerKey === a.customerKey)), rng.int(1, 3)).map((t) => t.id) : [];
     const [row] = await tx
       .insert(schema.kbArticles)
       .values({
@@ -658,7 +659,7 @@ export async function seedKnowledge(state: DemoState, tx: Tx) {
     await tx.insert(schema.kbArticleVersions).values(versionRows);
   }
   // Problems that became known errors reference the matching article.
-  const keArticle = { backup: 'veeam_vss', virtualization: 'esxi_disconnect', network: 'wifi_disconnects' } as Record<string, string>;
+  const keArticle = { backup_recovery__backup_incident: 'veeam_vss', managed_hosting__virtualization_incident: 'esxi_disconnect', network__wireless_incident: 'wifi_disconnects' } as Record<string, string>;
   for (const t of tickets.filter((t) => t.type === 'problem')) {
     const key = keArticle[t.categoryKey];
     if (key && state.articles.get(key)) await tx.execute(sql`UPDATE problem_details SET kb_article_id = ${state.articles.get(key)}::uuid WHERE ticket_id = ${t.id}::uuid AND is_known_error = true`);

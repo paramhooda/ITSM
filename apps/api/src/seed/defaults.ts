@@ -7,13 +7,18 @@ import { NOTIFICATION_TEMPLATE_SEEDS_ALL, NOTIFICATION_RULE_SEEDS } from './temp
 import { DEFAULT_BUSINESS_HOURS } from '@/lib/calendar';
 import { INDIA_HOLIDAY_CALENDAR, holidaysFor } from './holidays';
 import { applyOptionUpgrades, applyTicketUpgrades } from './upgrades';
+import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDefaults } from './catalog';
 import { logger } from '@/core/logger';
 
 export async function seedDefaults(tx: Tx) {
   await seedRoles(tx);
+  // The classification trees from the catalog masters go first: the platform rows below (the Workplace sub) hang off their roots.
+  await seedClassificationDefaults(tx);
   await seedOptions(tx);
   // Seed values that changed after an installation was first seeded (idempotent; an administrator's edits survive).
   await applyOptionUpgrades(tx);
+  // Legacy classification on an installation that predates the trees: AMC under its root, workplace items, unused rows off, referenced ones gathered (stamped, once).
+  await applyClassificationUpgrades(tx);
   await seedPriorityMatrix(tx);
   await seedTeams(tx);
   await seedCalendars(tx);
@@ -28,6 +33,8 @@ export async function seedDefaults(tx: Tx) {
   await seedApprovalWorkflows(tx);
   await seedChangeConfig(tx);
   await seedCatalogItems(tx);
+  // Rows from the masters that need workflows, policies, classes and teams (request items, change templates, routing rules).
+  await seedCatalogDefaults(tx);
   await seedSystemSettings(tx);
   // Tickets already in a wait before reasons were recorded get their pending block (idempotent: rows still NULL only).
   await applyTicketUpgrades(tx);
@@ -59,12 +66,17 @@ async function seedRoles(tx: Tx) {
 async function seedOptions(tx: Tx) {
   const idByTypeKey = new Map<string, string>();
   for (const [type, items] of Object.entries(OPTION_SEEDS)) {
-    // Parent options (e.g. service_category) are listed before their children in OPTION_SEEDS, so their ids are already resolved here.
+    // Parent options (e.g. service_category) are listed before their children in OPTION_SEEDS, so their ids are already resolved here;
+    // a parent seeded elsewhere (the classification roots of seed/catalog, loaded before this) is looked up once.
     const parentType = OPTION_PARENT_TYPES[type as OptionType];
     let order = 0;
     for (const item of items) {
       order += 10;
-      const parentId = item.parent && parentType ? idByTypeKey.get(`${parentType}:${item.parent}`) ?? null : null;
+      let parentId: string | null = null;
+      if (item.parent && parentType) {
+        parentId = idByTypeKey.get(`${parentType}:${item.parent}`) ?? (await optionId(tx, parentType, item.parent));
+        if (!parentId) throw new Error(`default seed: ${type} ${item.key} names parent ${parentType} ${item.parent}, which is not seeded`);
+      }
       const [row] = await tx
         .insert(schema.configOptions)
         .values({
@@ -280,14 +292,16 @@ export async function seedChangeConfig(tx: Tx) {
   const [anyTemplate] = await tx.select({ id: schema.changeTemplates.id }).from(schema.changeTemplates).limit(1);
   if (!anyTemplate) {
     const riskId = await optionId(tx, 'change_risk', 'low');
-    const network = await optionId(tx, 'ticket_category', 'network');
-    const server = await optionId(tx, 'ticket_category', 'server');
-    const software = await optionId(tx, 'ticket_category', 'software');
+    // The activity subs of the change classification (seed/catalog); a change raised from a template classifies under them.
+    const firewall = await optionId(tx, 'ticket_category', 'network__firewall');
+    const osAdministration = await optionId(tx, 'ticket_category', 'server__os_administration');
+    const switchSub = await optionId(tx, 'ticket_category', 'network__switch');
+    const webServer = await optionId(tx, 'ticket_category', 'server__web_server');
     const templates = [
-      { key: 'fw_patch', name: 'Firewall firmware patch (maintenance release)', categoryId: network, downtimeExpectedMinutes: 15, titleTemplate: 'Firewall firmware patch', descriptionTemplate: 'Apply the vendor maintenance release to the HA firewall pair, node by node, in the agreed window.', justification: 'Vendor maintenance release; keeps the pair on a supported build.', implementationPlan: '1. Back up the configuration. 2. Upgrade the secondary node and verify HA sync. 3. Fail over and upgrade the primary. 4. Verify policies, VPN tunnels and logging.', testPlan: 'HA sync, VPN tunnel status, SSL-VPN login, IPS logs reaching the SIEM.', backoutPlan: 'Boot the previous firmware partition on each node and restore the saved configuration.', communicationPlan: 'Customer IT notified 48 hours ahead; ticket updates during the window.' },
-      { key: 'server_patching', name: 'Monthly server patching', categoryId: server, downtimeExpectedMinutes: 30, titleTemplate: 'Monthly server patching', descriptionTemplate: "Install the month's operating-system patches on the covered servers and reboot in the agreed window.", justification: 'Monthly patch cycle agreed in the service description.', implementationPlan: '1. Snapshot or confirm last backup. 2. Install patches in the staging group, then production. 3. Reboot and confirm services.', testPlan: 'Service health checks and monitoring sensors green within 15 minutes of reboot.', backoutPlan: 'Uninstall the patch set or revert the snapshot.', communicationPlan: 'Standing maintenance window; no separate notice.' },
-      { key: 'switch_port_change', name: 'Switch port or VLAN change', categoryId: network, downtimeExpectedMinutes: 0, titleTemplate: 'Switch port change', descriptionTemplate: 'Move or reconfigure access ports and VLAN assignments on a distribution or access switch.', justification: 'Standard move/add/change on the access layer.', implementationPlan: '1. Record the current port configuration. 2. Apply the new VLAN or port settings. 3. Verify link and connectivity with the requester.', testPlan: 'Link up, correct VLAN, requester confirms access.', backoutPlan: 'Re-apply the recorded configuration.', communicationPlan: 'Requester informed on completion.' },
-      { key: 'cert_renewal', name: 'TLS certificate renewal', categoryId: software, downtimeExpectedMinutes: 0, titleTemplate: 'TLS certificate renewal', descriptionTemplate: 'Replace an expiring TLS certificate on a public service and restart the listener.', justification: 'Certificate expiry; avoids a browser warning or a failed integration.', implementationPlan: '1. Obtain the renewed certificate and key. 2. Install and bind. 3. Restart the listener.', testPlan: 'External check: chain valid, expiry date updated, no warnings.', backoutPlan: 'Re-bind the previous certificate (kept until the next renewal).', communicationPlan: 'None unless a restart is customer-visible.' },
+      { key: 'fw_patch', name: 'Firewall firmware patch (maintenance release)', categoryId: firewall, downtimeExpectedMinutes: 15, titleTemplate: 'Firewall firmware patch', descriptionTemplate: 'Apply the vendor maintenance release to the HA firewall pair, node by node, in the agreed window.', justification: 'Vendor maintenance release; keeps the pair on a supported build.', implementationPlan: '1. Back up the configuration. 2. Upgrade the secondary node and verify HA sync. 3. Fail over and upgrade the primary. 4. Verify policies, VPN tunnels and logging.', testPlan: 'HA sync, VPN tunnel status, SSL-VPN login, IPS logs reaching the SIEM.', backoutPlan: 'Boot the previous firmware partition on each node and restore the saved configuration.', communicationPlan: 'Customer IT notified 48 hours ahead; ticket updates during the window.' },
+      { key: 'server_patching', name: 'Monthly server patching', categoryId: osAdministration, downtimeExpectedMinutes: 30, titleTemplate: 'Monthly server patching', descriptionTemplate: "Install the month's operating-system patches on the covered servers and reboot in the agreed window.", justification: 'Monthly patch cycle agreed in the service description.', implementationPlan: '1. Snapshot or confirm last backup. 2. Install patches in the staging group, then production. 3. Reboot and confirm services.', testPlan: 'Service health checks and monitoring sensors green within 15 minutes of reboot.', backoutPlan: 'Uninstall the patch set or revert the snapshot.', communicationPlan: 'Standing maintenance window; no separate notice.' },
+      { key: 'switch_port_change', name: 'Switch port or VLAN change', categoryId: switchSub, downtimeExpectedMinutes: 0, titleTemplate: 'Switch port change', descriptionTemplate: 'Move or reconfigure access ports and VLAN assignments on a distribution or access switch.', justification: 'Standard move/add/change on the access layer.', implementationPlan: '1. Record the current port configuration. 2. Apply the new VLAN or port settings. 3. Verify link and connectivity with the requester.', testPlan: 'Link up, correct VLAN, requester confirms access.', backoutPlan: 'Re-apply the recorded configuration.', communicationPlan: 'Requester informed on completion.' },
+      { key: 'cert_renewal', name: 'TLS certificate renewal', categoryId: webServer, downtimeExpectedMinutes: 0, titleTemplate: 'TLS certificate renewal', descriptionTemplate: 'Replace an expiring TLS certificate on a public service and restart the listener.', justification: 'Certificate expiry; avoids a browser warning or a failed integration.', implementationPlan: '1. Obtain the renewed certificate and key. 2. Install and bind. 3. Restart the listener.', testPlan: 'External check: chain valid, expiry date updated, no warnings.', backoutPlan: 'Re-bind the previous certificate (kept until the next renewal).', communicationPlan: 'None unless a restart is customer-visible.' },
     ];
     await tx.insert(schema.changeTemplates).values(templates.map((t) => ({ ...t, description: t.descriptionTemplate, changeType: 'standard', riskId, skipApproval: true, customerIds: [], isActive: true }))).onConflictDoNothing();
   }
@@ -297,23 +311,21 @@ async function seedCatalogItems(tx: Tx) {
   const [existing] = await tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).limit(1);
   if (existing) return;
   const [customerApproval] = await tx.select().from(schema.approvalWorkflows).where(eq(schema.approvalWorkflows.name, 'Customer approval'));
-  const access = await optionId(tx, 'ticket_category', 'access');
-  const software = await optionId(tx, 'ticket_category', 'software');
-  const network = await optionId(tx, 'ticket_category', 'network');
-  const backup = await optionId(tx, 'ticket_category', 'backup');
-  const hardware = await optionId(tx, 'ticket_category', 'hardware');
+  // The nine platform workplace requests group under End User Computing › Workplace (a platform sub of the incident root, options.ts).
+  const workplace = await optionId(tx, 'ticket_category', 'end_user_computing__workplace');
+  if (!workplace) throw new Error('default seed: the platform sub end_user_computing__workplace is not seeded');
   const p3 = await optionId(tx, 'ticket_priority', 'p3');
   const p4 = await optionId(tx, 'ticket_priority', 'p4');
   const items = [
-    { key: 'access_request', name: 'Access Request', description: 'Request access to a system, share or application.', icon: 'key', ticketCategoryId: access, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'system', label: 'System / Application', type: 'text', required: true }, { key: 'accessLevel', label: 'Access level', type: 'select', required: true, options: ['read', 'write', 'admin'] }, { key: 'justification', label: 'Business justification', type: 'textarea', required: true }] },
-    { key: 'new_user', name: 'New User Onboarding', description: 'Create accounts and provision a device for a new joiner.', icon: 'user-plus', ticketCategoryId: access, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'fullName', label: 'Full name', type: 'text', required: true }, { key: 'department', label: 'Department', type: 'text', required: true }, { key: 'startDate', label: 'Start date', type: 'date', required: true }, { key: 'needsLaptop', label: 'Laptop required', type: 'boolean' }] },
-    { key: 'software_install', name: 'Software Installation', description: 'Install or upgrade software on a device.', icon: 'package', ticketCategoryId: software, defaultPriorityId: p4, formSchema: [{ key: 'software', label: 'Software', type: 'text', required: true }, { key: 'device', label: 'Device / hostname', type: 'text', required: true }, { key: 'licenseAvailable', label: 'License available', type: 'boolean' }] },
-    { key: 'config_change', name: 'Configuration Request', description: 'Request a configuration change (firewall rule, VLAN, DNS...).', icon: 'settings', ticketCategoryId: network, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'system', label: 'System', type: 'text', required: true }, { key: 'change', label: 'Requested change', type: 'textarea', required: true }, { key: 'window', label: 'Preferred window', type: 'text' }] },
-    { key: 'backup_restore', name: 'Backup Restore', description: 'Restore files, mailboxes or systems from backup.', icon: 'archive-restore', ticketCategoryId: backup, defaultPriorityId: p3, formSchema: [{ key: 'what', label: 'What to restore', type: 'textarea', required: true }, { key: 'pointInTime', label: 'Restore point (date/time)', type: 'text', required: true }, { key: 'target', label: 'Restore to', type: 'text' }] },
-    { key: 'new_device', name: 'New Device / Hardware', description: 'Provision a new server, network device or endpoint.', icon: 'monitor', ticketCategoryId: hardware, defaultPriorityId: p4, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'deviceType', label: 'Device type', type: 'text', required: true }, { key: 'quantity', label: 'Quantity', type: 'number', required: true }, { key: 'site', label: 'Site', type: 'text' }] },
-    { key: 'certificate_renewal', name: 'Certificate Renewal', description: 'Renew an SSL/TLS certificate.', icon: 'badge-check', ticketCategoryId: network, defaultPriorityId: p3, formSchema: [{ key: 'domain', label: 'Domain / service', type: 'text', required: true }, { key: 'expiry', label: 'Current expiry', type: 'date' }] },
-    { key: 'report_request', name: 'Report Request', description: 'Request an ad-hoc operational or security report.', icon: 'file-text', ticketCategoryId: null, defaultPriorityId: p4, formSchema: [{ key: 'report', label: 'Report needed', type: 'textarea', required: true }, { key: 'period', label: 'Period', type: 'text' }] },
-    { key: 'maintenance_request', name: 'Maintenance Request', description: 'Request a maintenance window or on-site maintenance.', icon: 'wrench', ticketCategoryId: hardware, defaultPriorityId: p4, formSchema: [{ key: 'scope', label: 'Maintenance scope', type: 'textarea', required: true }, { key: 'preferredDate', label: 'Preferred date', type: 'date' }] },
+    { key: 'access_request', name: 'Access Request', description: 'Request access to a system, share or application.', icon: 'key', ticketCategoryId: workplace, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'system', label: 'System / Application', type: 'text', required: true }, { key: 'accessLevel', label: 'Access level', type: 'select', required: true, options: ['read', 'write', 'admin'] }, { key: 'justification', label: 'Business justification', type: 'textarea', required: true }] },
+    { key: 'new_user', name: 'New User Onboarding', description: 'Create accounts and provision a device for a new joiner.', icon: 'user-plus', ticketCategoryId: workplace, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'fullName', label: 'Full name', type: 'text', required: true }, { key: 'department', label: 'Department', type: 'text', required: true }, { key: 'startDate', label: 'Start date', type: 'date', required: true }, { key: 'needsLaptop', label: 'Laptop required', type: 'boolean' }] },
+    { key: 'software_install', name: 'Software Installation', description: 'Install or upgrade software on a device.', icon: 'package', ticketCategoryId: workplace, defaultPriorityId: p4, formSchema: [{ key: 'software', label: 'Software', type: 'text', required: true }, { key: 'device', label: 'Device / hostname', type: 'text', required: true }, { key: 'licenseAvailable', label: 'License available', type: 'boolean' }] },
+    { key: 'config_change', name: 'Configuration Request', description: 'Request a configuration change (firewall rule, VLAN, DNS...).', icon: 'settings', ticketCategoryId: workplace, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'system', label: 'System', type: 'text', required: true }, { key: 'change', label: 'Requested change', type: 'textarea', required: true }, { key: 'window', label: 'Preferred window', type: 'text' }] },
+    { key: 'backup_restore', name: 'Backup Restore', description: 'Restore files, mailboxes or systems from backup.', icon: 'archive-restore', ticketCategoryId: workplace, defaultPriorityId: p3, formSchema: [{ key: 'what', label: 'What to restore', type: 'textarea', required: true }, { key: 'pointInTime', label: 'Restore point (date/time)', type: 'text', required: true }, { key: 'target', label: 'Restore to', type: 'text' }] },
+    { key: 'new_device', name: 'New Device / Hardware', description: 'Provision a new server, network device or endpoint.', icon: 'monitor', ticketCategoryId: workplace, defaultPriorityId: p4, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'deviceType', label: 'Device type', type: 'text', required: true }, { key: 'quantity', label: 'Quantity', type: 'number', required: true }, { key: 'site', label: 'Site', type: 'text' }] },
+    { key: 'certificate_renewal', name: 'Certificate Renewal', description: 'Renew an SSL/TLS certificate.', icon: 'badge-check', ticketCategoryId: workplace, defaultPriorityId: p3, formSchema: [{ key: 'domain', label: 'Domain / service', type: 'text', required: true }, { key: 'expiry', label: 'Current expiry', type: 'date' }] },
+    { key: 'report_request', name: 'Report Request', description: 'Request an ad-hoc operational or security report.', icon: 'file-text', ticketCategoryId: workplace, defaultPriorityId: p4, formSchema: [{ key: 'report', label: 'Report needed', type: 'textarea', required: true }, { key: 'period', label: 'Period', type: 'text' }] },
+    { key: 'maintenance_request', name: 'Maintenance Request', description: 'Request a maintenance window or on-site maintenance.', icon: 'wrench', ticketCategoryId: workplace, defaultPriorityId: p4, formSchema: [{ key: 'scope', label: 'Maintenance scope', type: 'textarea', required: true }, { key: 'preferredDate', label: 'Preferred date', type: 'date' }] },
   ];
   let order = 0;
   for (const it of items) {
@@ -334,6 +346,7 @@ async function seedSystemSettings(tx: Tx) {
     'tickets.transition_rules': { value: 'standard', description: 'Which status moves the lifecycle allows: strict (work moves forward through pending into an end state, nothing jumps back to New or from New to Closed), standard (any move among new, open, pending and resolved; closed and cancelled tickets come back to work through Reopen), loose (only Closed is final). Awaiting Approval is always reached through Request approval' },
     'tickets.pending_reason_required': { value: 'customer', description: 'When putting a ticket on hold needs a written reason: customer (only when the customer is the one waited on; the reason is the message they read), always, never. The party waited on is always recorded' },
     'tickets.cancel_comment_required': { value: false, description: 'Staff must give a reason to cancel a ticket (the closure code and the audit trail always record the cancellation)' },
+    'pm.ticket_category_key': { value: 'preventive_maintenance', description: 'Key of the ticket category the field module classifies preventive-maintenance requests under (a category of the AMC & Field Service root by default)' },
     'tickets.reopen_comment_required': { value: false, description: 'Staff must give a reason to reopen a resolved, closed or cancelled ticket (the audit trail and the reopen count always record it; customers always say what is still wrong)' },
     'approvals.default_due_days': { value: 3, description: 'Days an approver is given to decide when the request names no due date (0 = due the same day)' },
     'approvals.reminder_hours': { value: 24, description: 'Hours an approval may wait before its approvers are reminded once by the hourly job (0 = never)' },

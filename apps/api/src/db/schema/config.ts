@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { pgTable, text, boolean, uuid, jsonb, index, uniqueIndex, integer, primaryKey, date, timestamp } from 'drizzle-orm/pg-core';
 import { id, timestamps, statusCategoryEnum, domainEnum } from './_common';
 
@@ -59,6 +60,19 @@ export const customFieldDefinitions = pgTable('custom_field_definitions', {
   ...timestamps,
 }, (t) => [uniqueIndex('custom_field_entity_key_idx').on(t.entity, t.key)]);
 
+/**
+ * One-off upgrades and tombstones recorded by the seed: `name` is the stamp
+ * (`legacy_categories_v1`, `assignment_rules_v1`, `tombstone:<table>:<key>`),
+ * `detail` what it touched. A stamp runs exactly once per installation, so an
+ * administrator's later edit survives; a tombstone keeps a deleted default
+ * deleted on the next start.
+ */
+export const seedStamps = pgTable('seed_stamps', {
+  name: text('name').primaryKey(),
+  appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
+  detail: jsonb('detail').$type<Record<string, unknown>>(),
+});
+
 export const systemSettings = pgTable('system_settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').$type<unknown>().notNull(),
@@ -70,6 +84,8 @@ export const systemSettings = pgTable('system_settings', {
 /** Weekly working hours (per timezone) used by SLA policies and sites. */
 export const businessCalendars = pgTable('business_calendars', {
   id: id(),
+  /** Stable key of a seeded calendar (`cal_24x7`, `cal_business_9x5`); null for calendars an administrator creates. */
+  key: text('key'),
   name: text('name').notNull(),
   description: text('description'),
   timezone: text('timezone').notNull().default('UTC'),
@@ -79,7 +95,7 @@ export const businessCalendars = pgTable('business_calendars', {
   holidayCalendarId: uuid('holiday_calendar_id'),
   isDefault: boolean('is_default').notNull().default(false),
   ...timestamps,
-});
+}, (t) => [uniqueIndex('business_calendars_key_uniq').on(t.key).where(sql`${t.key} IS NOT NULL`)]);
 
 export const holidayCalendars = pgTable('holiday_calendars', {
   id: id(),
@@ -150,10 +166,12 @@ export const escalationRules = pgTable('escalation_rules', {
 
 export const approvalWorkflows = pgTable('approval_workflows', {
   id: id(),
+  /** Stable key of a seeded workflow (`customer_approval`, `service_manager_approval`, `cab_approval`); null for an administrator's own. */
+  key: text('key'),
   name: text('name').notNull(),
   description: text('description'),
   /** [{ name, approverType: 'customer_contact'|'role'|'user'|'team'|'account_manager', approverRef, required: 'all'|'any' }] */
   steps: jsonb('steps').$type<Record<string, unknown>[]>().notNull().default([]),
   isActive: boolean('is_active').notNull().default(true),
   ...timestamps,
-});
+}, (t) => [uniqueIndex('approval_workflows_key_uniq').on(t.key).where(sql`${t.key} IS NOT NULL`)]);

@@ -234,6 +234,7 @@ export async function portalListParams(ctx: Ctx, q: PortalTicketStatsQuery): Pro
     isMajor: undefined,
     open: undefined,
     knownError: undefined,
+    other: undefined,
   };
 }
 
@@ -285,6 +286,7 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     isMajor: undefined,
     open: undefined,
     knownError: undefined,
+    other: undefined,
   });
   const requesterNames = await userNamesOnly(ctx, res.items.map((r) => r.requesterUserId));
   const statusOf = await portalStatusOf(ctx);
@@ -300,6 +302,8 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     siteName: r.siteName,
     serviceName: r.serviceName,
     categoryLabel: r.categoryLabel,
+    /** "Root › Category": the badge reads the whole path, so "Firewall Incident" never appears without its area. */
+    pathLabel: r.pathLabel,
     requesterUserId: r.requesterUserId,
     requesterName: r.requesterUserId ? requesterNames.get(r.requesterUserId) ?? null : null,
     isMine: r.requesterUserId === ctx.user.id,
@@ -399,6 +403,7 @@ export async function getPortalTicket(ctx: Ctx, id: string, requested?: string |
     impact: t.impact,
     urgency: t.urgency,
     category: t.category,
+    pathLabel: t.pathLabel,
     site: t.site,
     service: t.service,
     requester: t.requester ? { id: t.requester.id, name: t.requester.name } : null,

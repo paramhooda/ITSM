@@ -1,5 +1,6 @@
 import { DOMAINS } from '@itsm/shared';
 import { useLookups, useEngineers } from '@/hooks/useLookups';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
 import type { FieldSpec, Values } from './FormDialog';
 
 /** Service catalog types + the editor field spec shared by the admin list and the browse page. */
@@ -76,7 +77,7 @@ export function useServiceFields(): FieldSpec<Values>[] {
     { key: 'statusId', label: 'Status', type: 'select', options: options('service_status').map((c) => ({ value: c.id, label: c.label })) },
     { key: 'defaultTeamId', label: 'Default team', type: 'select', options: (lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
     { key: 'defaultSlaPolicyId', label: 'Default SLA policy', type: 'select', placeholder: 'Platform default', options: (lookups?.slaPolicies ?? []).map((p) => ({ value: p.id, label: p.name })) },
-    { key: 'defaultTicketCategoryId', label: 'Default ticket category', type: 'select', options: options('ticket_category').map((o) => ({ value: o.id, label: o.label })) },
+    { key: 'defaultTicketCategoryId', label: 'Default ticket category', type: 'custom', span: 2, hint: 'Service area › category pre-filled on tickets raised against this service', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} levels="category" disabled={disabled} placeholder="None" /> },
     { key: 'ownerUserId', label: 'Owner', type: 'select', options: (engineers.data ?? []).map((u) => ({ value: u.id, label: u.name })) },
     { key: 'description', label: 'Description', type: 'textarea', rows: 3 },
     { key: 'ciTypeKeys', label: 'CI types covered', type: 'multiselect', options: (lookups?.ciTypes ?? []).map((t) => ({ value: t.key, label: t.name })) },

@@ -126,6 +126,8 @@ export type Domain = (typeof DOMAINS)[number];
 
 /** Configurable option lists (picklists) managed in Administration. */
 export const OPTION_TYPES = [
+  // The classification trees: root (service area or activity main) -> category (incident catalog or activity sub) -> leaf (incident type or change activity).
+  'ticket_service_area',
   'ticket_category',
   'ticket_subcategory',
   'ticket_priority',
@@ -160,14 +162,32 @@ export const OPTION_TYPES = [
   'security_severity',
   'kb_type',
   'team_type',
+  /** F1 to F4: the request fulfilment target a catalog item carries (hours and days in `metadata`); rows load in the SLA commit. */
+  'fulfilment_class',
 ] as const;
 export type OptionType = (typeof OPTION_TYPES)[number];
 
-/** Option types that hang off a parent type: their `parentId` must reference an option of the parent type. */
+/**
+ * Option types that hang off a parent type: a `parentId`, when sent, must reference an option of the parent type.
+ * The ticket classification is a three-level chain: ticket_service_area (roots) -> ticket_category -> ticket_subcategory.
+ */
 export const OPTION_PARENT_TYPES: Partial<Record<OptionType, OptionType>> = {
+  ticket_category: 'ticket_service_area',
   ticket_subcategory: 'ticket_category',
   service_subcategory: 'service_category',
 };
+
+/**
+ * Child types whose parent is optional: an administrator may still create a flat category without inventing a root
+ * (the picker shows parentless categories under a virtual "Uncategorised" group). A leaf always needs its category.
+ */
+export const OPTIONAL_PARENT_TYPES: readonly OptionType[] = ['ticket_category'];
+
+/**
+ * Option types too large for `/config/lookups` (the 1,467 classification leaves): served by the children, search and
+ * `:id` routes and cached per parent in the web instead of travelling with every page load.
+ */
+export const HEAVY_OPTION_TYPES = ['ticket_subcategory'] as const;
 
 export const CHANGE_TYPES = ['standard', 'normal', 'emergency'] as const;
 export const LINK_TYPES = ['related', 'duplicate_of', 'caused_by', 'blocks', 'child_of', 'problem_of', 'change_for', 'resolved_by'] as const;

@@ -13,6 +13,8 @@ import { FormSchemaBuilder, type FormFieldDef } from '@/components/admin/FormSch
 import { useAdminMutation, slugify } from '@/components/admin/api';
 import { useSlaPolicies } from '@/components/sla/api';
 import { useConfigKind } from '@/components/admin/api';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabelOf } from '@/lib/optionPath';
 
 interface CatalogItem {
   id: string;
@@ -67,7 +69,7 @@ export default function CatalogPage() {
     return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   };
   const f = useConfigFilter(all, {
-    search: [(i) => i.name, (i) => i.key, (i) => i.description, (i) => i.categoryLabel, (i) => i.ticketCategoryLabel, (i) => i.teamName, (i) => i.slaPolicyName, (i) => i.approvalWorkflowName],
+    search: [(i) => i.name, (i) => i.key, (i) => i.description, (i) => i.categoryLabel, (i) => pathLabelOf(i.ticketCategoryId, lookups.byId, i.ticketCategoryLabel ?? ''), (i) => i.teamName, (i) => i.slaPolicyName, (i) => i.approvalWorkflowName],
     selects: [
       { key: 'category', label: 'Category', options: distinct((i) => [i.categoryId, i.categoryLabel]), predicate: (i, v) => i.categoryId === v },
       { key: 'team', label: 'Team', options: distinct((i) => [i.teamId, i.teamName]), predicate: (i, v) => i.teamId === v },
@@ -84,7 +86,7 @@ export default function CatalogPage() {
     { key: 'description', label: 'Description', type: 'textarea', rows: 2, hint: 'Shown to requesters in the portal' },
     { key: 'categoryId', label: 'Catalog category', type: 'select', options: lookups.options('service_category').map((o) => ({ value: o.id, label: o.label })) },
     { key: 'icon', label: 'Icon', type: 'text', placeholder: 'lucide icon name', mono: true },
-    { key: 'ticketCategoryId', label: 'Ticket category', type: 'select', section: 'Resulting ticket', options: lookups.options('ticket_category').map((o) => ({ value: o.id, label: o.label })) },
+    { key: 'ticketCategoryId', label: 'Ticket category', type: 'custom', span: 2, section: 'Resulting ticket', hint: 'Service area › category the request is classified under', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} ticketType="request" levels="category" disabled={disabled} placeholder="Not classified" /> },
     { key: 'defaultPriorityId', label: 'Default priority', type: 'select', options: lookups.options('ticket_priority').map((o) => ({ value: o.id, label: o.label })) },
     { key: 'serviceId', label: 'Service', type: 'select', options: (lookups.lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name })) },
     { key: 'teamId', label: 'Fulfilment team', type: 'select', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
@@ -117,7 +119,7 @@ export default function CatalogPage() {
         <MonoCell>{r.key}</MonoCell>
       </div>
     ) },
-    { key: 'category', header: 'Category', render: (r) => <MutedCell>{r.categoryLabel ?? r.ticketCategoryLabel ?? '—'}</MutedCell> },
+    { key: 'category', header: 'Category', render: (r) => <MutedCell>{r.categoryLabel ?? (r.ticketCategoryId ? pathLabelOf(r.ticketCategoryId, lookups.byId, r.ticketCategoryLabel ?? '…') : '—')}</MutedCell> },
     { key: 'sla', header: 'SLA', render: (r) => <MutedCell>{r.slaPolicyName ?? 'Inherited'}</MutedCell> },
     { key: 'team', header: 'Team', render: (r) => <MutedCell>{r.teamName ?? '—'}</MutedCell> },
     { key: 'approval', header: 'Approval', render: (r) => (r.approvalWorkflowName ? <Badge color="purple">{r.approvalWorkflowName}</Badge> : <MutedCell>None</MutedCell>) },

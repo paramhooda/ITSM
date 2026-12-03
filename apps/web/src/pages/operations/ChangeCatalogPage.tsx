@@ -6,6 +6,7 @@ import { PageHeader, ListShell, FilterGroup, FilterSelect, FilterOptions, EmptyS
 import { KpiGrid } from '@/components/dashboards/KpiGrid';
 import { useListState } from '@/hooks/useListState';
 import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { groupByRoot, pathLabelOf } from '@/lib/optionPath';
 import { useAuthStore } from '@/stores/auth';
 import { CHANGE_MODULES } from '@/layouts/modules';
 import { changesApi, changeKeys, type ChangeTemplate } from '@/components/changes/api';
@@ -33,10 +34,12 @@ export default function ChangeCatalogPage() {
   const navigate = useNavigate();
   const can = useAuthStore((s) => s.can);
   const { state, set } = useListState();
-  const { options, lookups } = useLookups();
+  const { options, lookups, byId } = useLookups();
   const customers = useCustomersLookup();
   const customerItems = customers.data?.items ?? [];
-  const categories = options('ticket_category');
+  // Change categories grouped by their service area (one optgroup per area), never a flat list; the API matches the category itself.
+  const categories = options('ticket_category', { ticketType: 'change' });
+  const categoryGroups = useMemo(() => groupByRoot(categories, byId).map((g) => ({ label: g.label, options: g.items.map((o) => ({ value: o.id, label: o.label })) })), [categories, byId]);
   const services = lookups?.services ?? [];
   // Only a known type reaches the API: while the router swaps pages the URL may briefly carry another page's `type`.
   const type = TYPE_OPTIONS.some((o) => o.value === state.type) ? state.type : undefined;
@@ -54,7 +57,7 @@ export default function ChangeCatalogPage() {
   const addApplied = (key: string, label: ReactNode) => applied.push({ key, label, onRemove: () => set({ [key]: undefined }) });
   if (state.q) addApplied('q', `Search: “${state.q}”`);
   if (state.customerId) addApplied('customerId', `Customer: ${customerItems.find((c) => c.id === state.customerId)?.name ?? '…'}`);
-  if (state.categoryId) addApplied('categoryId', `Category: ${categories.find((c) => c.id === state.categoryId)?.label ?? '…'}`);
+  if (state.categoryId) addApplied('categoryId', `Category: ${pathLabelOf(state.categoryId, byId)}`);
   if (state.serviceId) addApplied('serviceId', `Service: ${services.find((s) => s.id === state.serviceId)?.name ?? '…'}`);
   if (type) addApplied('type', `Type: ${TYPE_OPTIONS.find((t) => t.value === type)?.label ?? type}`);
   if (state.preApproved === 'true') addApplied('preApproved', 'Pre-approved only');
@@ -69,7 +72,7 @@ export default function ChangeCatalogPage() {
         <FilterSelect value={state.customerId ?? ''} onChange={(e) => set({ customerId: e.target.value })} placeholder="All customers" options={customerItems.map((c) => ({ value: c.id, label: c.name }))} aria-label="Customer" />
       </FilterGroup>
       <FilterGroup label="Category">
-        <FilterSelect value={state.categoryId ?? ''} onChange={(e) => set({ categoryId: e.target.value })} placeholder="Any category" options={categories.map((c) => ({ value: c.id, label: c.label }))} aria-label="Category" />
+        <FilterSelect value={state.categoryId ?? ''} onChange={(e) => set({ categoryId: e.target.value })} placeholder="Any category" groups={categoryGroups} aria-label="Category" />
       </FilterGroup>
       <FilterGroup label="Service">
         <FilterSelect value={state.serviceId ?? ''} onChange={(e) => set({ serviceId: e.target.value })} placeholder="Any service" options={services.map((s) => ({ value: s.id, label: s.name }))} aria-label="Service" />

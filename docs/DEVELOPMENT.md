@@ -13,6 +13,19 @@ npm run dev                     # API :8080, web :5173 (proxying /api), worker
 
 Useful: `npm run typecheck`, `npm test` (API unit/integration tests, needs a database), `npm run db:generate` (new drizzle migration after editing `src/db/schema/*`).
 
+## Seed data
+
+`apps/api/src/seed/` holds the defaults every installation gets (`defaults.ts` wires the order; `options.ts` the platform option lists; `catalog/` the catalog masters) and `seed/demo/` the demonstration dataset loaded once with `SEED_DEMO_DATA=true`. Rules: a default row is inserted by key when missing and never updated (an administrator's edit survives); a change to a shipped default is a stamped upgrade (`seed/catalog/stamps.ts`: `once(tx, name, fn)` records it in `seed_stamps`); deleted keyed rows are tombstoned (`seed/catalog/tombstones.ts`) and insert-if-missing skips them; nothing legacy is inserted on a fresh database (the old classification keys live in `packages/shared/src/legacy.ts` for the upgrade stamps, the remap command and the tests).
+
+The classification trees are data files, not code: `apps/api/src/seed/catalog/data/incident-tree.json`, `activity-tree.json`, `change-activities.json` and `report.json` (counts, normalisations, duplicates kept, platform-added rows; the tests and the seed log quote it). They are generated from the owner's three workbooks under `apps/api/scripts/catalog/masters/` by
+
+```bash
+cd apps/api && node scripts/catalog/generate-defaults.mjs            # reads scripts/catalog/masters/*.xlsx, applies rules.mjs (N1–N18), rewrites data/ and docs/CATALOG-DEFAULTS.md
+cd apps/api && node scripts/catalog/write-report.mjs                 # re-renders docs/CATALOG-DEFAULTS.md from data/report.json only
+```
+
+The output is deterministic (a re-run on the same workbooks is a no-op diff), every count the plan relies on is asserted by the generator, and `test/catalog-defaults.test.ts` checks a seeded database against `report.json`. Never edit the data files or the generated document by hand: change `rules.mjs` or the workbook and regenerate. The demo (`seed/demo/`) resolves classification by label path (`refs.classification(['Network', 'Firewall Incident', 'Firewall Down'])`), policies and workflows by name or key and catalog items by key, so it never carries an opaque `inc_0199`; a path that names nothing, or only an inactive copy, fails the load with `default seed missing classification "…"`.
+
 ## Backend module pattern (`apps/api/src/modules/<name>`)
 
 ```
@@ -47,9 +60,9 @@ Rules:
 
 ## Adding a configurable option list
 
-1. Add the type to `OPTION_TYPES` in `packages/shared/src/constants.ts`.
-2. Seed defaults in `apps/api/src/seed/options.ts`.
-3. Reference by `type` in forms via `useLookups().options('my_type')`.
+1. Add the type to `OPTION_TYPES` in `packages/shared/src/constants.ts`; a type whose rows sit under another type's rows is chained in `OPTION_PARENT_TYPES` (`ticket_category` → `ticket_service_area` → optional through `OPTIONAL_PARENT_TYPES`; `ticket_subcategory` → `ticket_category`).
+2. Seed defaults in `apps/api/src/seed/options.ts` (platform rows) or, for a large tree, as data under `seed/catalog/data/` loaded by `seedTree`.
+3. Reference by `type` in forms via `useLookups().options('my_type')`. A type listed in `HEAVY_OPTION_TYPES` is left out of `/config/lookups`; its rows are read through `GET /config/options/children`, `/search` and `/:id` (`useOptionChildren`, `useOptionSearch`, `useOptionPath`, lazy `byId`) and chosen with `ClassificationPicker`, never a flat select.
 
 ## Adding an integration adapter
 

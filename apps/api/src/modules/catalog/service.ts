@@ -4,6 +4,7 @@ import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
 import { isCustomerUser } from '@/core/authz';
+import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
 
 /**
  * Service request catalog: request types with their own forms, approvals, SLA
@@ -199,6 +200,8 @@ export async function createItem(ctx: Ctx, input: CatalogItemInput) {
   if (exists) throw new ConflictError(`A catalog item with key "${key}" already exists`);
   const formSchema = validateFormSchema(input.formSchema);
   await assertRefs(ctx, input);
+  // Re-creating a deleted default by hand (same key) lifts its tombstone, so the seed treats the row as the administrator's.
+  await clearTombstone(ctx.tx, 'catalog_items', key);
   const [row] = await ctx.tx
     .insert(schema.catalogItems)
     .values({
@@ -233,6 +236,8 @@ export async function updateItem(ctx: Ctx, id: string, patch: Partial<CatalogIte
     const key = patch.key.trim().toLowerCase();
     if (!KEY_FORMAT.test(key)) throw new ValidationError('Key may contain only lowercase letters, digits and underscores');
     if (key !== before.key) {
+      // A loaded default's key is what the seed finds it by: renaming it would let the next start insert the default again beside it.
+      if ((before.metadata as { system?: unknown } | null)?.system === true) throw new ValidationError('The key of a loaded default cannot be changed; everything else can');
       const [exists] = await ctx.tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).where(eq(schema.catalogItems.key, key)).limit(1);
       if (exists) throw new ConflictError(`A catalog item with key "${key}" already exists`);
     }
@@ -256,7 +261,9 @@ export async function deleteItem(ctx: Ctx, id: string) {
   const [{ count }] = await ctx.tx.select({ count: sql<number>`count(*)::int` }).from(schema.tickets).where(eq(schema.tickets.catalogItemId, id));
   if (count > 0) throw new ConflictError(`${count} ticket(s) were raised from this catalog item. Deactivate it instead of deleting it.`);
   await ctx.tx.delete(schema.catalogItems).where(eq(schema.catalogItems.id, id));
-  await ctx.audit({ entityType: 'catalog_item', entityId: id, entityLabel: row.name, action: 'delete' });
+  // Deleted defaults do not return: the tombstone makes the seed's insert-if-missing skip this key on every later start.
+  await tombstone(ctx.tx, 'catalog_items', row.key, { deletedBy: ctx.user.id, name: row.name });
+  await ctx.audit({ entityType: 'catalog_item', entityId: id, entityLabel: row.name, action: 'delete', metadata: { key: row.key, tombstoned: true } });
   return { deleted: true };
 }
 
@@ -271,10 +278,13 @@ export async function cloneItem(ctx: Ctx, id: string, opts: { key?: string; name
     if (opts.key) throw new ConflictError(`A catalog item with key "${key}" already exists`);
     key = `${row.key}_copy${i}`;
   }
-  const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = row;
+  const { id: _id, createdAt: _c, updatedAt: _u, metadata, ...rest } = row;
+  const { system: _system, ...copiedMetadata } = (metadata ?? {}) as Record<string, unknown>;
+  await clearTombstone(ctx.tx, 'catalog_items', key);
   const [copy] = await ctx.tx
     .insert(schema.catalogItems)
-    .values({ ...rest, key, name: opts.name?.trim() || `Copy of ${row.name}`, isActive: false })
+    // A copy is the administrator's own row: it keeps the source's provenance but not the `system` lock on its key.
+    .values({ ...rest, metadata: copiedMetadata, key, name: opts.name?.trim() || `Copy of ${row.name}`, isActive: false })
     .returning();
   await ctx.audit({ entityType: 'catalog_item', entityId: copy.id, entityLabel: copy.name, action: 'clone', metadata: { sourceId: id } });
   return getItem(ctx, copy.id);

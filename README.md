@@ -11,7 +11,7 @@ cp .env.example .env     # optional: set passwords, SMTP, AI provider
 docker compose up -d
 ```
 
-Open http://localhost:8080 and sign in with `admin@msp.local` / `Admin@12345` (change these in `.env` before the first start for production). The first start creates the schema, seeds the NOC/SOC/AMC operating defaults and, when `SEED_DEMO_DATA=true` (default), a realistic sample MSP with customers, contracts, assets, CIs and tickets.
+Open http://localhost:8080 and sign in with `admin@msp.local` / `Admin@12345` (change these in `.env` before the first start for production). The first start creates the schema, seeds the operating defaults (the incident, request and change classification trees loaded from the catalog masters, the option lists, roles, teams, calendars, SLA policies, workflows and templates; all editable in Administration, see `docs/CATALOG-DEFAULTS.md`) and, when `SEED_DEMO_DATA=true` (default), a realistic sample MSP with customers, contracts, assets, CIs and tickets. The defaults load with `SEED_DEMO_DATA=false` too.
 
 Everything is downloaded and built inside Docker: no local Node.js, database or build tooling is required.
 

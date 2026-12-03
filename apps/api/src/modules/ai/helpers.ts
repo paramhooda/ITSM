@@ -6,6 +6,7 @@ import { getTicket } from '@/modules/tickets/service';
 import { listTickets } from '@/modules/tickets/list';
 import { timeline } from '@/modules/tickets/activity';
 import { loadTicket, loadTicketByNumber, optionsOfType, type TicketRow } from '@/modules/tickets/common';
+import { classificationPath, isClassificationType } from '@/modules/tickets/classification';
 import { listCisMin } from '@/modules/cmdb/service';
 import type { ListQuery } from '@/modules/tickets/schemas';
 import { engineerDirectory } from '@/modules/iam/service';
@@ -59,13 +60,50 @@ export async function resolveCustomerId(ctx: Ctx, ref?: string | null, required 
   throw new ValidationError(`Customer "${r}" is ambiguous: ${pick.map((c) => `${c.name} (${c.code})`).join(', ')}. Ask the user which one they mean.`);
 }
 
-export async function resolveOption(ctx: Ctx, type: string, ref?: string | null) {
+const LIST_CAP = 20;
+
+export interface ResolveOptionScope {
+  /** Only options whose `appliesTo` includes the type (or is empty). */
+  ticketType?: string | null;
+  /** Only the children of this option (a category's leaves, a root's categories). */
+  parentId?: string | null;
+}
+
+/**
+ * An option by id, key or label (exact, then prefix, then substring), among the
+ * active rows of `type`. For the classification tree the scope narrows the
+ * candidates: `ticketType` to the type's `appliesTo` slice and `parentId` to one
+ * node's children, so "Performance Issue" resolves inside the given category.
+ * When several labels match equally without such a scope (38 catalogs carry
+ * "Performance Issue", 80 an "Other") it throws the same ambiguity error
+ * `resolveCustomer` uses, listing up to 20 paths; a miss lists at most 20 keys.
+ */
+export async function resolveOption(ctx: Ctx, type: string, ref?: string | null, scope: ResolveOptionScope = {}) {
   const r = ref?.trim();
   if (!r) return null;
-  const all = (await optionsOfType(ctx.tx, type)).filter((o) => o.isActive);
-  const hit = all.find((o) => o.id === r) ?? all.find((o) => o.key.toLowerCase() === r.toLowerCase()) ?? all.find((o) => o.label.toLowerCase() === r.toLowerCase()) ?? all.find((o) => o.label.toLowerCase().startsWith(r.toLowerCase())) ?? all.find((o) => o.label.toLowerCase().includes(r.toLowerCase()));
-  if (!hit) throw new ValidationError(`Unknown ${type.replace(/_/g, ' ')} "${r}". Valid values: ${all.map((o) => o.key).join(', ')}`);
-  return hit;
+  let all = (await optionsOfType(ctx.tx, type)).filter((o) => o.isActive);
+  const tree = isClassificationType(type);
+  if (tree && scope.ticketType) all = all.filter((o) => !o.appliesTo.length || o.appliesTo.includes(scope.ticketType!));
+  if (tree && scope.parentId) all = all.filter((o) => o.parentId === scope.parentId);
+  const low = r.toLowerCase();
+  const byId = all.find((o) => o.id === r);
+  if (byId) return byId;
+  const byKey = all.find((o) => o.key.toLowerCase() === low);
+  if (byKey) return byKey;
+  const tiers = [all.filter((o) => o.label.toLowerCase() === low), all.filter((o) => o.label.toLowerCase().startsWith(low)), all.filter((o) => o.label.toLowerCase().includes(low))];
+  const hits = tiers.find((t) => t.length) ?? [];
+  const what = type.replace(/_/g, ' ');
+  if (!hits.length) {
+    const keys = all.slice(0, LIST_CAP).map((o) => o.key);
+    const more = all.length - keys.length;
+    throw new ValidationError(`Unknown ${what} "${r}". Valid values: ${keys.join(', ')}${more > 0 ? ` and ${more} more; use list_options to browse the list` : ''}`);
+  }
+  if (hits.length === 1) return hits[0]!;
+  // Several labels match equally: name the paths so the user can pick one (never the first hit among a thousand leaves).
+  const paths = tree ? await classificationPath(ctx.tx, hits.slice(0, LIST_CAP).map((o) => o.id)) : null;
+  const names = hits.slice(0, LIST_CAP).map((o) => paths?.get(o.id)?.pathLabel ?? o.label);
+  const more = hits.length - names.length;
+  throw new ValidationError(`${what.replace(/^\w/, (c) => c.toUpperCase())} "${r}" is ambiguous: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Ask the user which one they mean${tree ? ', or give the parent' : ''}.`);
 }
 
 export async function resolveService(ctx: Ctx, ref?: string | null) {
@@ -383,7 +421,7 @@ export const compactTimeline = (items: Awaited<ReturnType<typeof timeline>>['ite
 export const period = (days: number) => new Date(Date.now() - days * 86_400_000);
 
 /** Fills the flag keys `ListQuery` requires (zod transforms make them required-but-undefined). */
-export const listQuery = (q: Partial<ListQuery>): ListQuery => ({ page: 1, pageSize: 20, order: 'desc', unassigned: undefined, mine: undefined, watching: undefined, isMajor: undefined, open: undefined, knownError: undefined, ...q });
+export const listQuery = (q: Partial<ListQuery>): ListQuery => ({ page: 1, pageSize: 20, order: 'desc', unassigned: undefined, mine: undefined, watching: undefined, isMajor: undefined, open: undefined, knownError: undefined, other: undefined, ...q });
 
 /** Display name of a customer the caller may see (used in previews). */
 export async function customerName(ctx: Ctx, id: string): Promise<string> {

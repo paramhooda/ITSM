@@ -36,9 +36,10 @@ export async function seedKnownErrors(state: DemoState, tx: Tx) {
     if (t.resolvedAt) keStatus = 'resolved';
     else {
       // The newest open change of the same customer delivers the fix (a closed change would contradict "fix in progress");
+      // a change in the problem's service area (the classification root the incident and activity trees share) is preferred;
       // without one the known error stays open with its workaround.
       const own = changes.filter((c) => c.customerKey === t.customerKey).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-      const fix = own.find((c) => c.open && c.categoryKey === t.categoryKey) ?? own.find((c) => c.open);
+      const fix = own.find((c) => c.open && c.rootKey && c.rootKey === t.rootKey) ?? own.find((c) => c.open);
       if (fix) {
         keStatus = 'fix_in_progress';
         fixChangeId = fix.id;

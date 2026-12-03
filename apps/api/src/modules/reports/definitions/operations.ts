@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { registerReport, type ReportResult } from '../registry';
-import { rows, customerCond, rangeCond, socCond, openCond, limitSql, pct, num, round1, col, totals, countsOf, STATUS_CATEGORY_LABEL, boolParam, ticketJoins, minutesBetween, customerParam, dateRangeParam } from './helpers';
+import { rows, customerCond, rangeCond, socCond, openCond, limitSql, pct, num, round1, col, totals, countsOf, STATUS_CATEGORY_LABEL, boolParam, ticketJoins, minutesBetween, customerParam, dateRangeParam, CATEGORY_PATH, ROOT_LABEL, classificationLevelParam, classificationLevel } from './helpers';
 
 const groupCount = (list: Record<string, unknown>[], key: string, fallback = 'Unspecified') => {
   const m = new Map<string, number>();
@@ -113,11 +113,12 @@ registerReport({
   category: 'soc',
   permissions: ['reports:run', 'soc:read'],
   portal: true,
-  parameters: [customerParam, dateRangeParam, { key: 'severityIds', label: 'Severity', type: 'multiselect', optionType: 'security_severity' }],
+  parameters: [customerParam, dateRangeParam, { key: 'severityIds', label: 'Severity', type: 'multiselect', optionType: 'security_severity' }, classificationLevelParam],
   async run(ctx, p): Promise<ReportResult> {
+    const level = classificationLevel(p);
     const sev = Array.isArray(p.severityIds) ? (p.severityIds as string[]) : typeof p.severityIds === 'string' && p.severityIds ? String(p.severityIds).split(',') : [];
     const list = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT t.id, t.number, t.title, cu.name AS customer, sev.label AS severity, sev.level AS severity_level, pr.label AS priority, cat.label AS category, st.label AS status, st.status_category, asg.name AS assignee,
+      SELECT t.id, t.number, t.title, cu.name AS customer, sev.label AS severity, sev.level AS severity_level, pr.label AS priority, ${CATEGORY_PATH} AS category, ${ROOT_LABEL} AS service_area, st.label AS status, st.status_category, asg.name AS assignee,
         t.created_at, t.resolved_at, ${minutesBetween(sql`t.resolved_at`, sql`t.created_at`)} AS mttr_minutes, ${minutesBetween(sql`t.first_response_at`, sql`t.created_at`)} AS response_minutes, t.escalation_level, ci.name AS ci, (t.integration_event_id IS NOT NULL) AS from_siem,
         EXISTS (SELECT 1 FROM ticket_slas s WHERE s.ticket_id = t.id AND s.state = 'breached') AS breached
       FROM tickets t LEFT JOIN config_options sev ON sev.id = t.security_severity_id LEFT JOIN cis ci ON ci.id = t.primary_ci_id ${ticketJoins}
@@ -137,7 +138,7 @@ registerReport({
       ],
       charts: [
         { type: 'bar', title: 'By severity', data: groupCount(list, 'severity'), x: 'label', y: 'count', emphasis: list.map((r) => r.severity).filter(Boolean).map(String)[0], insight: ['concentration'] },
-        { type: 'bar', title: 'By category', data: groupCount(list, 'category').slice(0, 12), x: 'label', y: 'count' },
+        { type: 'bar', title: level === 'root' ? 'By service area' : 'By category', data: groupCount(list, level === 'root' ? 'service_area' : 'category').slice(0, 12), x: 'label', y: 'count' },
         { type: 'donut', title: 'Open vs resolved', data: countsOf(list, 'status_category', 'open', STATUS_CATEGORY_LABEL), x: 'label', y: 'count', insight: 'none' },
       ],
     };
@@ -152,15 +153,18 @@ registerReport({
   category: 'noc',
   permissions: ['reports:run'],
   portal: false,
-  parameters: [customerParam, dateRangeParam],
+  parameters: [customerParam, dateRangeParam, classificationLevelParam],
   async run(ctx, p): Promise<ReportResult> {
+    const level = classificationLevel(p);
     const base = sql`t.domain <> 'soc' ${rangeCond(sql`t.created_at`, p.from, p.to)} ${customerCond(p.customerId)}`;
+    // One row per classification root (the default) or per category with its path, so a NOC lead reads 14 areas before 80 catalogs.
+    const groupLabel = level === 'root' ? sql`coalesce(${ROOT_LABEL}, 'Uncategorised')` : sql`coalesce(${CATEGORY_PATH}, 'Uncategorised')`;
     const byCategory = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT coalesce(cat.label, 'Uncategorized') AS category, count(*)::int AS tickets, count(*) FILTER (WHERE t.type = 'incident')::int AS incidents, count(*) FILTER (WHERE t.resolved_at IS NOT NULL)::int AS resolved,
+      SELECT ${groupLabel} AS category, count(*)::int AS tickets, count(*) FILTER (WHERE t.type = 'incident')::int AS incidents, count(*) FILTER (WHERE t.resolved_at IS NOT NULL)::int AS resolved,
         ${minutesBetween(sql`avg(t.first_response_at - t.created_at)`, sql`interval '0'`)} AS avg_response_minutes, ${minutesBetween(sql`avg(t.resolved_at - t.created_at)`, sql`interval '0'`)} AS avg_resolution_minutes,
         count(*) FILTER (WHERE t.integration_event_id IS NOT NULL)::int AS monitoring_generated, count(*) FILTER (WHERE pr.level <= 2)::int AS p1_p2,
         (SELECT count(*)::int FROM ticket_slas s WHERE s.ticket_id = ANY(array_agg(t.id)) AND s.state = 'breached') AS breached
-      FROM tickets t LEFT JOIN config_options cat ON cat.id = t.category_id LEFT JOIN config_options pr ON pr.id = t.priority_id
+      FROM tickets t LEFT JOIN config_options cat ON cat.id = t.category_id LEFT JOIN config_options root ON root.id = cat.parent_id LEFT JOIN config_options pr ON pr.id = t.priority_id
       WHERE ${base} GROUP BY 1 ORDER BY 2 DESC ${limitSql(200)}`);
     const workload = await rows<Record<string, unknown>>(ctx, sql`
       SELECT coalesce(u.name, 'Unassigned') AS engineer, count(*)::int AS tickets, count(*) FILTER (WHERE t.resolved_at IS NOT NULL)::int AS resolved,
@@ -179,7 +183,7 @@ registerReport({
       return den ? Math.round(table.reduce((s, r) => s + (r[k] === null ? 0 : num(r[k]) * num(r[w])), 0) / den) : null;
     };
     return {
-      columns: totals([col('category', 'Category'), col('tickets', 'Tickets', 'number'), col('incidents', 'Incidents', 'number'), col('p1_p2', 'P1/P2', 'number'), col('resolved', 'Resolved', 'number'), col('avg_response_minutes', 'Avg response', 'minutes'), col('avg_resolution_minutes', 'Avg resolution', 'minutes'), col('breached', 'SLA breaches', 'number'), col('monitoring_generated', 'From monitoring', 'number')], ['tickets', 'incidents', 'p1_p2', 'resolved', 'breached', 'monitoring_generated']),
+      columns: totals([col('category', level === 'root' ? 'Service area' : 'Category'), col('tickets', 'Tickets', 'number'), col('incidents', 'Incidents', 'number'), col('p1_p2', 'P1/P2', 'number'), col('resolved', 'Resolved', 'number'), col('avg_response_minutes', 'Avg response', 'minutes'), col('avg_resolution_minutes', 'Avg resolution', 'minutes'), col('breached', 'SLA breaches', 'number'), col('monitoring_generated', 'From monitoring', 'number')], ['tickets', 'incidents', 'p1_p2', 'resolved', 'breached', 'monitoring_generated']),
       rows: table,
       summary: [
         { label: 'Tickets', value: total },
@@ -189,7 +193,7 @@ registerReport({
         { label: 'SLA breaches', value: table.reduce((s, r) => s + num(r.breached), 0), tone: table.some((r) => num(r.breached) > 0) ? 'bad' : 'good' },
       ],
       charts: [
-        { type: 'bar', title: 'Tickets by category', data: table.slice(0, 12).map((r) => ({ label: r.category, count: r.tickets })), x: 'label', y: 'count' },
+        { type: 'bar', title: level === 'root' ? 'Tickets by service area' : 'Tickets by category', data: table.slice(0, 12).map((r) => ({ label: r.category, count: r.tickets })), x: 'label', y: 'count' },
         { type: 'bar', title: 'Engineer workload', data: workload.slice(0, 12).map((r) => ({ label: r.engineer, tickets: r.tickets, resolved: r.resolved })), x: 'label', y: ['tickets', 'resolved'], labels: { tickets: 'Assigned', resolved: 'Resolved' }, horizontal: true },
       ],
       sections: [{ title: 'Engineer workload', columns: totals([col('engineer', 'Engineer'), col('tickets', 'Assigned in period', 'number'), col('resolved', 'Resolved', 'number'), col('open_now', 'Open now', 'number'), col('avg_resolution_minutes', 'Avg resolution', 'minutes'), col('logged_minutes', 'Time logged', 'minutes')], ['tickets', 'resolved', 'open_now', 'logged_minutes']), totals: true, rows: workload.map((r) => ({ ...r, avg_resolution_minutes: round1(r.avg_resolution_minutes) })) }],
@@ -209,7 +213,7 @@ registerReport({
   async run(ctx, p): Promise<ReportResult> {
     const includeUnknown = boolParam(p, 'includeUnknown', true);
     const list = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT t.id, t.number, t.type, t.title, cu.name AS customer, sv.name AS service, cat.label AS category, pr.label AS priority, st.label AS status, t.scope_status, t.scope_note, c.number AS contract, asg.name AS assignee, t.created_at, t.resolved_at,
+      SELECT t.id, t.number, t.type, t.title, cu.name AS customer, sv.name AS service, ${CATEGORY_PATH} AS category, pr.label AS priority, st.label AS status, t.scope_status, t.scope_note, c.number AS contract, asg.name AS assignee, t.created_at, t.resolved_at,
         (SELECT coalesce(sum(te.minutes), 0)::int FROM time_entries te WHERE te.ticket_id = t.id) AS minutes_spent,
         (SELECT count(*)::int FROM field_visits v WHERE v.ticket_id = t.id AND v.status = 'completed') AS visits
       FROM tickets t LEFT JOIN contracts c ON c.id = t.scope_contract_id ${ticketJoins}

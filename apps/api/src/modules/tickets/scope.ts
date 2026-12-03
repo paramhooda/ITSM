@@ -3,6 +3,7 @@ import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { evaluateScope, selectContractForTicket, type ScopeEvaluation } from '@/modules/contracts/scope';
+import { ancestorIdsOf } from './classification';
 import { logger } from '@/core/logger';
 
 export type { ScopeEvaluation };
@@ -30,7 +31,9 @@ async function ciTypeKeyOf(tx: Tx, ciId: string | null | undefined): Promise<str
 export async function classifyScope(tx: Tx, input: ScopeInput): Promise<ScopeEvaluation> {
   try {
     const ciTypeKey = await ciTypeKeyOf(tx, input.primaryCiId);
-    return await evaluateScope(tx, { customerId: input.customerId, serviceId: input.serviceId ?? null, siteId: input.siteId ?? null, ticketCategoryId: input.ticketCategoryId ?? null, ciTypeKey, at: input.at });
+    // The category's ancestors once, so a scope item naming the classification root covers every catalog under it.
+    const categoryIds = await ancestorIdsOf(tx, input.ticketCategoryId);
+    return await evaluateScope(tx, { customerId: input.customerId, serviceId: input.serviceId ?? null, siteId: input.siteId ?? null, ticketCategoryId: input.ticketCategoryId ?? null, categoryIds, ciTypeKey, at: input.at });
   } catch (err) {
     logger.warn({ err, customerId: input.customerId }, 'scope evaluation failed; defaulting to unknown');
     return { status: 'unknown', contractId: null, scopeItemId: null, reason: 'Scope could not be evaluated' };

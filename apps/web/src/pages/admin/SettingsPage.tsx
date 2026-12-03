@@ -18,8 +18,8 @@ interface Setting {
   updatedAt: string;
 }
 
-const GROUP_LABELS: Record<string, string> = { platform: 'Platform', tickets: 'Tickets', approvals: 'Approvals', changes: 'Change management', known_errors: 'Known errors', boards: 'Task boards', surveys: 'Customer satisfaction', reports: 'Reports', contracts: 'Contracts', entitlements: 'Entitlements', software: 'Software assets', portal: 'Customer portal', security: 'Security', audit: 'Audit retention', events: 'Integration events retention', ai: 'AI', smtp: 'Email delivery', notifications: 'Notifications', whatsapp: 'WhatsApp' };
-const GROUP_ORDER = ['platform', 'tickets', 'approvals', 'changes', 'known_errors', 'boards', 'surveys', 'reports', 'contracts', 'entitlements', 'software', 'portal', 'security', 'audit', 'events', 'ai', 'smtp', 'notifications', 'whatsapp'];
+const GROUP_LABELS: Record<string, string> = { platform: 'Platform', tickets: 'Tickets', approvals: 'Approvals', changes: 'Change management', pm: 'Preventive maintenance', known_errors: 'Known errors', boards: 'Task boards', surveys: 'Customer satisfaction', reports: 'Reports', contracts: 'Contracts', entitlements: 'Entitlements', software: 'Software assets', portal: 'Customer portal', security: 'Security', audit: 'Audit retention', events: 'Integration events retention', ai: 'AI', smtp: 'Email delivery', notifications: 'Notifications', whatsapp: 'WhatsApp' };
+const GROUP_ORDER = ['platform', 'tickets', 'approvals', 'changes', 'pm', 'known_errors', 'boards', 'surveys', 'reports', 'contracts', 'entitlements', 'software', 'portal', 'security', 'audit', 'events', 'ai', 'smtp', 'notifications', 'whatsapp'];
 
 /** The settings whose value is one of a fixed list: rendered as a select so a typo cannot silently fall back to the default. */
 const ENUM_SETTINGS: Record<string, readonly string[]> = {

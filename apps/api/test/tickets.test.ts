@@ -4,15 +4,17 @@ import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, type Principal } from '../src/core/principal';
 import { createTicket, changeStatus, resolveTicket, getTicket } from '../src/modules/tickets/service';
+import { listTickets } from '../src/modules/tickets/list';
 import { addComment, timeline } from '../src/modules/tickets/activity';
 import { slaSummary } from '../src/modules/sla/engine';
+import { listQuery } from '../src/modules/ai/helpers';
 
 /**
  * DB-backed tests for the ticket + SLA engine. Requires the dev environment
  * (DATABASE_URL etc.) with migrations and the default seed applied.
  */
 const suffix = Math.random().toString(36).slice(2, 8);
-const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '' };
+const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', m365Root: '' };
 let admin: Principal;
 const createdTicketIds: string[] = [];
 
@@ -32,6 +34,10 @@ beforeAll(async () => {
     ids.p4 = await optionId(tx, 'ticket_priority', 'p4');
     ids.pendingCustomer = await optionId(tx, 'ticket_status', 'pending_customer');
     ids.inProgress = await optionId(tx, 'ticket_status', 'in_progress');
+    ids.networkRoot = await optionId(tx, 'ticket_service_area', 'network');
+    ids.firewall = await optionId(tx, 'ticket_category', 'network__firewall_incident');
+    ids.firewallDown = await optionId(tx, 'ticket_subcategory', 'inc_0072');
+    ids.m365Root = await optionId(tx, 'ticket_service_area', 'microsoft_365');
     const [policy] = await tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isDefault, true)).limit(1);
     const [customer] = await tx.insert(schema.customers).values({ code: `TST${suffix.toUpperCase()}`, name: `Test Customer ${suffix}`, timezone: 'Asia/Kolkata' }).returning();
     ids.customerId = customer.id;
@@ -64,7 +70,7 @@ describe('tickets + SLA engine', () => {
   let ticketId = '';
 
   it('creates a P1 incident with a formatted number, in-scope classification and 24x7 SLA clocks', async () => {
-    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down ${suffix}`, description: 'Outage', priorityId: ids.p1 }));
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down ${suffix}`, description: 'Outage', priorityId: ids.p1, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
     createdTicketIds.push(t.id);
     ticketId = t.id;
     expect(t.number).toMatch(/^INC-\d{6}$/);
@@ -88,6 +94,34 @@ describe('tickets + SLA engine', () => {
     const detail = await asAdmin((ctx) => getTicket(ctx, t.id));
     expect(detail.status?.key).toBe('new');
     expect(detail.priority?.key).toBe('p1');
+    // The classification reads as its path, with the root rolled up from the category's parent.
+    expect(detail.pathLabel).toBe('Network › Firewall Incident › Firewall Down');
+    expect(detail.root).toEqual({ id: ids.networkRoot, label: 'Network' });
+    expect(detail.domain).toBe('noc');
+  });
+
+  it('lists by classification at any level: a root id matches every catalog under it, with the path on every row', async () => {
+    const byRoot = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, categoryId: ids.networkRoot, pageSize: 50 })));
+    expect(byRoot.items.map((i) => i.id)).toContain(ticketId);
+    const row = byRoot.items.find((i) => i.id === ticketId)!;
+    expect(row).toMatchObject({ rootId: ids.networkRoot, rootLabel: 'Network', categoryLabel: 'Firewall Incident', pathLabel: 'Network › Firewall Incident', subcategoryId: ids.firewallDown });
+    const byCategory = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, categoryId: ids.firewall, pageSize: 50 })));
+    expect(byCategory.items.map((i) => i.id)).toContain(ticketId);
+    const byLeaf = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, categoryId: ids.firewallDown, pageSize: 50 })));
+    expect(byLeaf.items.map((i) => i.id)).toContain(ticketId);
+    const otherRoot = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, categoryId: ids.m365Root, pageSize: 50 })));
+    expect(otherRoot.items.map((i) => i.id)).not.toContain(ticketId);
+    // Not classified as a catalog's "Other".
+    const other = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, other: true, pageSize: 50 })));
+    expect(other.items.map((i) => i.id)).not.toContain(ticketId);
+  });
+
+  it('ignores an unknown status category such as the Any status chip (statusCategory=any) instead of failing the query', async () => {
+    const any = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, statusCategory: 'any', pageSize: 50 })));
+    const all = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, pageSize: 50 })));
+    expect(any.total).toBe(all.total);
+    const mixed = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, statusCategory: 'any,new,typo', pageSize: 50 })));
+    expect(mixed.items.every((t) => t.status.category === 'new')).toBe(true);
   });
 
   it('pauses only the resolution and restoration clocks in a pausing status (response and acknowledgement keep running) and resumes with the paused time added', async () => {

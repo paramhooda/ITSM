@@ -693,13 +693,22 @@ export async function cancelOccurrence(ctx: Ctx, id: string, input: { reason: st
   return getOccurrence(ctx, occ.id);
 }
 
-/** Raises a service request for the maintenance work (type `request`, category preventive_maintenance when configured). */
+/** The `ticket_category` key the setting `pm.ticket_category_key` names for maintenance requests (the platform's `preventive_maintenance` under the AMC & Field Service root by default). */
+export const PM_CATEGORY_SETTING = 'pm.ticket_category_key';
+export const PM_CATEGORY_DEFAULT = 'preventive_maintenance';
+async function pmTicketCategory(tx: Tx) {
+  const [row] = await tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, PM_CATEGORY_SETTING)).limit(1);
+  const key = typeof row?.value === 'string' && row.value.trim() ? row.value.trim() : PM_CATEGORY_DEFAULT;
+  return optionByKey(tx, 'ticket_category', key);
+}
+
+/** Raises a service request for the maintenance work (type `request`, the category the setting `pm.ticket_category_key` names when it exists). */
 export async function createOccurrenceTicket(ctx: Ctx, id: string, input: CreateOccurrenceTicketInput) {
   const { occurrence: occ, program } = await loadOccurrence(ctx, id);
   requirePmManage(ctx, occ.customerId);
   if (occ.ticketId) throw new ConflictError('A ticket is already linked to this occurrence');
   if (occ.status === 'cancelled') throw new ConflictError('A cancelled occurrence cannot raise a ticket');
-  const category = await optionByKey(ctx.tx, 'ticket_category', 'preventive_maintenance');
+  const category = await pmTicketCategory(ctx.tx);
   const checklist = (program.checklist as { item: string; required?: boolean }[]).map((c, i) => `${i + 1}. ${c.item}${c.required ? ' (required)' : ''}`).join('\n');
   const ticket = await createTicket(ctx, {
     type: 'request',

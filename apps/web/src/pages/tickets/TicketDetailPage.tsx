@@ -16,6 +16,7 @@ import { ticketsApi, qk, type StatusBody } from '@/components/tickets/api';
 import { TicketStatusBadge, TypeBadge } from '@/components/tickets/TicketStatusBadge';
 import { PriorityBadge } from '@/components/tickets/PriorityBadge';
 import { ScopeBadge } from '@/components/tickets/ScopeBadge';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
 import { CatalogFormValues } from '@/components/tickets/CatalogForm';
 import { AttachmentsSection } from '@/components/tickets/AttachmentsSection';
 import { attachmentsQueryKey, commentWithAttachments } from '@/components/attachments/upload';
@@ -191,7 +192,6 @@ export default function TicketDetailPage() {
     status.mutate({ statusId: s.id });
   };
   const priorityChoices = options('ticket_priority');
-  const subcats = options('ticket_subcategory').filter((o) => o.parentId === ticket.categoryId);
   const isSoc = ticket.domain === 'soc' || ticket.category?.domain === 'soc';
   const teamEngineers = (engineers.data ?? []).filter((e) => !ticket.assignedTeamId || e.teamIds.includes(ticket.assignedTeamId) || e.id === ticket.assigneeId);
   const opt = (type: string) => options(type).map((o) => ({ value: o.id, label: o.label }));
@@ -295,8 +295,8 @@ export default function TicketDetailPage() {
         ) : null,
         hidden: !primaryAsset,
       },
-      { label: 'Category', edit: <FieldSelect value={ticket.categoryId} disabled={!p.update} options={opt('ticket_category')} onChange={(v) => update.mutate({ categoryId: v, subcategoryId: null })} /> },
-      { label: 'Subcategory', edit: <FieldSelect value={ticket.subcategoryId} disabled={!p.update} options={subcats.map((o) => ({ value: o.id, label: o.label }))} onChange={(v) => update.mutate({ subcategoryId: v })} />, hidden: subcats.length === 0 && !ticket.subcategoryId },
+      // Root › category › leaf in one control; the picker browses the slice of this ticket type and never offers a flat list of 242 categories.
+      { label: 'Classification', edit: isCustomer ? <span>{ticket.pathLabel ?? ticket.category?.label ?? '—'}</span> : <ClassificationPicker size="sm" value={{ categoryId: ticket.categoryId, subcategoryId: ticket.subcategoryId }} ticketType={ticket.type} levels={ticket.type === 'request' ? 'category' : ticket.type === 'problem' ? 'leaf-optional' : 'leaf'} disabled={!p.update} placeholder="Not classified" onChange={(v) => update.mutate({ categoryId: v.categoryId, subcategoryId: v.subcategoryId })} /> },
       { label: 'Tags', value: tagsField, hidden: isCustomer },
       { label: 'External ref', value: ticket.externalRef, kind: 'mono', hidden: !ticket.externalRef },
     ],

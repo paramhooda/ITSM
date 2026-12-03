@@ -11,6 +11,7 @@ import { PageHeader, Button, Select, DataTable, Pagination, Dialog, Input, Check
 import { Menu } from '@/components/Menu';
 import { useListState } from '@/hooks/useListState';
 import { useLookups, useEngineers, useCustomersLookup } from '@/hooks/useLookups';
+import { groupByRoot, pathLabelOf } from '@/lib/optionPath';
 import { useAuthStore } from '@/stores/auth';
 import { relativeTime, fmtDateTime, fmtNumber, fmtDate } from '@/lib/format';
 import { dotClass } from '@/lib/utils';
@@ -72,7 +73,7 @@ const ASSIGNEE_VIEWS = [
 ];
 const DOMAIN_LABELS: Record<string, string> = { general: 'General', noc: 'NOC', soc: 'SOC', amc: 'AMC', service_desk: 'Service desk' };
 /** Every filter the page owns; sort/order/page live beside them in the URL but are not filters. */
-const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo'];
+const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other'];
 /** Who an open ticket waits on (`pending_waiting_on`): one word with the dashboards' "Awaiting customer" and the portal's "Waiting on you" (`customer`); the other parties are the desk's own pills. */
 const WAITING_ON_OPTIONS: { value: WaitingOn; label: string; dot: string }[] = [
   { value: 'customer', label: 'Customer', dot: 'amber' },
@@ -342,7 +343,13 @@ export default function TicketListPage() {
   const customerItems = itemsOf<{ id: string; name: string; code: string }>(customers.data);
   const engineerItems = engineers.data ?? [];
   const priorities = options('ticket_priority');
-  const categories = options('ticket_category');
+  // The Category pill offers the service areas and their categories as one optgroup per area (never a flat list of 242
+  // rows); a root id filters every category under it (the API resolves it), the tab's ticket type slices the tree.
+  const categoryGroups = useMemo(() => {
+    const cats = options('ticket_category', tab !== 'all' ? { ticketType: tab } : undefined);
+    return groupByRoot(cats, byId).map((g) => ({ label: g.label, options: [...(g.root ? [{ value: g.root.id, label: `All ${g.root.label}` }] : []), ...g.items.map((o) => ({ value: o.id, label: o.label }))] }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookups, tab]);
   const securitySeverities = options('security_severity');
   const priorityCounts = new Map((s?.byPriority ?? []).filter((p) => p.id).map((p) => [p.id as string, p.count]));
   const series = s?.series ?? [];
@@ -390,7 +397,7 @@ export default function TicketListPage() {
       case 'serviceId': return state.serviceId && addApplied('serviceId', `Service: ${services.find((sv) => sv.id === state.serviceId)?.name ?? '…'}`);
       case 'siteId': return state.siteId && addApplied('siteId', `Site: ${site.data?.name ?? '…'}`);
       case 'domain': return state.domain && addApplied('domain', `Domain: ${labelsOf(state.domain, (d) => DOMAIN_LABELS[d] ?? d)}`);
-      case 'categoryId': return state.categoryId && addApplied('categoryId', `Category: ${byId(state.categoryId)?.label ?? '…'}`);
+      case 'categoryId': return state.categoryId && addApplied('categoryId', `${byId(state.categoryId)?.type === 'ticket_service_area' ? 'Service area' : 'Category'}: ${pathLabelOf(state.categoryId, byId)}`);
       case 'securitySeverityId': return state.securitySeverityId && addApplied('securitySeverityId', `Security severity: ${labelsOf(state.securitySeverityId, (id) => byId(id)?.label)}`);
       case 'scopeStatus': return state.scopeStatus && addApplied('scopeStatus', `Scope: ${SCOPE_OPTIONS.find((o) => o.value === state.scopeStatus)?.label ?? state.scopeStatus}`);
       case 'slaState': return state.slaState && addApplied('slaState', `SLA: ${labelsOf(state.slaState, (v) => SLA_OPTIONS.find((o) => o.value === v)?.label ?? v)}`);
@@ -406,6 +413,9 @@ export default function TicketListPage() {
       case 'slaEndedTo': return state.slaOutcome && addApplied('slaOutcome', `Resolution SLA ${state.slaOutcome === 'met' ? 'met' : 'breached'}: ${dateRangeLabel(state.slaEndedFrom, state.slaEndedTo)}`, ['slaOutcome', 'slaEndedFrom', 'slaEndedTo']);
       case 'isMajor': return state.isMajor === 'true' && addApplied('isMajor', 'Major incidents');
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
+      // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback); reached from the assistant and
+      // from links today, the filter toggle and the Overview count arrive with the assistant commit.
+      case 'other': return state.other === 'true' && addApplied('other', 'Classified as Other');
       case 'changeType': return state.changeType && addApplied('changeType', `Change type: ${CHANGE_TYPE_OPTIONS.find((o) => o.value === state.changeType)?.label ?? state.changeType}`);
       case 'riskLevel': return state.riskLevel && addApplied('riskLevel', `Risk: ${RISK_LEVEL_OPTIONS.find((o) => o.value === state.riskLevel)?.label ?? state.riskLevel}`);
       case 'scheduledFrom':
@@ -493,7 +503,7 @@ export default function TicketListPage() {
         <FilterOptions options={DOMAINS.map((d) => ({ value: d, label: DOMAIN_LABELS[d] ?? d }))} value={splitCsv(state.domain)} onChange={(v) => set({ domain: v as string | undefined })} />
       </FilterGroup>
       <FilterGroup label="Category" defaultOpen={!!state.categoryId}>
-        <FilterSelect value={state.categoryId ?? ''} onChange={(e) => set({ categoryId: e.target.value })} placeholder="Any category" options={categories.map((o) => ({ value: o.id, label: o.label }))} />
+        <FilterSelect value={state.categoryId ?? ''} onChange={(e) => set({ categoryId: e.target.value })} placeholder="Any category" groups={categoryGroups} aria-label="Category" />
       </FilterGroup>
       {securitySeverities.length > 0 && (
         <FilterGroup label="Security severity" defaultOpen={!!state.securitySeverityId}>

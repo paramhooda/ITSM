@@ -29,6 +29,7 @@ export function toStatsParams(state: ListState): Record<string, string> {
   for (const k of PASS_THROUGH) if (state[k]) p[k] = state[k]!;
   if (state.isMajor === 'true') p.isMajor = 'true';
   if (state.knownError === 'true') p.knownError = 'true';
+  if (state.other === 'true') p.other = 'true';
   const assignee = state.assignee ?? '';
   if (assignee === 'me') p.mine = 'true';
   else if (assignee === 'unassigned') p.unassigned = 'true';

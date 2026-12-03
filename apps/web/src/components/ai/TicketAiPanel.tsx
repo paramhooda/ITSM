@@ -171,8 +171,7 @@ export function TicketAiPanel({ ticket }: { ticket: TicketDetail }) {
       case 'classification': {
         const c = r as ClassificationResult;
         const rows: { label: string; value: string | null; changed: boolean }[] = [
-          { label: 'Category', value: c.labels.category, changed: c.categoryId !== (c.current?.categoryId ?? ticket.categoryId) },
-          { label: 'Subcategory', value: c.labels.subcategory, changed: c.subcategoryId !== (c.current?.subcategoryId ?? ticket.subcategoryId) },
+          { label: 'Classification', value: c.labels.path ?? ([c.labels.category, c.labels.subcategory].filter(Boolean).join(' › ') || null), changed: c.categoryId !== (c.current?.categoryId ?? ticket.categoryId) || c.subcategoryId !== (c.current?.subcategoryId ?? ticket.subcategoryId) },
           { label: 'Impact', value: c.labels.impact, changed: c.impactId !== (c.current?.impactId ?? ticket.impactId) },
           { label: 'Urgency', value: c.labels.urgency, changed: c.urgencyId !== (c.current?.urgencyId ?? ticket.urgencyId) },
           { label: 'Priority', value: c.labels.priority, changed: c.priorityId !== (c.current?.priorityId ?? ticket.priorityId) },

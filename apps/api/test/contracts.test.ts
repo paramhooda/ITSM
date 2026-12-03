@@ -31,7 +31,9 @@ describe('contracts, scope and entitlements', () => {
     expect(user, 'admin user must exist (run the seed)').toBeTruthy();
     invalidatePrincipal(user.id);
     admin = (await loadPrincipal(user.id))!;
-    const [category] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(eq(schema.configOptions.type, 'ticket_category')).limit(1));
+    // A loaded catalog by key (the classification tree seeds 240-odd categories; the first row of the type is not a stable choice).
+    const [category] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_category'), eq(schema.configOptions.key, 'network__switch_incident'))).limit(1));
+    expect(category, 'network__switch_incident must be seeded').toBeTruthy();
     ids.categoryX = category.id;
     const [policy] = await withSystem((tx) => tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).limit(1));
     ids.slaPolicy = policy?.id ?? '';

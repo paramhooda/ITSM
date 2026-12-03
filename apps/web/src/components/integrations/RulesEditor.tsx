@@ -1,6 +1,7 @@
 import { Plus, Minus } from 'lucide-react';
 import { Field, Input, Select, Checkbox, Button, Textarea } from '@/components/ui';
-import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useCustomersLookup, useOptionSearch } from '@/hooks/useLookups';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
 import { SEVERITIES, type Rules, type Severity, type CustomerMapping } from './types';
 import { SEVERITY_LABELS } from './SeverityBadge';
 
@@ -18,9 +19,10 @@ export function RulesEditor({ value, onChange, multiCustomer, integrationType }:
   const lookups = useLookups();
   const customers = useCustomersLookup();
   const set = <K extends keyof Rules>(k: K, v: Rules[K]) => onChange({ ...value, [k]: v });
-  const categories = lookups.options('ticket_category', { domain: value.domain, ticketType: 'incident' });
-  const subcategories = lookups.options('ticket_subcategory');
-  const selectedCategory = categories.find((c) => c.key === value.defaultCategoryKey);
+  // The rules store keys; the picker works on ids. The category is in lookups; the leaf (a heavy type) is found by its key through the search route.
+  const selectedCategory = value.defaultCategoryKey ? lookups.byKey('ticket_category', value.defaultCategoryKey) : undefined;
+  const leafSearch = useOptionSearch(value.defaultSubcategoryKey ?? '', { types: ['ticket_subcategory'], parentId: selectedCategory?.id ?? null, includeInactive: true, limit: 50, enabled: !!value.defaultSubcategoryKey });
+  const selectedLeaf = value.defaultSubcategoryKey ? (leafSearch.data ?? []).find((h) => h.key === value.defaultSubcategoryKey) : undefined;
   const priorities = lookups.options('ticket_priority');
   const securitySeverities = lookups.options('security_severity');
   const teams = lookups.lookups?.teams ?? [];
@@ -31,14 +33,18 @@ export function RulesEditor({ value, onChange, multiCustomer, integrationType }:
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Domain" hint="Decides which categories are offered; the category's domain sets the ticket domain.">
-          <Select value={value.domain} onChange={(e) => onChange({ ...value, domain: e.target.value as Rules['domain'], defaultCategoryKey: null, defaultSubcategoryKey: null })} options={[{ value: 'noc', label: 'NOC – infrastructure monitoring' }, { value: 'soc', label: 'SOC – security' }]} />
+        <Field label="Domain" hint="The dashboard the integration's tickets count on; the category's own domain sets the ticket domain.">
+          <Select value={value.domain} onChange={(e) => onChange({ ...value, domain: e.target.value as Rules['domain'] })} options={[{ value: 'noc', label: 'NOC – infrastructure monitoring' }, { value: 'soc', label: 'SOC – security' }]} />
         </Field>
-        <Field label="Default category" required hint="Applied to every ticket created by this integration.">
-          <Select value={value.defaultCategoryKey ?? ''} onChange={(e) => onChange({ ...value, defaultCategoryKey: e.target.value || null, defaultSubcategoryKey: null })} placeholder="Select category…" options={categories.map((c) => ({ value: c.key, label: `${c.label}${c.domain !== 'general' ? ` (${c.domain.toUpperCase()})` : ''}` }))} />
-        </Field>
-        <Field label="Default subcategory">
-          <Select value={value.defaultSubcategoryKey ?? ''} onChange={(e) => set('defaultSubcategoryKey', e.target.value || null)} placeholder="—" options={subcategories.filter((s) => !selectedCategory || !s.parentId || s.parentId === selectedCategory.id).map((s) => ({ value: s.key, label: s.label }))} />
+        <Field label="Default classification" required hint={selectedCategory && selectedCategory.domain !== 'general' && selectedCategory.domain !== value.domain ? `Applied to every ticket created by this integration. The category is ${selectedCategory.domain.toUpperCase()}, so its tickets count on that dashboard.` : 'Applied to every ticket created by this integration: service area › category › incident type.'}>
+          <ClassificationPicker
+            ticketType="incident"
+            levels="leaf-optional"
+            includeInactive
+            value={{ categoryId: selectedCategory?.id ?? null, subcategoryId: selectedLeaf?.id ?? null }}
+            placeholder={value.defaultCategoryKey && !selectedCategory ? `Unknown category key ${value.defaultCategoryKey}` : 'Choose a category…'}
+            onChange={(_v, nodes) => onChange({ ...value, defaultCategoryKey: nodes.category?.key ?? null, defaultSubcategoryKey: nodes.subcategory?.key ?? null })}
+          />
         </Field>
         <Field label="Assign to team" hint="Leave empty to let assignment rules decide.">
           <Select value={value.assignTeamKey ?? ''} onChange={(e) => set('assignTeamKey', e.target.value || null)} placeholder="Assignment rules" options={teams.map((t) => ({ value: t.key, label: t.name }))} />

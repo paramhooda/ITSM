@@ -15,7 +15,7 @@ import { TICKET_TYPES } from '@itsm/shared';
 import * as approvalsSvc from '@/modules/tickets/approvals';
 import { portalStatusOf } from '@/modules/portal/service';
 import { plannedChangeBuckets, upcomingVisitCond, upcomingOccurrenceCond, occurrenceStandaloneCond, visitWindowCond, occurrenceWindowCond, visitDate, occurrenceDate, upcomingHorizon, PORTAL_UPCOMING_DAYS } from '@/modules/portal/upcoming';
-import { q, one, num, pct, asDate, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, AGE_BUCKET, TICKET_LIST_COLS, TICKET_LIST_COLS_STAFF, TICKET_LIST_JOINS, EMPTY, dailySeries, ticketFlowSeries, domainFlowSeries, arrivalsWeek, attentionByCustomer, accountCounts, clampDays, NOT_SOC_DOMAINS, sumOf, weightedOf, delta, toDay, addDays, daysBetween, METRIC_KEYS, type MetricKey } from './common';
+import { q, one, num, pct, asDate, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, AGE_BUCKET, TICKET_LIST_COLS, TICKET_LIST_COLS_STAFF, TICKET_LIST_JOINS, EMPTY, dailySeries, ticketFlowSeries, domainFlowSeries, arrivalsWeek, attentionByCustomer, accountCounts, clampDays, NOT_SOC_DOMAINS, sumOf, weightedOf, delta, toDay, addDays, daysBetween, METRIC_KEYS, type MetricKey, byClassificationRoot } from './common';
 import { nocTotals, socTotals, amcTotals, nocScope, socScope, amcScope } from './totals';
 import { deskSeries, openLoad } from './overview';
 
@@ -202,9 +202,8 @@ export async function noc(ctx: Ctx, opts: { days?: number; customerId?: string |
     SELECT ${TICKET_LIST_COLS_STAFF} FROM tickets t ${TICKET_LIST_JOINS} WHERE ${base} ${cust} AND ${openCond()} AND (${BREACHED} OR ${AT_RISK}) ORDER BY t.created_at LIMIT 100`));
   const slaList = atRiskRows.sort((a, b) => (a.sla?.remainingMinutes ?? 0) - (b.sla?.remainingMinutes ?? 0)).slice(0, 20);
   const unassigned = await q<Row>(ctx, sql`SELECT ${TICKET_LIST_COLS_STAFF} FROM tickets t ${TICKET_LIST_JOINS} WHERE ${base} ${cust} AND ${openCond()} AND t.assignee_id IS NULL ORDER BY pr.level NULLS LAST, t.created_at LIMIT 20`);
-  const byCategory = await q<Row>(ctx, sql`
-    SELECT cat.id, coalesce(cat.label, 'Uncategorized') AS label, cat.key, count(*)::int AS count, count(*) FILTER (WHERE ${BREACHED})::int AS breached
-    FROM tickets t LEFT JOIN config_options cat ON cat.id = t.category_id WHERE ${base} ${cust} AND ${openCond()} AND (cat.domain = 'noc' OR cat.id IS NULL) GROUP BY cat.id, cat.label, cat.key, cat.sort_order ORDER BY count DESC, cat.sort_order`);
+  // Open NOC tickets by classification root, the categories under each root as the drill-down (every id a `categoryId` door).
+  const byCategory = await byClassificationRoot(ctx, sql`AND ${base} ${cust} AND ${openCond()}`, { categoryCond: sql`AND (cat.domain = 'noc' OR cat.id IS NULL)` });
   // Open tickets by the team and the service that carry them (ids so each row drills down; every row, largest first, so the web folds the tail into a true "Other").
   const byTeam = await q<Row>(ctx, sql`
     SELECT te.id, coalesce(te.name, 'No team') AS name, count(*)::int AS open, count(*) FILTER (WHERE ${BREACHED})::int AS breached, count(*) FILTER (WHERE ${AT_RISK})::int AS at_risk
@@ -298,9 +297,8 @@ export async function soc(ctx: Ctx, opts: { days?: number; customerId?: string |
   const bySeverity = await q<Row>(ctx, sql`
     SELECT sev.id, coalesce(sev.label, 'Unclassified') AS label, sev.key, sev.color, coalesce(sev.level, 99) AS level, count(*)::int AS count, count(*) FILTER (WHERE ${BREACHED})::int AS breached
     FROM tickets t LEFT JOIN config_options sev ON sev.id = t.security_severity_id WHERE ${base} ${cust} AND ${openCond()} GROUP BY sev.id, sev.label, sev.key, sev.color, sev.level ORDER BY level`);
-  const byCategory = await q<Row>(ctx, sql`
-    SELECT cat.id, coalesce(cat.label, 'Uncategorized') AS label, cat.key, count(*)::int AS count FROM tickets t LEFT JOIN config_options cat ON cat.id = t.category_id
-    WHERE ${base} ${cust} AND ${openCond()} GROUP BY cat.id, cat.label, cat.key, cat.sort_order ORDER BY count DESC, cat.sort_order LIMIT 12`);
+  // Open security tickets by classification root (the security roots and their catalogs), largest first.
+  const byCategory = await byClassificationRoot(ctx, sql`AND ${base} ${cust} AND ${openCond()}`, { limit: 12 });
   const byCustomer = await q<Row>(ctx, sql`
     SELECT cu.id, cu.name, cu.code, count(*)::int AS open, count(*) FILTER (WHERE sev.level <= 2)::int AS critical_high, count(*) FILTER (WHERE ${BREACHED})::int AS breached
     FROM tickets t JOIN customers cu ON cu.id = t.customer_id LEFT JOIN config_options sev ON sev.id = t.security_severity_id WHERE ${base} ${cust} AND ${openCond()} GROUP BY cu.id, cu.name, cu.code ORDER BY open DESC LIMIT 10`);

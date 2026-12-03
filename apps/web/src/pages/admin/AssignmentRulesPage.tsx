@@ -10,6 +10,7 @@ import { ConfigTable, ActiveDot, MutedCell } from '@/components/admin/ConfigTabl
 import { ConfigToolbar } from '@/components/admin/ConfigToolbar';
 import { FormDialog, useEditor, type FieldSpec } from '@/components/admin/FormDialog';
 import { useConfigKind, useConfigMutations, moveNextTo } from '@/components/admin/api';
+import { ClassificationMultiPicker } from '@/components/tickets/ClassificationPicker';
 
 interface AssignmentRule {
   id: string;
@@ -41,7 +42,6 @@ export default function AssignmentRulesPage() {
   const engineers = useEngineers();
   const customers = useCustomersLookup();
 
-  const categories = lookups.options('ticket_category').map((o) => ({ value: o.id, label: o.label, hint: o.domain !== 'general' ? o.domain.toUpperCase() : undefined }));
   const priorities = lookups.options('ticket_priority').map((o) => ({ value: o.id, label: o.label }));
   const services = (lookups.lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name }));
   const teams = (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }));
@@ -78,7 +78,8 @@ export default function AssignmentRulesPage() {
     { key: 'isActive', label: 'Active', type: 'boolean' },
     { key: 'ticketTypes', label: 'Ticket types', type: 'multiselect', section: 'Conditions (all that are set must match)', options: TICKET_TYPES.map((t) => ({ value: t, label: titleCase(t) })), hint: 'Empty = any type' },
     { key: 'domains', label: 'Domains', type: 'multiselect', options: DOMAINS.map((d) => ({ value: d, label: d === 'general' ? 'General' : d.toUpperCase().replace('_', ' ') })) },
-    { key: 'categoryIds', label: 'Categories', type: 'multiselect', options: categories },
+    // Categories are picked on the tree (service area › category), sliced by the rule's ticket types when it names exactly one.
+    { key: 'categoryIds', label: 'Categories', type: 'custom', hint: 'Any of these categories; browse by service area or search', render: ({ value, onChange, values, disabled }) => <ClassificationMultiPicker value={(value as string[]) ?? []} onChange={onChange} ticketType={(values.ticketTypes as string[])?.length === 1 ? (values.ticketTypes as string[])[0] : undefined} disabled={disabled} /> },
     { key: 'priorityIds', label: 'Priorities', type: 'multiselect', options: priorities },
     { key: 'serviceIds', label: 'Services', type: 'multiselect', options: services },
     { key: 'customerIds', label: 'Customers', type: 'multiselect', options: customerOpts, hint: customers.isError ? 'Customer list unavailable' : undefined },

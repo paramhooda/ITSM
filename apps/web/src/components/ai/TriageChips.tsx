@@ -62,12 +62,12 @@ export function TriageChips({ ticket, canUpdate, canAssign, canLink }: { ticket:
         const labels = (p.labels ?? {}) as Record<string, string | null>;
         const conf = s.confidence != null ? ` (${s.confidence}% sure)` : '';
         if (s.status === 'applied' && Date.now() - new Date(s.createdAt).getTime() < DAY && !p.pending) {
-          out.push({ key: s.id, kind: 'done', tone: 'good', text: `Classified by Grady as ${[labels.category, labels.subcategory].filter(Boolean).join(' / ') || 'a category'}${conf}` });
+          out.push({ key: s.id, kind: 'done', tone: 'good', text: `Classified by Grady as ${labels.path ?? ([labels.category, labels.subcategory].filter(Boolean).join(' › ') || 'a category')}${conf}` });
           continue;
         }
         if (s.status !== 'proposed' || !canUpdate) continue;
         const parts: string[] = [];
-        if (p.categoryId && p.categoryId !== ticket.category?.id) parts.push(`category ${[labels.category, labels.subcategory].filter(Boolean).join(' / ')}`);
+        if (p.categoryId && p.categoryId !== ticket.category?.id) parts.push(`category ${labels.path ?? [labels.category, labels.subcategory].filter(Boolean).join(' › ')}`);
         if (p.priorityId && p.priorityId !== ticket.priority?.id && labels.priority) parts.push(`priority ${labels.priority}`);
         if (!parts.length) continue;
         out.push({ key: s.id, kind, tone: 'info', text: `Grady suggests ${parts.join(' and ')}${conf}`, detail: s.rationale, suggestion: s, applyLabel: 'Apply' });

@@ -118,7 +118,8 @@ export const fortisiemAdapter: IntegrationAdapter = {
     customer: 'Customer A',
     rawEvents: ['<190>date=2026-10-02 time=14:03:11 devname="fw-01" logid="0100032002" type="event" subtype="system" level="alert" action="login" status="failed" user="admin" srcip=203.0.113.5'],
   },
-  defaultRules: { domain: 'soc', defaultCategoryKey: 'security_incident', assignTeamKey: 'soc', minSeverityForTicket: 'medium', titleTemplate: '{{message}}' },
+  // A SIEM incident lands in the SOC's Security Incident Response catalog (the key the seed also rewrites older stored rules to); `categoryByRule` refines it per rule.
+  defaultRules: { domain: 'soc', defaultCategoryKey: 'security_soc__security_incident_response', assignTeamKey: 'soc', minSeverityForTicket: 'medium', titleTemplate: '{{message}}' },
   docs: `### Configure FortiSIEM
 
 1. Go to **ADMIN → Settings → General → Notification Policy** and create a policy for the rules / severities that should reach the service desk (e.g. severity ≥ 5).

@@ -12,6 +12,8 @@ import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
 import { useConfigFilter } from '@/hooks/useConfigFilter';
 import { relativeTime } from '@/lib/format';
 import { changesApi, changeKeys, type ChangeTemplate } from '@/components/changes/api';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabelOf } from '@/lib/optionPath';
 
 type Values = Record<string, unknown>;
 const TYPE_OPTIONS = [
@@ -31,12 +33,11 @@ export default function ChangeTemplatesPage() {
   const update = useAdminMutation(({ id, ...body }: Values & { id: string }) => changesApi.updateTemplate(id, body), { invalidate, success: 'Template updated' });
   const remove = useAdminMutation((id: string) => changesApi.deleteTemplate(id), { invalidate, success: 'Template deleted' });
   const customerOpts = (customers.data?.items ?? []).map((c) => ({ value: c.id, label: c.name, hint: c.code }));
-  const categoryOpts = lookups.options('ticket_category').map((o) => ({ value: o.id, label: o.label }));
   const riskOpts = lookups.options('change_risk').map((o) => ({ value: o.id, label: o.label }));
   const serviceOpts = (lookups.lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name }));
   const all = useMemo(() => q.data?.items ?? [], [q.data]);
   const f = useConfigFilter(all, {
-    search: [(r) => r.name, (r) => r.key, (r) => r.description, (r) => r.riskLabel, (r) => r.categoryLabel, (r) => r.serviceName, (r) => r.titleTemplate],
+    search: [(r) => r.name, (r) => r.key, (r) => r.description, (r) => r.riskLabel, (r) => pathLabelOf(r.categoryId, lookups.byId, r.categoryLabel ?? ''), (r) => r.serviceName, (r) => r.titleTemplate],
     selects: [
       { key: 'changeType', label: 'Type', options: TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label.split(' (')[0] })), predicate: (r, v) => r.changeType === v },
       { key: 'approval', label: 'Approval', options: [{ value: 'pre', label: 'Pre-approved' }, { value: 'workflow', label: 'Workflow' }], predicate: (r, v) => (r.skipApproval ? 'pre' : 'workflow') === v },
@@ -52,7 +53,7 @@ export default function ChangeTemplatesPage() {
     { key: 'description', label: 'Description', type: 'textarea', rows: 2, span: 2, placeholder: 'When to use this template' },
     { key: 'changeType', label: 'Change type', type: 'select', options: TYPE_OPTIONS, required: true },
     { key: 'riskId', label: 'Risk', type: 'select', options: riskOpts },
-    { key: 'categoryId', label: 'Category', type: 'select', options: categoryOpts },
+    { key: 'categoryId', label: 'Category', type: 'custom', span: 2, hint: 'Service area › category of the changes raised from it (the change activity leaf follows in a later release)', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId ?? '')} ticketType="change" levels="category" disabled={disabled} placeholder="Any category" /> },
     { key: 'serviceId', label: 'Service', type: 'select', options: serviceOpts, hint: 'Prefilled on the change' },
     { key: 'downtimeExpectedMinutes', label: 'Expected downtime (min)', type: 'number', min: 0 },
     { key: 'titleTemplate', label: 'Default title', type: 'text', span: 2, section: 'Prefilled change' },
@@ -84,6 +85,7 @@ export default function ChangeTemplatesPage() {
     { key: 'name', header: 'Template', render: (r) => <div><div className="font-medium">{r.name}</div><MonoCell>{r.key}</MonoCell></div> },
     { key: 'changeType', header: 'Type', render: (r) => <Badge color={r.changeType === 'emergency' ? 'red' : r.changeType === 'standard' ? 'green' : 'slate'}>{r.changeType}</Badge> },
     { key: 'risk', header: 'Risk', render: (r) => <MutedCell>{r.riskLabel ?? '—'}</MutedCell> },
+    { key: 'category', header: 'Category', render: (r) => <MutedCell>{r.categoryId ? pathLabelOf(r.categoryId, lookups.byId, r.categoryLabel ?? '…') : '—'}</MutedCell> },
     { key: 'approval', header: 'Approval', render: (r) => (r.skipApproval ? <Badge color="green"><ShieldCheck className="h-3 w-3" /> pre-approved</Badge> : <Badge color="amber">workflow</Badge>) },
     { key: 'customers', header: 'Offered to', render: (r) => <MutedCell>{r.customerIds.length ? `${r.customerIds.length} customer${r.customerIds.length === 1 ? '' : 's'}` : 'Every customer'}</MutedCell> },
     { key: 'used', header: 'Used', width: '80px', render: (r) => <span className="tabular-nums text-[12.5px]">{r.usageCount}</span> },

@@ -7,6 +7,7 @@ import { diffChanges } from '@/core/audit';
 import { loadContract, todayStr, optionLabels, sequential } from './common';
 import { COVERING_STATUSES } from './schemas';
 import type { ScopeItemInput } from './schemas';
+import { ancestorIdsOf } from '@/modules/tickets/classification';
 
 export type ScopeItemRow = typeof schema.scopeItems.$inferSelect;
 
@@ -60,24 +61,41 @@ function coverageScore(c: Coverage, siteId: string | null | undefined, serviceId
 const byCoverage = (siteId: string | null | undefined, serviceId: string | null | undefined) => (a: Coverage, b: Coverage) =>
   coverageScore(b, siteId, serviceId) - coverageScore(a, siteId, serviceId) || (b.contract.startDate > a.contract.startDate ? 1 : b.contract.startDate < a.contract.startDate ? -1 : 0);
 
+/** The classification ids a scope item may name to cover a ticket: the ticket's category and its ancestors (its classification root). */
+export interface ScopeMatchInput {
+  serviceId?: string | null;
+  siteId?: string | null;
+  ticketCategoryId?: string | null;
+  /** The category id and its ancestor ids (`ancestorIdsOf`); resolved by `evaluateScope` when a caller gives the category alone. */
+  categoryIds?: string[];
+  ciTypeKey?: string | null;
+}
+
 /**
  * Matches a scope item against the ticket dimensions. Null dimensions on the
- * item are wildcards; a non-null dimension must equal the input. Returns the
- * number of non-null dimensions that matched (specificity) or -1 when the item
- * does not apply.
+ * item are wildcards; a non-null dimension must equal the input, except the
+ * classification, where the item's category matches the ticket's category
+ * **or one of its ancestors**, so one scope line "Network incidents in scope"
+ * names the root once instead of eleven catalogs. Returns the specificity (1
+ * per exact dimension, 0.5 for a match on an ancestor, so an item on the
+ * catalog itself beats one on its root) or -1 when the item does not apply.
  */
-function matchItem(item: ScopeItemRow, input: { serviceId?: string | null; siteId?: string | null; ticketCategoryId?: string | null; ciTypeKey?: string | null }) {
+export function matchItem(item: Pick<ScopeItemRow, 'serviceId' | 'siteId' | 'ticketCategoryId' | 'ciTypeKey'>, input: ScopeMatchInput) {
   let specificity = 0;
   const dims: [string | null, string | null | undefined][] = [
     [item.serviceId, input.serviceId],
     [item.siteId, input.siteId],
-    [item.ticketCategoryId, input.ticketCategoryId],
     [item.ciTypeKey, input.ciTypeKey],
   ];
   for (const [itemValue, inputValue] of dims) {
     if (itemValue === null || itemValue === undefined) continue;
     if (itemValue !== inputValue) return -1;
     specificity++;
+  }
+  if (item.ticketCategoryId !== null && item.ticketCategoryId !== undefined) {
+    const ids = input.categoryIds ?? (input.ticketCategoryId ? [input.ticketCategoryId] : []);
+    if (!ids.includes(item.ticketCategoryId)) return -1;
+    specificity += item.ticketCategoryId === (input.ticketCategoryId ?? ids[0]) ? 1 : 0.5;
   }
   return specificity;
 }
@@ -97,10 +115,13 @@ function matchItem(item: ScopeItemRow, input: { serviceId?: string | null; siteI
  *    in_scope ("Service covered by contract X"); without a serviceId → unknown.
  * 5. Service given but no candidate covers it (or the site) → out_of_scope.
  */
-export async function evaluateScope(tx: Tx, input: { customerId: string; serviceId?: string | null; siteId?: string | null; ticketCategoryId?: string | null; ciTypeKey?: string | null; at?: Date }): Promise<ScopeEvaluation> {
+export async function evaluateScope(tx: Tx, input: ScopeMatchInput & { customerId: string; at?: Date }): Promise<ScopeEvaluation> {
   const at = input.at ?? new Date();
   const covering = await coveringContracts(tx, input.customerId, at);
   if (!covering.length) return { status: 'unknown', contractId: null, scopeItemId: null, reason: 'No active contract' };
+  // The category and its ancestors, resolved once (callers such as `classifyScope` may pass them in).
+  const categoryIds = input.categoryIds ?? (input.ticketCategoryId ? await ancestorIdsOf(tx, input.ticketCategoryId) : []);
+  const match = { ...input, categoryIds: categoryIds.length ? categoryIds : input.ticketCategoryId ? [input.ticketCategoryId] : [] };
 
   const candidates = covering.filter((c) => coversSite(c, input.siteId) && coversService(c, input.serviceId)).sort(byCoverage(input.siteId, input.serviceId));
 
@@ -122,7 +143,7 @@ export async function evaluateScope(tx: Tx, input: { customerId: string; service
   candidates.forEach((c, rank) => {
     for (const item of items) {
       if (item.contractId !== c.contract.id || item.classification === 'unknown') continue;
-      const specificity = matchItem(item, input);
+      const specificity = matchItem(item, match);
       if (specificity < 0) continue;
       const better =
         !best ||

@@ -346,7 +346,7 @@ export const TICKETS: ReturnType<typeof define>[] = [
     invalidates: ['tickets'],
     run: async (ctx, input) => {
       const customerId = (await resolveCustomerId(ctx, input.customer, true))!;
-      const [priority, impact, urgency, category, service, site, source] = await Promise.all([resolveOption(ctx, 'ticket_priority', input.priority), resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category), resolveService(ctx, input.service), resolveSite(ctx, customerId, input.site), optionByKey(ctx.tx, 'ticket_source', 'ai')]);
+      const [priority, impact, urgency, category, service, site, source] = await Promise.all([resolveOption(ctx, 'ticket_priority', input.priority), resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category, { ticketType: input.type }), resolveService(ctx, input.service), resolveSite(ctx, customerId, input.site), optionByKey(ctx.tx, 'ticket_source', 'ai')]);
       const ci = input.ci ? await resolveCi(ctx, input.ci, customerId) : null;
       const t = await createTicket(ctx, { type: input.type, customerId, title: input.title, description: input.description ?? null, priorityId: isCustomerUser(ctx) ? null : (priority?.id ?? null), impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, categoryId: category?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, primaryCiId: ci?.id ?? null, ciIds: ci ? [ci.id] : undefined, sourceId: source?.id ?? null, requesterUserId: isCustomerUser(ctx) ? ctx.user.id : null });
       const d = await getTicket(ctx, t.id);
@@ -941,8 +941,9 @@ async function buildPatch(ctx: Ctx, t: TicketRow, input: UpdateInput) {
   const patch: Record<string, unknown> = {};
   if (input.title) patch.title = input.title;
   if (input.description !== undefined) patch.description = input.description;
-  if (input.category) patch.categoryId = (await resolveOption(ctx, 'ticket_category', input.category))!.id;
-  if (input.subcategory) patch.subcategoryId = (await resolveOption(ctx, 'ticket_subcategory', input.subcategory))!.id;
+  // The classification resolves within the ticket type's slice; a subcategory within the category being set (or the ticket's current one).
+  if (input.category) patch.categoryId = (await resolveOption(ctx, 'ticket_category', input.category, { ticketType: t.type }))!.id;
+  if (input.subcategory) patch.subcategoryId = (await resolveOption(ctx, 'ticket_subcategory', input.subcategory, { ticketType: t.type, parentId: (patch.categoryId as string | undefined) ?? t.categoryId ?? null }))!.id;
   if (input.impact) patch.impactId = (await resolveOption(ctx, 'ticket_impact', input.impact))!.id;
   if (input.urgency) patch.urgencyId = (await resolveOption(ctx, 'ticket_urgency', input.urgency))!.id;
   if (input.priority) patch.priorityId = (await resolveOption(ctx, 'ticket_priority', input.priority))!.id;

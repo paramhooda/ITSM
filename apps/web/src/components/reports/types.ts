@@ -79,7 +79,7 @@ export function formatCell(v: unknown, type?: ReportColumn['type']): string {
 export type FieldType = 'text' | 'number' | 'minutes' | 'pct' | 'date' | 'datetime' | 'boolean' | 'option' | 'enum' | 'ref';
 export type LookupKind = 'customer' | 'site' | 'service' | 'team' | 'user' | 'ciType';
 /** One catalogue field (no SQL): how it is typed, whether it may be grouped or aggregated, and how the web resolves filter values. */
-export interface CatalogField { key: string; label: string; group: string; type: FieldType; portal: boolean; groupable: boolean; aggregatable: boolean; options?: { optionType?: string; lookup?: LookupKind; values?: { value: string; label: string }[] } }
+export interface CatalogField { key: string; label: string; group: string; type: FieldType; portal: boolean; groupable: boolean; aggregatable: boolean; options?: { optionType?: string; lookup?: LookupKind; values?: { value: string; label: string }[]; /** The option type is not in lookups (the classification leaves): values come from the search and children routes. */ searchable?: boolean } }
 export interface CatalogEntity { key: string; label: string; description: string; permissions: string[]; permissionsOk: boolean; portal: boolean; dateFields: string[]; defaultDateField: string | null; defaultColumns: string[]; fields: CatalogField[] }
 export interface BuilderCatalog { entities: CatalogEntity[]; operators: Record<FieldType, string[]>; operatorLabels: Record<string, string>; presets: string[]; limits: { maxRows: number; previewRows: number }; shareTargets: { roles: { key: string; name: string }[]; teams: { id: string; name: string }[] } }
 

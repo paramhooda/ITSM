@@ -1,0 +1,2769 @@
+{
+  "_source": {
+    "request": {
+      "file": "service_request_catalog.xlsx",
+      "sheet": "05_Catalog_Master",
+      "headerRow": 5,
+      "dataRows": 498,
+      "sha256": "6cb69baf46e90b7909e2f4fdb99ba0ff2cdda63c6d0c7a99378372fbfed0226e"
+    },
+    "change": {
+      "file": "change_activity_master.xlsx",
+      "sheet": "05_Activity_Master",
+      "headerRow": 3,
+      "dataRows": 701,
+      "sha256": "de2dbc8c1ea861c3c0f04ddfe77def21ad37dad8060d1307c426fd6ba50792d6"
+    }
+  },
+  "rules": [
+    "N1",
+    "N2",
+    "N3",
+    "N6",
+    "N15",
+    "N18"
+  ],
+  "roots": [
+    {
+      "key": "dc_facilities",
+      "label": "DC Facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "DC Facilities"
+        ]
+      }
+    },
+    {
+      "key": "endpoint_security",
+      "label": "Endpoint Security",
+      "domain": "soc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Endpoint Security"
+        ]
+      }
+    },
+    {
+      "key": "hardware",
+      "label": "Hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 100,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Hardware"
+        ]
+      }
+    },
+    {
+      "key": "itsm_administration",
+      "label": "ITSM Administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 110,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "ITSM Administration"
+        ]
+      }
+    },
+    {
+      "key": "power_electrical",
+      "label": "Power & Electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 170,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Power & Electrical"
+        ]
+      }
+    },
+    {
+      "key": "public_cloud",
+      "label": "Public Cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 180,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Public Cloud"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis",
+      "label": "SAP Basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 190,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "SAP Basis"
+        ]
+      }
+    },
+    {
+      "key": "server",
+      "label": "Server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 210,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Server"
+        ]
+      }
+    },
+    {
+      "key": "storage",
+      "label": "Storage",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 220,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Storage"
+        ]
+      }
+    },
+    {
+      "key": "virtualization",
+      "label": "Virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 230,
+      "metadata": {
+        "source": "activity",
+        "sourceNames": [
+          "Virtualization"
+        ]
+      }
+    }
+  ],
+  "categories": [
+    {
+      "key": "network__firewall",
+      "label": "Firewall",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Firewall",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__router",
+      "label": "Router",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Router",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__switch",
+      "label": "Switch",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Switch",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__access_point",
+      "label": "Access Point",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Access Point",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__wireless_controller",
+      "label": "Wireless Controller",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Wireless Controller",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__load_balancer",
+      "label": "Load Balancer",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Load Balancer",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__sd_wan",
+      "label": "SD-WAN",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "SD-WAN",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__wan_link",
+      "label": "WAN Link",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "WAN Link",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "network__network_services",
+      "label": "Network Services",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Network Services",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "network__ids_ddos",
+      "label": "IDS & DDoS",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 100,
+      "metadata": {
+        "sourceName": "IDS & DDoS",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "IDS & DDoS",
+          "IDS and DDoS"
+        ]
+      }
+    },
+    {
+      "key": "network__ip_management",
+      "label": "IP Management",
+      "parent": "network",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 110,
+      "metadata": {
+        "sourceName": "IP Management",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "monitoring_tooling__device_monitoring",
+      "label": "Device Monitoring",
+      "parent": "monitoring_tooling",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Device Monitoring",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "server__os_administration",
+      "label": "OS Administration",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "OS Administration",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "server__access_security",
+      "label": "Access & Security",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "server__directory_services",
+      "label": "Directory Services",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Directory Services",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "server__dns_dhcp",
+      "label": "DNS & DHCP",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "DNS & DHCP",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "DNS & DHCP",
+          "DNS and DHCP"
+        ]
+      }
+    },
+    {
+      "key": "server__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "server__information",
+      "label": "Information",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "server__web_server",
+      "label": "Web Server",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Web Server",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "virtualization__snapshot_clone",
+      "label": "Snapshot & Clone",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Snapshot & Clone",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Snapshot & Clone",
+          "Snapshot and Clone"
+        ]
+      }
+    },
+    {
+      "key": "virtualization__access_security",
+      "label": "Access & Security",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "virtualization__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "virtualization__information",
+      "label": "Information",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "storage__nas_file_storage",
+      "label": "NAS / File Storage",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "NAS / File Storage",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "storage__san_block_storage",
+      "label": "SAN / Block Storage",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "SAN / Block Storage",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "storage__storage_array",
+      "label": "Storage Array",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Storage Array",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "hardware__hardware_lifecycle",
+      "label": "Hardware Lifecycle",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Hardware Lifecycle",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "hardware__out_of_band_management",
+      "label": "Out-of-Band Management",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Out-of-Band Management",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "hardware__vendor_support",
+      "label": "Vendor Support",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Vendor Support",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "hardware__remote_hands",
+      "label": "Remote Hands",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Remote Hands",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "hardware__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "sourceNames": [
+          "Reviews & Governance",
+          "Review & Governance"
+        ]
+      }
+    },
+    {
+      "key": "hardware__information",
+      "label": "Information",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "backup_recovery__backup_jobs",
+      "label": "Backup Jobs",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Backup Jobs",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "backup_recovery__restore",
+      "label": "Restore",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Restore",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "backup_recovery__backup_platform",
+      "label": "Backup Platform",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Backup Platform",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "backup_recovery__access_security",
+      "label": "Access & Security",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "backup_recovery__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "sourceNames": [
+          "Reviews & Governance",
+          "Review & Governance"
+        ]
+      }
+    },
+    {
+      "key": "database__backup_restore",
+      "label": "Backup & Restore",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Backup & Restore",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Backup & Restore",
+          "Backup and Restore"
+        ]
+      }
+    },
+    {
+      "key": "database__access_security",
+      "label": "Access & Security",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "database__database_operations",
+      "label": "Database Operations",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Database Operations",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "database__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "sourceNames": [
+          "Reviews & Governance",
+          "Review & Governance"
+        ]
+      }
+    },
+    {
+      "key": "disaster_recovery__dr_onboarding",
+      "label": "DR Onboarding",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "DR Onboarding",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__dr_plan",
+      "label": "DR Plan",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "DR Plan",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__drills",
+      "label": "Drills",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Drills",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__dr_environment",
+      "label": "DR Environment",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "DR Environment",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__information",
+      "label": "Information",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "power_electrical__rack_power",
+      "label": "Rack Power",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Rack Power",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "power_electrical__dg_fuel",
+      "label": "DG & Fuel",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "DG & Fuel",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "DG & Fuel",
+          "DG and Fuel"
+        ]
+      }
+    },
+    {
+      "key": "power_electrical__facility_support",
+      "label": "Facility Support",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Facility Support",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "power_electrical__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "sourceNames": [
+          "Reviews & Governance",
+          "Review & Governance"
+        ]
+      }
+    },
+    {
+      "key": "power_electrical__information",
+      "label": "Information",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__space_racks",
+      "label": "Space & Racks",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Space & Racks",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Space & Racks",
+          "Space and Racks"
+        ]
+      }
+    },
+    {
+      "key": "dc_facilities__cabling_cross_connect",
+      "label": "Cabling & Cross-connect",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Cabling & Cross-connect",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Cabling & Cross-connect",
+          "Cabling and Cross-connect"
+        ]
+      }
+    },
+    {
+      "key": "dc_facilities__building_access",
+      "label": "Building Access",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Building Access",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__dc_access",
+      "label": "DC Access",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "DC Access",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__security_movement",
+      "label": "Security & Movement",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Security & Movement",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__maintenance",
+      "label": "Maintenance",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Maintenance",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "dc_facilities__information",
+      "label": "Information",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "public_cloud__aws",
+      "label": "AWS",
+      "parent": "public_cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "AWS",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "public_cloud__microsoft_azure",
+      "label": "Microsoft Azure",
+      "parent": "public_cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Microsoft Azure",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "public_cloud__distributor_portal",
+      "label": "Distributor Portal",
+      "parent": "public_cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Distributor Portal",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__users_licences",
+      "label": "Users & Licences",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Users & Licences",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__mailboxes",
+      "label": "Mailboxes",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Mailboxes",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__groups_collaboration",
+      "label": "Groups & Collaboration",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Groups & Collaboration",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__mail_flow",
+      "label": "Mail Flow",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Mail Flow",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__tenant_security",
+      "label": "Tenant & Security",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Tenant & Security",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Tenant & Security",
+          "Tenant and Security"
+        ]
+      }
+    },
+    {
+      "key": "microsoft_365__endpoint_management",
+      "label": "Endpoint Management",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Endpoint Management",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__reviews_reports",
+      "label": "Reviews & Reports",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Reviews & Reports",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__information",
+      "label": "Information",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "microsoft_365__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "microsoft_365",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "managed_file_transfer__accounts_access",
+      "label": "Accounts & Access",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Accounts & Access",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "managed_file_transfer__workflows",
+      "label": "Workflows",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Workflows",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "managed_file_transfer__platform_support",
+      "label": "Platform & Support",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Platform & Support",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Platform & Support",
+          "Platform and Support"
+        ]
+      }
+    },
+    {
+      "key": "managed_file_transfer__reviews_reports",
+      "label": "Reviews & Reports",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reviews & Reports",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "managed_file_transfer__information",
+      "label": "Information",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "managed_file_transfer__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "security_soc__log_sources",
+      "label": "Log Sources",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Log Sources",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "security_soc__detection_threat_intelligence",
+      "label": "Detection & Threat Intelligence",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Detection & Threat Intelligence",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Detection & Threat Intelligence",
+          "Detection and Threat Intelligence"
+        ]
+      }
+    },
+    {
+      "key": "security_soc__investigation",
+      "label": "Investigation",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Investigation",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "security_soc__reports_dashboards",
+      "label": "Reports & Dashboards",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reports & Dashboards",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "security_soc__alerting_escalation",
+      "label": "Alerting & Escalation",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Alerting & Escalation",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Alerting & Escalation",
+          "Alerting and Escalation"
+        ]
+      }
+    },
+    {
+      "key": "security_soc__siem_platform",
+      "label": "SIEM Platform",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "SIEM Platform",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "security_soc__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "security_soc__information",
+      "label": "Information",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "security_soc__soc_customer",
+      "label": "SOC Customer",
+      "parent": "security_soc",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "SOC Customer",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "endpoint_security__sensors_hosts",
+      "label": "Sensors & Hosts",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Sensors & Hosts",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Sensors & Hosts",
+          "Sensors and Hosts"
+        ]
+      }
+    },
+    {
+      "key": "endpoint_security__access_platform",
+      "label": "Access & Platform",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Access & Platform",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Platform",
+          "Access and Platform"
+        ]
+      }
+    },
+    {
+      "key": "endpoint_security__customer_lifecycle",
+      "label": "Customer Lifecycle",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Customer Lifecycle",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "endpoint_security__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "endpoint_security__information",
+      "label": "Information",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__scanning",
+      "label": "Scanning",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Scanning",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__findings_exceptions",
+      "label": "Findings & Exceptions",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Findings & Exceptions",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__reports",
+      "label": "Reports",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Reports",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__scanner_platform",
+      "label": "Scanner Platform",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Scanner Platform",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__customer_lifecycle",
+      "label": "Customer Lifecycle",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Customer Lifecycle",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__reviews_governance",
+      "label": "Reviews & Governance",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Reviews & Governance",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "vulnerability_management__information",
+      "label": "Information",
+      "parent": "vulnerability_management",
+      "domain": "general",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "itsm_administration__cmdb",
+      "label": "CMDB",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "CMDB",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "itsm_administration__customers_contacts",
+      "label": "Customers & Contacts",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "Customers & Contacts",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "itsm_administration__users_access",
+      "label": "Users & Access",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Users & Access",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Users & Access",
+          "Users and Access"
+        ]
+      }
+    },
+    {
+      "key": "itsm_administration__platform",
+      "label": "Platform",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Platform",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "itsm_administration__reports_reviews",
+      "label": "Reports & Reviews",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Reports & Reviews",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "sap_basis__users_roles",
+      "label": "Users & Roles",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 10,
+      "metadata": {
+        "sourceName": "Users & Roles",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Users & Roles",
+          "Users and Roles"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__btp",
+      "label": "BTP",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "BTP",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true
+      }
+    },
+    {
+      "key": "sap_basis__monitoring_support",
+      "label": "Monitoring & Support",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Monitoring & Support",
+        "sourceLevel": "sub",
+        "requestSub": true,
+        "changeSub": true,
+        "sourceNames": [
+          "Monitoring & Support",
+          "Monitoring and Support"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__reviews_reports",
+      "label": "Reviews & Reports",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Reviews & Reports",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "sap_basis__information",
+      "label": "Information",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Information",
+        "sourceLevel": "sub",
+        "requestSub": true
+      }
+    },
+    {
+      "key": "monitoring_tooling__prtg_platform",
+      "label": "PRTG Platform",
+      "parent": "monitoring_tooling",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 20,
+      "metadata": {
+        "sourceName": "PRTG Platform",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "monitoring_tooling__client_lifecycle",
+      "label": "Client Lifecycle",
+      "parent": "monitoring_tooling",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 30,
+      "metadata": {
+        "sourceName": "Client Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "server__server_lifecycle",
+      "label": "Server Lifecycle",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Server Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "server__server_configuration",
+      "label": "Server Configuration",
+      "parent": "server",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Server Configuration",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "virtualization__virtual_machine",
+      "label": "Virtual Machine",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Virtual Machine",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "virtualization__host_cluster",
+      "label": "Host & Cluster",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Host & Cluster",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Host & Cluster",
+          "Host and Cluster"
+        ]
+      }
+    },
+    {
+      "key": "virtualization__management_server_settings",
+      "label": "Management Server & Settings",
+      "parent": "virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Management Server & Settings",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Management Server & Settings",
+          "Management Server and Settings"
+        ]
+      }
+    },
+    {
+      "key": "storage__block_storage",
+      "label": "Block Storage",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 40,
+      "metadata": {
+        "sourceName": "Block Storage",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "storage__host_connectivity",
+      "label": "Host Connectivity",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Host Connectivity",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "storage__nas_file",
+      "label": "NAS & File",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "NAS & File",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "NAS & File",
+          "NAS and File"
+        ]
+      }
+    },
+    {
+      "key": "storage__snapshot_replication",
+      "label": "Snapshot & Replication",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Snapshot & Replication",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Snapshot & Replication",
+          "Snapshot and Replication"
+        ]
+      }
+    },
+    {
+      "key": "storage__array_configuration",
+      "label": "Array Configuration",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Array Configuration",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "storage__san_fabric",
+      "label": "SAN Fabric",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "SAN Fabric",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "storage__access_security",
+      "label": "Access & Security",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 100,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "storage__array_lifecycle",
+      "label": "Array Lifecycle",
+      "parent": "storage",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 110,
+      "metadata": {
+        "sourceName": "Array Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "hardware__components",
+      "label": "Components",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Components",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "hardware__raid",
+      "label": "RAID",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "RAID",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "hardware__firmware_bios",
+      "label": "Firmware & BIOS",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Firmware & BIOS",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Firmware & BIOS",
+          "Firmware and BIOS"
+        ]
+      }
+    },
+    {
+      "key": "hardware__power",
+      "label": "Power",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 100,
+      "metadata": {
+        "sourceName": "Power",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "hardware__ilo_idrac",
+      "label": "iLO & iDRAC",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 110,
+      "metadata": {
+        "sourceName": "iLO & iDRAC",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "iLO & iDRAC",
+          "iLO and iDRAC"
+        ]
+      }
+    },
+    {
+      "key": "hardware__access_security",
+      "label": "Access & Security",
+      "parent": "hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 120,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "backup_recovery__vm_replication",
+      "label": "VM Replication",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "VM Replication",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "backup_recovery__repositories_appliances",
+      "label": "Repositories & Appliances",
+      "parent": "backup_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Repositories & Appliances",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Repositories & Appliances",
+          "Repositories and Appliances"
+        ]
+      }
+    },
+    {
+      "key": "database__database_lifecycle",
+      "label": "Database Lifecycle",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 50,
+      "metadata": {
+        "sourceName": "Database Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "database__database_administration",
+      "label": "Database Administration",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Database Administration",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "database__ha_replication",
+      "label": "HA & Replication",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "HA & Replication",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "HA & Replication",
+          "HA and Replication"
+        ]
+      }
+    },
+    {
+      "key": "database__database_configuration",
+      "label": "Database Configuration",
+      "parent": "database",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Database Configuration",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "disaster_recovery__failover",
+      "label": "Failover",
+      "parent": "disaster_recovery",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Failover",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "power_electrical__ups_battery",
+      "label": "UPS & Battery",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "UPS & Battery",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "UPS & Battery",
+          "UPS and Battery"
+        ]
+      }
+    },
+    {
+      "key": "power_electrical__electrical_distribution",
+      "label": "Electrical Distribution",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Electrical Distribution",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "power_electrical__maintenance",
+      "label": "Maintenance",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Maintenance",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "power_electrical__monitoring_support",
+      "label": "Monitoring & Support",
+      "parent": "power_electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Monitoring & Support",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Monitoring & Support",
+          "Monitoring and Support"
+        ]
+      }
+    },
+    {
+      "key": "dc_facilities__cooling_fire",
+      "label": "Cooling & Fire",
+      "parent": "dc_facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "Cooling & Fire",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Cooling & Fire",
+          "Cooling and Fire"
+        ]
+      }
+    },
+    {
+      "key": "managed_file_transfer__services_security",
+      "label": "Services & Security",
+      "parent": "managed_file_transfer",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Services & Security",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Services & Security",
+          "Services and Security"
+        ]
+      }
+    },
+    {
+      "key": "endpoint_security__policies_detection",
+      "label": "Policies & Detection",
+      "parent": "endpoint_security",
+      "domain": "general",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Policies & Detection",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Policies & Detection",
+          "Policies and Detection"
+        ]
+      }
+    },
+    {
+      "key": "itsm_administration__catalogue_workflow",
+      "label": "Catalogue & Workflow",
+      "parent": "itsm_administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "Catalogue & Workflow",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Catalogue & Workflow",
+          "Catalogue and Workflow"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__system_lifecycle",
+      "label": "System Lifecycle",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 60,
+      "metadata": {
+        "sourceName": "System Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "sap_basis__patching_upgrades",
+      "label": "Patching & Upgrades",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 70,
+      "metadata": {
+        "sourceName": "Patching & Upgrades",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Patching & Upgrades",
+          "Patching and Upgrades"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__transport_management",
+      "label": "Transport Management",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 80,
+      "metadata": {
+        "sourceName": "Transport Management",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "sap_basis__system_administration",
+      "label": "System Administration",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 90,
+      "metadata": {
+        "sourceName": "System Administration",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "sap_basis__ha_dr",
+      "label": "HA & DR",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 100,
+      "metadata": {
+        "sourceName": "HA & DR",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "HA & DR",
+          "HA and DR"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__access_security",
+      "label": "Access & Security",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 110,
+      "metadata": {
+        "sourceName": "Access & Security",
+        "sourceLevel": "sub",
+        "changeSub": true,
+        "sourceNames": [
+          "Access & Security",
+          "Access and Security"
+        ]
+      }
+    },
+    {
+      "key": "sap_basis__solution_manager",
+      "label": "Solution Manager",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 120,
+      "metadata": {
+        "sourceName": "Solution Manager",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    },
+    {
+      "key": "sap_basis__customer_lifecycle",
+      "label": "Customer Lifecycle",
+      "parent": "sap_basis",
+      "domain": "noc",
+      "appliesTo": [
+        "change"
+      ],
+      "sortOrder": 130,
+      "metadata": {
+        "sourceName": "Customer Lifecycle",
+        "sourceLevel": "sub",
+        "changeSub": true
+      }
+    }
+  ]
+}

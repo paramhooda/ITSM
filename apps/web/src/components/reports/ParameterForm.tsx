@@ -1,21 +1,26 @@
 import { Field, Select, Input, Checkbox } from '@/components/ui';
-import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useCustomersLookup, isHeavyOptionType } from '@/hooks/useLookups';
+import { ClassificationMultiPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabel } from '@/lib/optionPath';
 import { DATE_PRESETS, type ReportDefinition, type ReportParameter } from './types';
 
 export type ParamValues = Record<string, unknown>;
 
 function useChoices(p: ReportParameter) {
-  const { options, lookups } = useLookups();
+  const { options, lookups, byId } = useLookups();
   if (p.options) return p.options;
   if (!p.optionType) return [];
   if (p.optionType === 'ci_type') return (lookups?.ciTypes ?? []).map((t) => ({ value: t.id, label: t.name }));
   if (p.optionType === 'service') return (lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name }));
   if (p.optionType === 'team') return (lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }));
+  // Categories carry their service area ("Network › Firewall Incident"); the heavy leaf type is handled by the tree picker instead.
+  if (p.optionType === 'ticket_category') return options(p.optionType).map((o) => ({ value: o.id, label: pathLabel(o, byId) }));
   return options(p.optionType).map((o) => ({ value: o.id, label: o.label }));
 }
 
 function MultiSelect({ p, value, onChange }: { p: ReportParameter; value: string[]; onChange: (v: string[]) => void }) {
   const choices = useChoices(p);
+  if (p.optionType && isHeavyOptionType(p.optionType)) return <ClassificationMultiPicker value={value} onChange={onChange} types={[p.optionType as 'ticket_subcategory']} placeholder={`Search or browse ${p.label.toLowerCase()}…`} />;
   return (
     <div className="flex flex-wrap gap-1.5">
       {choices.length === 0 && <span className="text-[12px] text-subtle">No options</span>}

@@ -2,12 +2,15 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 import { Button, Field, Input, Select, Textarea, EmptyState, Badge } from '@/components/ui';
 import { useLookups } from '@/hooks/useLookups';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabelOf } from '@/lib/optionPath';
 import { ScopeBadge } from './ContractBits';
 import type { ScopeGroup, ScopeItem } from './types';
 import type { Site } from '@/components/customers/types';
 
 /** Scope items grouped by header with in/out badges, filters and row actions. */
 export function ScopeTable({ groups, canManage, onEdit, onDelete, filterable = true }: { groups: ScopeGroup[]; canManage?: boolean; onEdit?: (item: ScopeItem) => void; onDelete?: (item: ScopeItem) => void; filterable?: boolean }) {
+  const { byId } = useLookups();
   const [q, setQ] = useState('');
   const [cls, setCls] = useState('');
   const filtered = useMemo(() => {
@@ -58,7 +61,7 @@ export function ScopeTable({ groups, canManage, onEdit, onDelete, filterable = t
                     <div className="flex flex-wrap gap-1">
                       <Badge color={i.serviceName ? 'blue' : 'slate'}>{i.serviceName ?? 'Any service'}</Badge>
                       <Badge color={i.siteName ? 'indigo' : 'slate'}>{i.siteName ?? 'Any site'}</Badge>
-                      {i.ticketCategoryLabel && <Badge color="violet">Cat: {i.ticketCategoryLabel}</Badge>}
+                      {i.ticketCategoryLabel && <Badge color="violet">{byId(i.ticketCategoryId)?.type === 'ticket_service_area' ? 'Area' : 'Cat'}: {pathLabelOf(i.ticketCategoryId, byId, i.ticketCategoryLabel)}</Badge>}
                       {i.ciTypeName && <Badge color="teal">CI: {i.ciTypeName}</Badge>}
                       {i.assetCategoryLabel && <Badge color="cyan">Asset: {i.assetCategoryLabel}</Badge>}
                     </div>
@@ -134,8 +137,8 @@ function ScopeDimensionFields({ f, set, sites, contractServiceIds }: { f: Record
       <Field label="Site" hint="Blank = any covered site">
         <Select value={f.siteId} onChange={(e) => set('siteId', e.target.value)} placeholder="Any site" options={sites.map((s) => ({ value: s.id, label: `${s.name} (${s.code})` }))} />
       </Field>
-      <Field label="Ticket category">
-        <Select value={f.ticketCategoryId} onChange={(e) => set('ticketCategoryId', e.target.value)} placeholder="Any category" options={opt('ticket_category')} />
+      <Field label="Ticket category" hint="A service area covers every category under it" className="sm:col-span-2">
+        <ClassificationPicker value={{ categoryId: f.ticketCategoryId || null, subcategoryId: null }} onChange={(v) => set('ticketCategoryId', v.categoryId ?? '')} levels="category" allowRoot placeholder="Any category" />
       </Field>
       <Field label="CI type">
         <Select value={f.ciTypeKey} onChange={(e) => set('ciTypeKey', e.target.value)} placeholder="Any CI type" options={(lookups?.ciTypes ?? []).map((c) => ({ value: c.key, label: c.name }))} />

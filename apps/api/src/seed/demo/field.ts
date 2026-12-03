@@ -49,8 +49,10 @@ export async function seedFieldService(state: DemoState, tx: Tx) {
 
   // ---------------------------------------------------------------- ticket-driven visits
   const fieldCategories = new Set(['breakdown_support', 'hardware_support', 'preventive_maintenance', 'inspection', 'health_check', 'network_support']);
-  const hardwareCategories = new Set(['hardware', 'storage']);
-  const candidates = [...state.tickets.values()].filter((t) => t.type === 'incident' && (fieldCategories.has(t.categoryKey) || (hardwareCategories.has(t.categoryKey) && rng.chance(0.5))));
+  /** Hosting incidents whose fix is a part on site (a failed disk, a degraded array, a fan, a UPS on battery): half of them get a visit. */
+  const hardwareTemplates = new Set(['raid_degraded', 'disk_failed_array', 'fan_failure', 'ups_on_battery']);
+  const isHardware = (t: { templateKey?: string }) => hardwareTemplates.has(t.templateKey ?? '');
+  const candidates = [...state.tickets.values()].filter((t) => t.type === 'incident' && (fieldCategories.has(t.categoryKey) || (isHardware(t) && rng.chance(0.5))));
   const ticketVisits = rng.sample(candidates, Math.min(24, candidates.length));
   for (const t of ticketVisits) {
     const cust = state.customers.find((c) => c.key === t.customerKey)!;
@@ -63,7 +65,7 @@ export async function seedFieldService(state: DemoState, tx: Tx) {
     const typeKey = t.categoryKey === 'preventive_maintenance' ? 'preventive_maintenance' : t.categoryKey === 'inspection' ? 'inspection' : t.categoryKey === 'health_check' ? 'health_check' : 'breakdown';
     const ent = amc ? entitlementOf(amc, isPm ? 'pm_visits' : 'site_visits') : null;
     const asset = t.ciId ? cust.assets.find((a) => a.ciId === t.ciId) ?? null : null;
-    const hardware = ['breakdown_support', 'hardware_support', 'network_support', 'hardware', 'storage'].includes(t.categoryKey);
+    const hardware = ['breakdown_support', 'hardware_support', 'network_support'].includes(t.categoryKey) || isHardware(t);
     if (t.resolvedAt) {
       const start = businessDay(rng, t.createdAt, 0, 2, rng.int(9, 14));
       const actualStart = start.getTime() < t.resolvedAt.getTime() ? start : addMinutes(t.resolvedAt, -rng.int(120, 300));

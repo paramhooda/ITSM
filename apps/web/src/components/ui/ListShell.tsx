@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Check, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { SearchInput, Select, type SelectProps } from './index';
+import { SearchInput, Select, selectChoices, type SelectProps } from './index';
 import { ModuleNav } from './ModuleNav';
 import type { ModuleItem } from '@/layouts/modules';
 
@@ -319,7 +319,8 @@ export function FilterSelect(props: SelectProps) {
   const v = props.value == null ? '' : String(props.value);
   // A comma list (a dashboard link with several ids) reads as its labels; the select itself shows the first one.
   const parts = v ? v.split(',').filter(Boolean) : [];
-  const label = parts.map((x) => textOf(props.options?.find((o) => o.value === x)?.label, x)).join(', ');
+  const choices = selectChoices(props);
+  const label = parts.map((x) => textOf(choices.find((o) => o.value === x)?.label, x)).join(', ');
   useEffect(() => {
     pill?.report(parts.length ? { label, count: 1 } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps

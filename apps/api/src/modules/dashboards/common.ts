@@ -145,6 +145,50 @@ export async function ticketFlowSeries(ctx: Ctx, from: string, to: string, cond:
 
 // ---------------------------------------------------------------- scope fragments shared by the overview and the dedicated dashboards
 
+// ---------------------------------------------------------------- open tickets by classification root (with the category as the drill-down)
+
+export interface CategoryBucket {
+  /** The root's id (the category's own id when it has no parent; null for unclassified tickets): a `categoryId` door on the list. */
+  id: string | null;
+  label: string;
+  key: string | null;
+  count: number;
+  breached: number;
+  /** The categories under the root, largest first; each id is a `categoryId` door too. */
+  categories: { id: string | null; label: string; key: string | null; count: number; breached: number }[];
+}
+
+/**
+ * Tickets grouped by their classification root, with the categories under
+ * each root as the drill-down. The root is the category's parent (the category
+ * itself when it has none); unclassified tickets form one "Uncategorised"
+ * bucket with a null id. `cond` is an `AND …` fragment over the alias `t`;
+ * `categoryCond` one over the alias `cat`. Every id is a `categoryId` door:
+ * the list accepts a root id and matches every category under it, so a root
+ * bucket reproduces on the list exactly.
+ */
+export async function byClassificationRoot(ctx: Ctx, cond: SQL, opts: { categoryCond?: SQL; limit?: number } = {}): Promise<CategoryBucket[]> {
+  const rows = await q<Record<string, unknown>>(ctx, sql`
+    SELECT root.id AS root_id, root.label AS root_label, root.key AS root_key, root.sort_order AS root_sort, cat.id, cat.label, cat.key, cat.sort_order,
+           count(*)::int AS count, count(*) FILTER (WHERE ${BREACHED})::int AS breached
+    FROM tickets t LEFT JOIN config_options cat ON cat.id = t.category_id LEFT JOIN config_options root ON root.id = cat.parent_id
+    WHERE true ${cond} ${opts.categoryCond ?? EMPTY}
+    GROUP BY root.id, root.label, root.key, root.sort_order, cat.id, cat.label, cat.key, cat.sort_order`);
+  const buckets = new Map<string, CategoryBucket & { sort: number }>();
+  for (const r of rows) {
+    const rootId = (r.root_id as string | null) ?? (r.id as string | null);
+    const k = rootId ?? '';
+    const b = buckets.get(k) ?? { id: rootId, label: String(r.root_label ?? r.label ?? 'Uncategorised'), key: (r.root_key as string | null) ?? (r.id ? (r.key as string | null) : null), count: 0, breached: 0, categories: [], sort: num(r.root_sort ?? r.sort_order ?? 0) };
+    b.count += num(r.count);
+    b.breached += num(r.breached);
+    // A parentless category is its own root: no drill-down row repeats it.
+    if (r.root_id && r.id) b.categories.push({ id: String(r.id), label: String(r.label), key: (r.key as string | null) ?? null, count: num(r.count), breached: num(r.breached) });
+    buckets.set(k, b);
+  }
+  const out = [...buckets.values()].sort((a, b) => b.count - a.count || a.sort - b.sort || a.label.localeCompare(b.label)).map(({ sort: _s, ...b }) => ({ ...b, categories: b.categories.sort((x, y) => y.count - x.count || x.label.localeCompare(y.label)) }));
+  return opts.limit ? out.slice(0, opts.limit) : out;
+}
+
 /** Every domain but security: what the NOC dashboard counts and what staff without `soc:read` see. */
 export const NOT_SOC_DOMAINS: string[] = DOMAINS.filter((d) => d !== 'soc');
 /** `AND t.assigned_team_id = …` for a team filter (the NOC dashboard's hero control). */

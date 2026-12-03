@@ -1,5 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm';
-import { CHANGE_TYPES, FIELD_VISIT_STATUSES, ASSET_LIFECYCLE, ENTITLEMENT_UNITS, ENTITLEMENT_PERIODS, CI_STATUSES, INSTALL_SOURCES, SURVEY_CHANNELS, TICKET_TYPES, type Permission } from '@itsm/shared';
+import { CHANGE_TYPES, FIELD_VISIT_STATUSES, ASSET_LIFECYCLE, ENTITLEMENT_UNITS, ENTITLEMENT_PERIODS, CI_STATUSES, INSTALL_SOURCES, SURVEY_CHANNELS, TICKET_TYPES, HEAVY_OPTION_TYPES, type Permission } from '@itsm/shared';
 import type { Ctx } from '@/core/context';
 import { isCustomerUser } from '../registry';
 import { socCond, OPEN_STATUS, EMPTY } from '../definitions/helpers';
@@ -20,6 +20,8 @@ export type LookupKind = 'customer' | 'site' | 'service' | 'team' | 'user' | 'ci
 export interface FieldOptions {
   /** Config option type the web resolves into choices (option fields). */
   optionType?: string;
+  /** The option type is heavy (`HEAVY_OPTION_TYPES`, the classification leaves): choices come from `/config/options/search` and `/children`, not from lookups. */
+  searchable?: boolean;
   /** Directory the web resolves into choices (ref fields). */
   lookup?: LookupKind;
   /** Fixed choices (enum fields). */
@@ -100,7 +102,7 @@ const values = (list: readonly string[]) => list.map((v) => ({ value: v, label: 
 type Flags = { portal?: boolean; groupable?: boolean; aggregatable?: boolean; joins?: string[]; options?: FieldOptions; filterOn?: SQL; arrayCol?: SQL };
 /** A field definition: portal-safe unless `portal: false` is given. */
 const f = (key: string, label: string, group: string, type: FieldType, select: SQL, flags: Flags = {}): FieldDef => ({ key, label, group, type, select, portal: flags.portal ?? true, ...(flags.joins ? { joins: flags.joins } : {}), ...(flags.groupable ? { groupable: true } : {}), ...(flags.aggregatable ? { aggregatable: true } : {}), ...(flags.options ? { options: flags.options } : {}), ...(flags.filterOn ? { filterOn: flags.filterOn } : {}), ...(flags.arrayCol ? { arrayCol: flags.arrayCol } : {}) });
-const option = (key: string, label: string, group: string, select: SQL, optionType: string, filterOn: SQL, joins: string[], portal = true): FieldDef => f(key, label, group, 'option', select, { portal, groupable: true, joins, options: { optionType }, filterOn });
+const option = (key: string, label: string, group: string, select: SQL, optionType: string, filterOn: SQL, joins: string[], portal = true): FieldDef => f(key, label, group, 'option', select, { portal, groupable: true, joins, options: { optionType, ...((HEAVY_OPTION_TYPES as readonly string[]).includes(optionType) ? { searchable: true } : {}) }, filterOn });
 const ref = (key: string, label: string, group: string, select: SQL, lookup: LookupKind, filterOn: SQL, joins: string[], portal = true): FieldDef => f(key, label, group, 'ref', select, { portal, groupable: true, joins, options: { lookup }, filterOn });
 const enumField = (key: string, label: string, group: string, select: SQL, list: readonly string[], portal = true, joins?: string[]): FieldDef => f(key, label, group, 'enum', select, { portal, groupable: true, joins, options: { values: values(list) } });
 const map = (list: FieldDef[]): Record<string, FieldDef> => Object.fromEntries(list.map((x) => [x.key, x]));
@@ -115,6 +117,7 @@ const TICKET_JOINS: Record<string, SQL> = {
   pr: sql`LEFT JOIN config_options pr ON pr.id = t.priority_id`,
   st: sql`LEFT JOIN config_options st ON st.id = t.status_id`,
   cat: sql`LEFT JOIN config_options cat ON cat.id = t.category_id`,
+  root: sql`LEFT JOIN config_options root ON root.id = cat.parent_id`,
   sub: sql`LEFT JOIN config_options sub ON sub.id = t.subcategory_id`,
   cu: sql`LEFT JOIN customers cu ON cu.id = t.customer_id`,
   si: sql`LEFT JOIN sites si ON si.id = t.site_id`,
@@ -139,8 +142,10 @@ function ticketFields(omit: string[] = []): FieldDef[] {
     f('customer_code', 'Customer code', G.classification, 'text', sql`cu.code`, { groupable: true, joins: ['cu'] }),
     ref('site', 'Site', G.classification, sql`si.name`, 'site', sql`t.site_id`, ['si']),
     ref('service', 'Service', G.classification, sql`sv.name`, 'service', sql`t.service_id`, ['sv']),
-    option('category', 'Category', G.classification, sql`cat.label`, 'ticket_category', sql`t.category_id`, ['cat']),
-    option('subcategory', 'Subcategory', G.classification, sql`sub.label`, 'ticket_subcategory', sql`t.subcategory_id`, ['sub']),
+    // The classification tree: the root (the category's parent, or the category itself when it has none), the category and the leaf, each printed with its path so two "DNS Incident" bars never appear unlabelled.
+    option('root', 'Service area', G.classification, sql`coalesce(root.label, cat.label)`, 'ticket_service_area', sql`coalesce(root.id, cat.id)`, ['cat', 'root']),
+    option('category', 'Category', G.classification, sql`CASE WHEN cat.id IS NULL THEN NULL ELSE concat_ws(' › ', root.label, cat.label) END`, 'ticket_category', sql`t.category_id`, ['cat', 'root']),
+    option('subcategory', 'Subcategory', G.classification, sql`CASE WHEN sub.id IS NULL THEN NULL ELSE concat_ws(' › ', root.label, cat.label, sub.label) END`, 'ticket_subcategory', sql`t.subcategory_id`, ['cat', 'root', 'sub']),
     option('priority', 'Priority', G.classification, sql`pr.label`, 'ticket_priority', sql`t.priority_id`, ['pr']),
     f('priority_level', 'Priority level', G.classification, 'number', sql`pr.level`, { aggregatable: true, joins: ['pr'] }),
     option('status', 'Status', G.classification, sql`st.label`, 'ticket_status', sql`t.status_id`, ['st']),

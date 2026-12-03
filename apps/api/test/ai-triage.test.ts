@@ -23,7 +23,7 @@ import type { AiProvider, ChatOptions, ChatResponse } from '../src/lib/ai';
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-triage-${S}`, ip: '127.0.0.1' };
 let admin: Principal;
-const ids = { customer: '', site: '', team: '', engineer: '', p3: '', monitoring: '', engineerSrc: '', backup: '' };
+const ids = { customer: '', site: '', team: '', engineer: '', p3: '', monitoring: '', engineerSrc: '', backup: '', accessRequest: '' };
 const created: string[] = [];
 const asAdmin = <T>(fn: (ctx: Ctx) => Promise<T>) => runAs(admin, meta, fn);
 
@@ -39,11 +39,13 @@ async function roleId(tx: Tx, key: string) {
 const setSetting = (key: string, value: unknown) => withSystem((tx) => tx.insert(schema.systemSettings).values({ key, value, description: 'test' }).onConflictDoUpdate({ target: schema.systemSettings.key, set: { value } }));
 const suggestionsFor = (ticketId: string) => withSystem((tx) => tx.select().from(schema.aiSuggestions).where(and(eq(schema.aiSuggestions.entityType, 'ticket'), eq(schema.aiSuggestions.entityId, ticketId))));
 const json = (o: unknown): ChatResponse => ({ text: JSON.stringify(o), toolCalls: [], stopReason: 'end', usage: { inputTokens: 1, outputTokens: 1 } });
+/** The loaded catalog a backup incident classifies under (Backup & Recovery › Backup Incident). */
+const BACKUP_CATALOG = 'backup_recovery__backup_incident';
 /** A provider that is sure about backups and unsure about everything else. */
 const fake = (confidence: number): AiProvider => ({
   name: 'fake',
   model: 'fake-1',
-  chat: async (opts: ChatOptions) => (opts.system === CLASSIFY_SYSTEM ? json({ categoryKey: 'backup', subcategoryKey: null, impactKey: 'medium', urgencyKey: 'medium', priorityKey: null, confidence, rationale: 'The description names a backup job' }) : json({ notes: 'The nightly backup job had stalled on a locked file; the job was restarted and completed, and the next run is being watched.' })),
+  chat: async (opts: ChatOptions) => (opts.system === CLASSIFY_SYSTEM ? json({ categoryKey: BACKUP_CATALOG, subcategoryKey: null, impactKey: 'medium', urgencyKey: 'medium', priorityKey: null, confidence, rationale: 'The description names a backup job' }) : json({ notes: 'The nightly backup job had stalled on a locked file; the job was restarted and completed, and the next run is being watched.' })),
 });
 
 const newTicket = (title: string, extra: Record<string, unknown> = {}) =>
@@ -59,7 +61,9 @@ beforeAll(async () => {
     ids.p3 = await optionId(tx, 'ticket_priority', 'p3');
     ids.monitoring = await optionId(tx, 'ticket_source', 'monitoring');
     ids.engineerSrc = await optionId(tx, 'ticket_source', 'engineer');
-    ids.backup = await optionId(tx, 'ticket_category', 'backup');
+    ids.backup = await optionId(tx, 'ticket_category', BACKUP_CATALOG);
+    const [item] = await tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).where(eq(schema.catalogItems.key, 'access_request')).limit(1);
+    ids.accessRequest = item?.id ?? '';
     const [c] = await tx.insert(schema.customers).values({ code: `TR${S.toUpperCase()}`, name: `Triage Customer ${S}`, timezone: 'Asia/Kolkata' }).returning();
     ids.customer = c!.id;
     const [site] = await tx.insert(schema.sites).values({ customerId: c!.id, code: 'HQ', name: 'HQ', isPrimary: true }).returning();
@@ -105,6 +109,42 @@ describe('triage settings', () => {
   });
 });
 
+describe('the heuristic on the loaded tree (no provider)', () => {
+  const gather = (title: string, description: string, type = 'incident') => asAdmin((ctx) => sug.gatherClassification(ctx, { title, description, type }));
+
+  it('finds a Microsoft 365 catalog from "Exchange" and the backup catalog with its leaf, from labels alone', async () => {
+    const m365 = await gather(`Users cannot open their Exchange Online mailboxes ${S}`, 'Outlook shows the mailbox as disconnected since 09:00.');
+    expect(m365.heuristic.categoryKey).toBe('microsoft_365__exchange_online_incident');
+    expect(m365.heuristic.labels.root).toBe('Microsoft 365');
+    expect(m365.heuristic.labels.path).toMatch(/^Microsoft 365 › Exchange Online Incident/);
+    const backup = await gather(`Backup job failed on FS01 ${S}`, 'The nightly backup job failed with a locked file error.');
+    expect(backup.heuristic.categoryKey).toBe(BACKUP_CATALOG);
+    expect(backup.heuristic.subcategoryKey).toBeTruthy();
+    expect(backup.heuristic.labels.subcategory).toBe('Backup Job Failure');
+    expect(backup.heuristic.confidence).toBeGreaterThanOrEqual(50);
+    // The per-catalog "Other" is never the heuristic's pick, even when the text says "other".
+    const other = await gather(`Other firewall problem ${S}`, 'Something else is wrong with the firewall, not sure what.');
+    expect(other.heuristic.categoryKey).toBe('network__firewall_incident');
+    expect(other.heuristic.labels.subcategory).not.toBe('Other');
+  });
+
+  it('slices the options by ticket type: a change sees the activity subs, an incident the catalogs', async () => {
+    const change = await gather(`Firewall rule change for the new VPN ${S}`, 'Add the partner subnet to the firewall policy.', 'change');
+    expect(change.heuristic.categoryKey).toBe('network__firewall');
+    expect(change.cats.every((c) => !c.appliesTo.length || c.appliesTo.includes('change'))).toBe(true);
+    expect(change.cats.some((c) => c.key === 'network__firewall_incident')).toBe(false);
+    expect(change.options.categories.find((c) => c.key === 'network__firewall')).toMatchObject({ root: 'Network' });
+    const incident = await gather(`Firewall down at HQ ${S}`, 'The firewall is not reachable.', 'incident');
+    expect(incident.heuristic.categoryKey).toBe('network__firewall_incident');
+    expect(incident.heuristic.labels.subcategory).toBe('Firewall Down');
+    expect(incident.cats.some((c) => c.key === 'network__firewall')).toBe(false);
+    // The model sees leaves for the likeliest categories only, never the whole tree.
+    const withLeaves = incident.options.categories.filter((c) => (c as { subcategories?: unknown[] }).subcategories);
+    expect(withLeaves.length).toBeLessThanOrEqual(10);
+    expect(withLeaves.some((c) => c.key === 'network__firewall_incident')).toBe(true);
+  });
+});
+
 describe('triage on arrival', () => {
   it('applies a confident classification to a ticket that arrived without a category', async () => {
     ai.setProviderForTests(fake(92));
@@ -127,7 +167,7 @@ describe('triage on arrival', () => {
       expect(rows.some((r) => r.kind === 'duplicates')).toBe(true);
       const tl = await asAdmin((ctx) => timeline(ctx, t.id));
       const act = tl.items.find((i) => i.kind === 'activity' && (i as { type?: string }).type === 'ai') as { summary?: string } | undefined;
-      expect(act?.summary).toMatch(/^Grady triage: classified as Backup/);
+      expect(act?.summary).toMatch(/^Grady triage: classified as Backup & Recovery › Backup Incident/);
       // Idempotent: a second run (a retried job) does nothing.
       expect((await triageTicket(t.id)).skipped).toBe('already triaged');
       expect((await suggestionsFor(t.id)).filter((r) => r.kind === 'classification')).toHaveLength(1);
@@ -160,6 +200,28 @@ describe('triage on arrival', () => {
     } finally {
       ai.setProviderForTests(null);
     }
+  });
+
+  it('skips classification for a request raised from a catalog item and proposes the owner within its team', async () => {
+    if (!ids.accessRequest) throw new Error('the platform catalog item access_request is not seeded');
+    const t = await asAdmin(async (ctx) => {
+      const r = await createTicket(ctx, { type: 'request', customerId: ids.customer, siteId: ids.site, title: `Access to the finance share ${S}`, description: 'Please grant read access.', catalogItemId: ids.accessRequest, formData: { system: 'Finance share', accessLevel: 'read', justification: 'Month-end reporting' } } as never);
+      created.push(r.id);
+      return r;
+    });
+    expect(t.categoryId).not.toBeNull(); // the item classified it
+    const out = await triageTicket(t.id);
+    expect(out.skipped).toBeUndefined();
+    expect(out.classification).toBeUndefined();
+    expect((await suggestionsFor(t.id)).some((r) => r.kind === 'classification')).toBe(false);
+    const [item] = await withSystem((tx) => tx.select({ teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(eq(schema.catalogItems.id, ids.accessRequest)));
+    if (item?.teamId) {
+      const [team] = await withSystem((tx) => tx.select({ name: schema.teams.name }).from(schema.teams).where(eq(schema.teams.id, item.teamId!)));
+      expect(out.assignment?.teamName).toBe(team!.name);
+    }
+    const tl = await asAdmin((ctx) => timeline(ctx, t.id));
+    const act = tl.items.find((i) => i.kind === 'activity' && (i as { type?: string }).type === 'ai') as { summary?: string } | undefined;
+    expect(act?.summary).toMatch(/classification from the catalog item/);
   });
 
   it('links a monitoring ticket as a duplicate of the oldest look-alike during an alert storm', async () => {

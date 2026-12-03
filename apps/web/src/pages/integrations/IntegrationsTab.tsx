@@ -5,6 +5,8 @@ import { Pencil, Trash2, KeyRound, FlaskConical, Power, BookOpen } from 'lucide-
 import { del, post, patch } from '@/api/client';
 import { Button, Badge, EmptyState, ConfirmDialog, Dialog, Textarea, KeyValue, Drawer } from '@/components/ui';
 import { useAuthStore } from '@/stores/auth';
+import { useLookups } from '@/hooks/useLookups';
+import { pathLabel } from '@/lib/optionPath';
 import { fmtDateTime, relativeTime } from '@/lib/format';
 import { IntegrationForm, ApiKeyDialog, DocsPanel } from '@/components/integrations/IntegrationForm';
 import { SeverityBadge } from '@/components/integrations/SeverityBadge';
@@ -70,6 +72,9 @@ function TestDialog({ integration, onClose }: { integration: Integration | null;
 }
 
 export function IntegrationsTab({ integrations, types, loading, newRequest = 0 }: { integrations: Integration[]; types: IntegrationType[]; loading: boolean; /** Incremented by the page header's "New integration" button. */ newRequest?: number }) {
+  const { byKey, byId } = useLookups();
+  // The default category reads as its path ("Managed Hosting › Server Infrastructure Incident"); an unknown key is shown as is.
+  const categoryLabel = (key?: string | null) => (key ? pathLabel(byKey('ticket_category', key), byId) || key : 'no category');
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
   const canManage = can('integrations:manage');
@@ -127,7 +132,7 @@ export function IntegrationsTab({ integrations, types, loading, newRequest = 0 }
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
               <span>Last event: {i.lastEventAt ? <span title={fmtDateTime(i.lastEventAt)}>{relativeTime(i.lastEventAt)}</span> : 'never'}</span>
               <span className="inline-flex items-center gap-1"><KeyRound className="h-3 w-3" /> {i.apiKeyPrefix ? <span className="font-mono">{i.apiKeyPrefix}…</span> : 'no key'}{i.apiKeyRevokedAt && <Badge color="red">revoked</Badge>}</span>
-              <span>{i.rules.domain.toUpperCase()} · {i.rules.defaultCategoryKey ?? 'no category'} · dedupe {i.rules.dedupeWindowMinutes} min{i.rules.autoResolve ? ' · auto-resolve' : ''}</span>
+              <span>{i.rules.domain.toUpperCase()} · {categoryLabel(i.rules.defaultCategoryKey)} · dedupe {i.rules.dedupeWindowMinutes} min{i.rules.autoResolve ? ' · auto-resolve' : ''}</span>
             </div>
             <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-default">
               <Button variant="ghost" size="sm" icon={<BookOpen className="h-4 w-4" />} onClick={() => setDocs(i)}>Setup guide</Button>

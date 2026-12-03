@@ -25,7 +25,8 @@ interface ScopeSeed {
   serviceKey?: string;
   siteKey?: string;
   ciTypeKey?: string;
-  ticketCategoryKey?: string;
+  /** A root or root › category path on the incident tree; a scope line on a root covers every catalog under it (matchItem matches ancestors). */
+  ticketCategoryPath?: string[];
   category?: string;
   description?: string;
 }
@@ -67,7 +68,7 @@ const AMC_SCOPE = (siteKeys: string[]): ScopeSeed[] => [
   { header: 'activities', name: 'Breakdown support with on-site visit', serviceKey: 'amc_support', category: 'infrastructure' },
   { header: 'activities', name: 'Preventive maintenance visits per schedule', serviceKey: 'preventive_maintenance', category: 'infrastructure' },
   { header: 'activities', name: 'Part replacement (OEM or equivalent)', serviceKey: 'amc_support', category: 'infrastructure', description: 'Up to the hardware replacement entitlement; additional parts billable.' },
-  { header: 'activities', name: 'Application development or customization', classification: 'out_of_scope', ticketCategoryKey: 'software', category: 'applications' },
+  { header: 'activities', name: 'Application development or customization', classification: 'out_of_scope', ticketCategoryPath: ['End User Computing', 'Software & Application Incident'], category: 'applications' },
 ];
 
 const MANAGED_SCOPE: ScopeSeed[] = [
@@ -78,8 +79,10 @@ const MANAGED_SCOPE: ScopeSeed[] = [
   { header: 'services', name: 'Storage capacity and health management', serviceKey: 'storage_management', category: 'infrastructure' },
   { header: 'services', name: 'Hypervisor cluster and VM administration', serviceKey: 'virtualization_management', category: 'infrastructure' },
   { header: 'device_types', name: 'Hypervisors and virtual machines', ciTypeKey: 'virtual_machine', category: 'infrastructure' },
-  { header: 'activities', name: 'Third-party ISP escalation', classification: 'out_of_scope', ticketCategoryKey: 'connectivity', category: 'network', description: 'ISP circuits are managed by the customer; we assist with diagnostics only.' },
-  { header: 'activities', name: 'Application development', classification: 'out_of_scope', ticketCategoryKey: 'software', category: 'applications' },
+  { header: 'activities', name: 'Network incidents: LAN, WAN, wireless, firewall and VPN', ticketCategoryPath: ['Network'], category: 'network', description: 'Every Network catalog is covered; ISP circuits are the one exclusion below.' },
+  { header: 'activities', name: 'Monitoring platform and alerting incidents', ticketCategoryPath: ['Monitoring & Tooling'], category: 'infrastructure' },
+  { header: 'activities', name: 'Third-party ISP escalation', classification: 'out_of_scope', ticketCategoryPath: ['Network', 'Internet / ISP Incident'], category: 'network', description: 'ISP circuits are managed by the customer; we assist with diagnostics only.' },
+  { header: 'activities', name: 'Application development', classification: 'out_of_scope', ticketCategoryPath: ['End User Computing', 'Software & Application Incident'], category: 'applications' },
   { header: 'users', name: 'End-user laptops', classification: 'out_of_scope', ciTypeKey: 'endpoint', category: 'end_user' },
 ];
 
@@ -88,9 +91,10 @@ const SOC_SCOPE: ScopeSeed[] = [
   { header: 'device_types', name: 'Firewalls and security appliances (log sources)', ciTypeKey: 'firewall', category: 'security' },
   { header: 'device_types', name: 'Servers (EDR + log sources)', ciTypeKey: 'server', category: 'security' },
   { header: 'activities', name: 'Incident response: containment and remediation guidance', serviceKey: 'security_monitoring', category: 'security' },
+  { header: 'activities', name: 'Security incidents raised by the SOC (every Security SOC catalog)', ticketCategoryPath: ['Security SOC'], category: 'security' },
   { header: 'activities', name: 'Monthly threat and compliance report', serviceKey: 'security_monitoring', category: 'security' },
-  { header: 'activities', name: 'Forensic investigation beyond 8 hours', classification: 'out_of_scope', ticketCategoryKey: 'other', category: 'security', description: 'Billable at professional services rates.' },
-  { header: 'activities', name: 'Penetration testing', classification: 'out_of_scope', ticketCategoryKey: 'other', category: 'security', description: 'Vulnerability advisories are in scope; active testing is a separate engagement.' },
+  { header: 'activities', name: 'Forensic investigation beyond 8 hours', classification: 'out_of_scope', category: 'security', description: 'Billable at professional services rates.' },
+  { header: 'activities', name: 'Penetration testing', classification: 'out_of_scope', category: 'security', description: 'Vulnerability advisories are in scope; active testing is a separate engagement.' },
 ];
 
 const CLOUD_SCOPE: ScopeSeed[] = [
@@ -100,7 +104,7 @@ const CLOUD_SCOPE: ScopeSeed[] = [
   { header: 'device_types', name: 'Cloud accounts and subscriptions', ciTypeKey: 'cloud_account', category: 'cloud' },
   { header: 'device_types', name: 'Compute, storage and database resources', ciTypeKey: 'cloud_resource', category: 'cloud' },
   { header: 'activities', name: 'Cost optimisation review (quarterly)', serviceKey: 'cloud_support', category: 'cloud' },
-  { header: 'activities', name: 'Application code deployment', classification: 'out_of_scope', ticketCategoryKey: 'software', category: 'applications' },
+  { header: 'activities', name: 'Application code deployment', classification: 'out_of_scope', ticketCategoryPath: ['End User Computing', 'Software & Application Incident'], category: 'applications' },
 ];
 
 const NETWORK_SCOPE: ScopeSeed[] = [
@@ -108,7 +112,7 @@ const NETWORK_SCOPE: ScopeSeed[] = [
   { header: 'services', name: 'Network monitoring and alert handling', serviceKey: 'noc_monitoring', category: 'network' },
   { header: 'device_types', name: 'Switches, routers and wireless', ciTypeKey: 'network_switch', category: 'network' },
   { header: 'device_types', name: 'Firewalls', ciTypeKey: 'firewall', category: 'network' },
-  { header: 'activities', name: 'Third-party ISP escalation', classification: 'out_of_scope', ticketCategoryKey: 'connectivity', category: 'network' },
+  { header: 'activities', name: 'Third-party ISP escalation', classification: 'out_of_scope', ticketCategoryPath: ['Network', 'Internet / ISP Incident'], category: 'network' },
   { header: 'users', name: 'Student / guest devices', classification: 'out_of_scope', ciTypeKey: 'endpoint', category: 'end_user' },
 ];
 
@@ -117,7 +121,7 @@ const EUS_SCOPE: ScopeSeed[] = [
   { header: 'users', name: 'Head office and store staff (up to 450 users)', category: 'end_user' },
   { header: 'device_types', name: 'Laptops, desktops and printers', ciTypeKey: 'endpoint', category: 'end_user' },
   { header: 'applications', name: 'Microsoft 365, POS client, ERP client', category: 'applications' },
-  { header: 'activities', name: 'Hardware repair (sent to OEM)', classification: 'out_of_scope', ticketCategoryKey: 'hardware', category: 'end_user' },
+  { header: 'activities', name: 'Hardware repair (sent to OEM)', classification: 'out_of_scope', ticketCategoryPath: ['End User Computing', 'Desktop & Laptop Incident'], category: 'end_user' },
 ];
 
 const STD_ENTS = (hours = 200, eng = 100): EntSeed[] => [
@@ -284,7 +288,7 @@ export async function seedContracts(state: DemoState, tx: Tx) {
         statusId: refs.option('scope_status', 'active'),
         serviceId: sc.serviceKey ? state.services.get(sc.serviceKey)!.id : null,
         siteId: sc.siteKey ? siteId(sc.siteKey) : null,
-        ticketCategoryId: sc.ticketCategoryKey ? refs.option('ticket_category', sc.ticketCategoryKey) : null,
+        ticketCategoryId: sc.ticketCategoryPath ? refs.classification(sc.ticketCategoryPath).id : null,
         ciTypeKey: sc.ciTypeKey ?? null,
         sortOrder: (i + 1) * 10,
       })),

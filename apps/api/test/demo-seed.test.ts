@@ -150,6 +150,62 @@ describe('demo dataset', () => {
     expect(await count('tickets', "where created_at > now() - interval '7 days'")).toBeGreaterThan(15);
   });
 
+  it('classifies every ticket on the loaded trees: no inactive option, every category under a service area, leaves under their category, requests through the Workplace sub', async () => {
+    // The Q10 duplicate catalogs load inactive; the demo must never pick them (refs.classification resolves active rows only).
+    expect(await count('tickets t join config_options o on o.id in (t.category_id, t.subcategory_id)', 'where not o.is_active')).toBe(0);
+    // Every demo ticket carries a category and that category sits under a classification root (the roll-up the list, dashboards and scope rely on).
+    expect(await count('tickets', "where category_id is null and type <> 'request'")).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id', "where c.type <> 'ticket_category' or c.parent_id is null")).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id join config_options r on r.id = c.parent_id', "where r.type <> 'ticket_service_area'")).toBe(0);
+    // A leaf always belongs to the ticket's category.
+    expect(await count('tickets t join config_options l on l.id = t.subcategory_id', "where l.type <> 'ticket_subcategory' or l.parent_id <> t.category_id")).toBe(0);
+    // Incidents and changes classify to a leaf (an incident type or a change activity); problems may stop at the catalog.
+    const leafless = await count('tickets', "where type in ('incident', 'change') and subcategory_id is null");
+    const incidentsAndChanges = await count('tickets', "where type in ('incident', 'change')");
+    // The AMC root's Inspection, Health Check and Network Support categories have no leaves, and the four seeded standard changes classify by template: a small share.
+    expect(leafless / incidentsAndChanges).toBeLessThan(0.1);
+    // Demo requests sit on the nine platform workplace items, whose category is End User Computing › Workplace.
+    expect(await count('tickets t join config_options c on c.id = t.category_id', "where t.type = 'request' and c.key <> 'end_user_computing__workplace'")).toBe(0);
+    // Incidents spread over the service areas the demo customers buy: network, hosting, security and the service desk each carry work.
+    const byRoot = await withSystem(async (tx) => (await tx.execute(sql`select r.key, count(*)::int as n from tickets t join config_options c on c.id = t.category_id join config_options r on r.id = c.parent_id where t.type = 'incident' group by r.key`)).rows as { key: string; n: number }[]);
+    const roots = Object.fromEntries(byRoot.map((r) => [r.key, Number(r.n)]));
+    for (const key of ['network', 'managed_hosting', 'security_soc', 'end_user_computing', 'backup_recovery', 'amc_field']) expect(roots[key] ?? 0).toBeGreaterThan(0);
+    // The ticket's domain follows its category (the SOC fence): every Security SOC incident is soc, every Network incident noc.
+    expect(await count('tickets t join config_options c on c.id = t.category_id join config_options r on r.id = c.parent_id', "where r.key = 'security_soc' and t.domain <> 'soc'")).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id join config_options r on r.id = c.parent_id', "where r.key = 'network' and t.domain <> 'noc'")).toBe(0);
+  });
+
+  it('puts the demo services, integrations and contract scope on the loaded trees: scope lines name roots and the thresholds hold', async () => {
+    // Every service default category is a loaded category (or an AMC platform category) with a root.
+    expect(await count('services s left join config_options c on c.id = s.default_ticket_category_id', 'where s.default_ticket_category_id is not null and (c.id is null or c.parent_id is null)')).toBe(0);
+    expect(await count('services', 'where default_ticket_category_id is not null')).toBeGreaterThanOrEqual(10);
+    // Integration defaults point at active categories by id, and the per-sensor / per-rule maps carry loaded keys.
+    const integrations = await withSystem((tx) => tx.select({ name: schema.integrations.name, rules: schema.integrations.rules }).from(schema.integrations));
+    expect(integrations.length).toBeGreaterThanOrEqual(2);
+    const categories = await withSystem((tx) => tx.select({ id: schema.configOptions.id, key: schema.configOptions.key, isActive: schema.configOptions.isActive }).from(schema.configOptions).where(eq(schema.configOptions.type, 'ticket_category')));
+    const byId = new Map(categories.map((c) => [c.id, c]));
+    const byKey = new Map(categories.map((c) => [c.key, c]));
+    for (const i of integrations) {
+      const rules = i.rules as Record<string, unknown>;
+      const def = byId.get(String(rules.defaultCategoryId));
+      expect(def?.isActive, `${i.name} default category`).toBe(true);
+      for (const field of ['categoryBySensor', 'categoryByRule']) {
+        const map = rules[field] as Record<string, string> | undefined;
+        if (!map) continue;
+        for (const [rule, key] of Object.entries(map)) expect(byKey.get(key)?.isActive, `${i.name} ${field} ${rule} → ${key}`).toBe(true);
+      }
+    }
+    // Scope lines name a classification root ("Network incidents") or a catalog; a root line covers every catalog under it through matchItem's ancestor rule.
+    expect(await count('scope_items s join config_options o on o.id = s.ticket_category_id', "where o.type = 'ticket_service_area'")).toBeGreaterThanOrEqual(3);
+    expect(await count('scope_items s join config_options o on o.id = s.ticket_category_id', "where o.type not in ('ticket_service_area', 'ticket_category') or not o.is_active")).toBe(0);
+    // The coverage thresholds the scope mix test states, re-run here against the remapped lines: most work is in scope, the exclusions still bite.
+    const total = await count('tickets');
+    expect(await count('tickets', "where scope_status = 'in_scope'")).toBeGreaterThan(total * 0.6);
+    expect(await count('tickets', "where scope_status = 'out_of_scope'")).toBeGreaterThan(10);
+    // An ISP escalation is out of scope through the catalog line even though the Network root line is in scope: the exact category wins over the ancestor.
+    expect(await count('tickets t join config_options c on c.id = t.category_id', "where c.key = 'network__internet_isp_incident' and t.scope_status = 'in_scope' and t.scope_contract_id in (select contract_id from scope_items s join config_options o on o.id = s.ticket_category_id where o.key = 'network__internet_isp_incident')")).toBe(0);
+  });
+
   it('gives every ticket in a wait a party and every ticket waiting on the customer a reason, and at least five wait on the customer', async () => {
     const waits = "t join config_options s on s.id = t.status_id where s.status_category = 'pending' and coalesce((s.metadata->>'wait')::boolean, true)";
     expect(await count('tickets', waits)).toBeGreaterThan(0);

@@ -29,7 +29,8 @@ export function ClassifyDraftButton({ title, description, customerId, type, onAp
   }, [open]);
 
   const r = suggest.data;
-  const rows: [string, string | null][] = r ? [['Category', r.labels.category], ['Subcategory', r.labels.subcategory], ['Impact', r.labels.impact], ['Urgency', r.labels.urgency], ['Priority', r.labels.priority]] : [];
+  // The classification reads as its path ("Network › Firewall Incident › Firewall Down"); older replies carry the two labels apart.
+  const rows: [string, string | null][] = r ? [['Classification', r.labels.path ?? ([r.labels.category, r.labels.subcategory].filter(Boolean).join(' › ') || null)], ['Impact', r.labels.impact], ['Urgency', r.labels.urgency], ['Priority', r.labels.priority]] : [];
 
   return (
     <div className="relative" ref={ref}>
@@ -38,7 +39,7 @@ export function ClassifyDraftButton({ title, description, customerId, type, onAp
       </Button>
       {open && r && (
         <div className="absolute right-0 top-9 z-30 w-80 rounded-lg border border-default bg-surface shadow-lg p-3 text-[12.5px] space-y-2">
-          <div className="grid grid-cols-[88px_1fr] gap-x-2 gap-y-1">
+          <div className="grid grid-cols-[96px_1fr] gap-x-2 gap-y-1">
             {rows.map(([label, value]) => (
               <div key={label} className="contents">
                 <span className="text-[11px] uppercase tracking-wide text-subtle font-medium">{label}</span>

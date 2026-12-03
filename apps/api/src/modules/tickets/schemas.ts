@@ -280,7 +280,10 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   priorityId: csvOf(uuid).optional(),
   assigneeId: uuid.optional(),
   teamId: csvOf(uuid).optional(),
+  /** A node of the classification tree at any level: a root id matches every category under it, a category itself, a leaf the subcategory. */
   categoryId: uuid.optional(),
+  /** Only tickets whose leaf is a catalog's `Other` (the taxonomy review loop). */
+  other: boolQ,
   domain: csvOf(z.string().max(40)).optional(),
   scopeStatus: z.enum(SCOPE_STATUSES).optional(),
   slaState: csvOf(z.enum(SLA_STATES), 40).optional(),

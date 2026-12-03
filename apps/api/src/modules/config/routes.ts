@@ -38,6 +38,25 @@ export default async function routes(app: FastifyInstance) {
     const q = req.query as { type?: string; includeInactive?: boolean };
     return svc.listOptions(ctx, q.type, q.includeInactive ?? true);
   }));
+
+  // The classification tree for staff (the picker, filter bars, labels of ids not in lookups): under auth with tickets:read
+  // checked in the handler, so a portal user gets 403 while /config/lookups stays open to them. Registered before the
+  // :id admin routes so `children` and `search` are never read as ids.
+  const ticketType = z.enum(['incident', 'request', 'problem', 'change']).optional();
+  r.get('/config/options/children', { preHandler: app.auth(), schema: { tags: ['config'], querystring: z.object({ type: z.string().max(60), parentId: z.string().uuid().nullable().optional(), ticketType, includeInactive: z.coerce.boolean().optional() }) } }, h((ctx, req) => {
+    ctx.require('tickets:read');
+    const q = req.query as { type: string; parentId?: string | null; ticketType?: string; includeInactive?: boolean };
+    return svc.optionChildren(ctx, { type: q.type, parentId: q.parentId ?? null, ticketType: q.ticketType, includeInactive: q.includeInactive ?? false });
+  }));
+  r.get('/config/options/search', { preHandler: app.auth(), schema: { tags: ['config'], querystring: z.object({ q: z.string().max(120), ticketType, types: z.string().max(200).optional(), parentId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).optional(), includeInactive: z.coerce.boolean().optional() }) } }, h((ctx, req) => {
+    ctx.require('tickets:read');
+    const q = req.query as { q: string; ticketType?: string; types?: string; parentId?: string; limit?: number; includeInactive?: boolean };
+    return svc.searchOptions(ctx, { q: q.q, ticketType: q.ticketType, types: q.types ? q.types.split(',').map((t) => t.trim()).filter(Boolean) : undefined, parentId: q.parentId ?? null, limit: q.limit, includeInactive: q.includeInactive ?? false });
+  }));
+  r.get('/config/options/:id', { preHandler: app.auth(), schema: { tags: ['config'], params: idParam } }, h((ctx, req) => {
+    ctx.require('tickets:read');
+    return svc.getOption(ctx, (req.params as { id: string }).id);
+  }));
   r.post('/config/options', { preHandler: app.auth('admin:config'), schema: { tags: ['config'], body: optionBody } }, h((ctx, req) => svc.createOption(ctx, req.body as svc.OptionInput)));
   r.patch('/config/options/:id', { preHandler: app.auth('admin:config'), schema: { tags: ['config'], params: idParam, body: optionBody.partial() } }, h((ctx, req) => svc.updateOption(ctx, (req.params as { id: string }).id, req.body as Partial<svc.OptionInput>)));
   r.delete('/config/options/:id', { preHandler: app.auth('admin:config'), schema: { tags: ['config'], params: idParam } }, h((ctx, req) => svc.deleteOption(ctx, (req.params as { id: string }).id)));

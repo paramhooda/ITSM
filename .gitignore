@@ -6,6 +6,8 @@ build/
 .env.local
 .env.*.local
 data/
+# The classification defaults generated from the catalog masters are source, not runtime data.
+!apps/api/src/seed/catalog/data/
 storage/
 coverage/
 .DS_Store

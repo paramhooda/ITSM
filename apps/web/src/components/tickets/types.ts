@@ -131,6 +131,12 @@ export interface TicketListRow {
   priority: OptionLabel | null;
   categoryId: string | null;
   categoryLabel: string | null;
+  /** The classification root (service area) of the category, or the category itself when it has none. */
+  rootId: string | null;
+  rootLabel: string | null;
+  /** "Root › Category". */
+  pathLabel: string | null;
+  subcategoryId: string | null;
   domain: string;
   scopeStatus: ScopeStatus;
   assigneeId: string | null;
@@ -499,6 +505,10 @@ export interface TicketDetail {
   urgency: OptionLabel | null;
   category: OptionLabel | null;
   subcategory: OptionLabel | null;
+  /** The service area the category sits under (null for a parentless category). */
+  root: { id: string; label: string } | null;
+  /** "Root › Category › Leaf". */
+  pathLabel: string | null;
   source: OptionLabel | null;
   securitySeverity: OptionLabel | null;
   resolutionCode: OptionLabel | null;

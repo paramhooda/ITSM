@@ -45,6 +45,7 @@ const DIMENSION_TEXT: Record<GroupDimension, string> = {
   team: 'team',
   assignee: 'engineer',
   service: 'service',
+  root: 'service area',
   category: 'category',
   site: 'site',
   slaState: 'SLA state',

@@ -150,7 +150,7 @@ export default function PortalTicketDetailPage() {
     <>
       <TicketStatusBadge status={ticket.status} />
       <PriorityBadge priority={ticket.priority} />
-      {ticket.category && <Badge color="slate">{ticket.category.label}</Badge>}
+      {ticket.category && <Badge color="slate" className="whitespace-normal text-left">{ticket.pathLabel ?? ticket.category.label}</Badge>}
       {ticket.status?.key === 'pending_customer' && <Badge color="amber">Waiting for your reply</Badge>}
       {ticket.approvalStatus && ticket.approvalStatus !== 'none' && <Badge color={ticket.approvalStatus === 'approved' ? 'green' : ticket.approvalStatus === 'rejected' ? 'red' : 'amber'}>Approval: {ticket.approvalStatus}</Badge>}
       {isResolved && a.confirmClose && <span className="text-[12.5px] text-emerald-700">Confirm the fix to close, or reopen if it still fails · closes automatically after a few days</span>}
@@ -168,7 +168,7 @@ export default function PortalTicketDetailPage() {
         { label: 'Site', value: ticket.site?.name },
         { label: 'Service', value: ticket.service?.name },
         { label: 'Type', value: ticket.typeLabel },
-        { label: 'Category', value: ticket.category?.label },
+        { label: 'Category', value: ticket.pathLabel ?? ticket.category?.label },
         { label: 'Affected', value: [...ticket.cis.map((c) => c.name), ...ticket.assets.map((x) => `${x.name} (${x.tag})`)].join(', '), hidden: !ticket.cis.length && !ticket.assets.length },
       ],
       right: [

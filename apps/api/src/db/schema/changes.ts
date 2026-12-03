@@ -62,6 +62,8 @@ export const changeTemplates = pgTable('change_templates', {
   /** standard | normal | emergency (standard by definition). */
   changeType: text('change_type').notNull().default('standard'),
   categoryId: uuid('category_id').references((): AnyPgColumn => configOptions.id, { onDelete: 'set null' }),
+  /** The change activity (a `ticket_subcategory` under `categoryId`), so a change raised from the template is fully classified. */
+  subcategoryId: uuid('subcategory_id').references((): AnyPgColumn => configOptions.id, { onDelete: 'set null' }),
   serviceId: uuid('service_id').references((): AnyPgColumn => services.id, { onDelete: 'set null' }),
   riskId: uuid('risk_id').references((): AnyPgColumn => configOptions.id, { onDelete: 'set null' }),
   titleTemplate: text('title_template'),

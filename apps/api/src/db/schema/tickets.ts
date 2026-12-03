@@ -24,12 +24,16 @@ export const catalogItems = pgTable('catalog_items', {
   ticketCategoryId: uuid('ticket_category_id').references(() => configOptions.id, { onDelete: 'set null' }),
   defaultPriorityId: uuid('default_priority_id').references(() => configOptions.id, { onDelete: 'set null' }),
   serviceId: uuid('service_id').references(() => services.id, { onDelete: 'set null' }),
+  /** The request fulfilment class (a `fulfilment_class` option, F1 to F4); the SLA engine uses it as the resolution target inside the customer's policy. */
+  fulfilmentClassId: uuid('fulfilment_class_id').references(() => configOptions.id, { onDelete: 'set null' }),
   fulfilmentInstructions: text('fulfilment_instructions'),
   /** Empty = available to all customers. */
   customerIds: uuid('customer_ids').array().notNull().default([]),
   portalVisible: boolean('portal_visible').notNull().default(true),
   isActive: boolean('is_active').notNull().default(true),
   sortOrder: integer('sort_order').notNull().default(0),
+  /** `{ system, sourceId, child, assignmentGroup, fulfilmentClass, portalHiddenBy?, formBy? }` on loaded defaults: `system` locks the key, `assignmentGroup` is the Source group column, `sourceId` the master's id. */
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   ...timestamps,
 });
 

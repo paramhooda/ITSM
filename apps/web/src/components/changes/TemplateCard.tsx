@@ -2,6 +2,8 @@ import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, ShieldQuestion, Clock, Layers, Info, Rocket } from 'lucide-react';
 import { Badge, Button, Card } from '@/components/ui';
 import { relativeTime } from '@/lib/format';
+import { useLookups } from '@/hooks/useLookups';
+import { pathLabel } from '@/lib/optionPath';
 import type { ChangeTemplate } from './api';
 
 /** Where "Raise this change" goes: the new-change form prefilled from the template (and the customer filter, when set). */
@@ -18,6 +20,8 @@ export function usageLine(t: Pick<ChangeTemplate, 'usageCount' | 'lastUsedAt'>) 
 /** One standard change in the catalog: what it is, how it is approved, how often it is raised, and the two ways in. */
 export function TemplateCard({ t, canRaise, customerId, onDetails }: { t: ChangeTemplate; canRaise: boolean; customerId?: string; onDetails: () => void }) {
   const navigate = useNavigate();
+  const { byId } = useLookups();
+  const category = t.categoryId ? pathLabel(byId(t.categoryId), byId) || t.categoryLabel : t.categoryLabel;
   return (
     <Card className="h-full" padded={false} data-testid="template-card" data-template-key={t.key}>
       <div className="flex flex-col gap-3 p-4 h-full">
@@ -40,7 +44,7 @@ export function TemplateCard({ t, canRaise, customerId, onDetails }: { t: Change
       </div>
       <div className="text-[12px] text-muted inline-flex items-center gap-1.5 min-w-0">
         <Layers className="h-3.5 w-3.5 text-subtle shrink-0" />
-        <span className="truncate">{[t.categoryLabel, t.serviceName].filter(Boolean).join(' · ') || 'Any category or service'}</span>
+        <span className="truncate">{[category, t.serviceName].filter(Boolean).join(' · ') || 'Any category or service'}</span>
       </div>
       <div className="mt-auto text-[11.5px] text-subtle tabular-nums truncate" title={t.customerIds.length ? `Offered to ${t.customerIds.length} customer${t.customerIds.length === 1 ? '' : 's'}` : 'Offered to every customer'}>
         {usageLine(t)} · {t.customerIds.length ? `${t.customerIds.length} customer${t.customerIds.length === 1 ? '' : 's'}` : 'every customer'}

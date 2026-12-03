@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { KNOWN_ERROR_STATUS_LABELS } from '@itsm/shared';
 import { registerReport, type ReportResult } from '../registry';
 import { arrivalHeatmap, changeOutcomes, scopeTimezone } from '../analytics';
-import { rows, customerCond, rangeCond, socCond, openCond, limitSql, pct, num, round1, col, totals, countsOf, weekdayHours, STATUS_CATEGORY_LABEL, listParam, strParam, boolParam, inUuids, ticketJoins, minutesBetween, customerParam, dateRangeParam } from './helpers';
+import { rows, customerCond, rangeCond, socCond, openCond, limitSql, pct, num, round1, col, totals, countsOf, weekdayHours, STATUS_CATEGORY_LABEL, listParam, strParam, boolParam, inUuids, ticketJoins, minutesBetween, customerParam, dateRangeParam, CATEGORY_PATH, ROOT_LABEL, classificationLevelParam, classificationLevel } from './helpers';
 import { worstSlaStateSql } from '@/modules/sla/predicates';
 
 const TYPE_LABEL: Record<string, string> = { incident: 'Incidents', request: 'Requests', problem: 'Problems', change: 'Changes' };
@@ -28,7 +28,7 @@ registerReport({
   async run(ctx, p): Promise<ReportResult> {
     const type = strParam(p, 'type');
     const list = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT t.id, t.number, t.type, t.title, cu.name AS customer, pr.label AS priority, pr.level AS priority_level, st.label AS status, cat.label AS category, sv.name AS service,
+      SELECT t.id, t.number, t.type, t.title, cu.name AS customer, pr.label AS priority, pr.level AS priority_level, st.label AS status, ${CATEGORY_PATH} AS category, sv.name AS service,
         asg.name AS assignee, tm.name AS team, t.created_at, round(EXTRACT(EPOCH FROM (now() - t.created_at)) / 3600, 1) AS age_hours, ${AGE_BUCKET} AS age_bucket,
         ${WORST_SLA} AS sla_state, ${NEXT_DUE} AS sla_due, t.scope_status, t.escalation_level, t.is_major
       FROM tickets t ${ticketJoins}
@@ -135,11 +135,12 @@ registerReport({
   category: 'tickets',
   permissions: ['reports:run'],
   portal: true,
-  parameters: [customerParam, dateRangeParam, { key: 'majorOnly', label: 'Major incidents only', type: 'boolean' }],
+  parameters: [customerParam, dateRangeParam, { key: 'majorOnly', label: 'Major incidents only', type: 'boolean' }, classificationLevelParam],
   defaultDateRange: 'last_month',
   async run(ctx, p): Promise<ReportResult> {
+    const level = classificationLevel(p);
     const list = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT t.id, t.number, t.title, cu.name AS customer, pr.label AS priority, pr.level AS priority_level, cat.label AS category, ci.name AS ci, si.name AS site, sv.name AS service, st.label AS status, st.status_category,
+      SELECT t.id, t.number, t.title, cu.name AS customer, pr.label AS priority, pr.level AS priority_level, ${CATEGORY_PATH} AS category, ${ROOT_LABEL} AS service_area, ci.name AS ci, si.name AS site, sv.name AS service, st.label AS status, st.status_category,
         t.created_at, t.resolved_at, ${minutesBetween(sql`t.resolved_at`, sql`t.created_at`)} AS mttr_minutes, ${minutesBetween(sql`t.first_response_at`, sql`t.created_at`)} AS response_minutes,
         t.is_major, t.scope_status, asg.name AS assignee, (t.integration_event_id IS NOT NULL) AS monitoring_generated,
         EXISTS (SELECT 1 FROM ticket_slas s WHERE s.ticket_id = t.id AND s.state = 'breached') AS breached
@@ -166,7 +167,7 @@ registerReport({
         { label: 'From monitoring', value: list.filter((r) => r.monitoring_generated).length },
       ],
       charts: [
-        { type: 'bar', title: 'Incidents by category', data: group('category').slice(0, 12), x: 'label', y: 'count' },
+        { type: 'bar', title: level === 'root' ? 'Incidents by service area' : 'Incidents by category', data: group(level === 'root' ? 'service_area' : 'category').slice(0, 12), x: 'label', y: 'count' },
         { type: 'bar', title: 'Incidents by priority', data: group('priority'), x: 'label', y: 'count', emphasis: group('priority').find((g) => /^P1\b/i.test(g.label))?.label, insight: ['concentration'] },
         { type: 'donut', title: 'Incidents by status', subtitle: 'Where the period\'s incidents stand today', data: countsOf(list, 'status_category', 'open', STATUS_CATEGORY_LABEL), x: 'label', y: 'count', insight: 'none' },
         { type: 'bar', title: 'Incidents by site', data: group('site').slice(0, 10), x: 'label', y: 'count', horizontal: true, insight: 'none' },
@@ -191,7 +192,7 @@ registerReport({
   async run(ctx, p): Promise<ReportResult> {
     const list = await rows<Record<string, unknown>>(ctx, sql`
       SELECT t.id, t.number, t.title, cu.name AS customer, cd.change_type, rk.label AS risk, st.label AS status, st.status_category, t.approval_status,
-        cd.scheduled_start, cd.scheduled_end, cd.actual_start, cd.actual_end, cd.downtime_expected_minutes, asg.name AS assignee, sv.name AS service, cat.label AS category,
+        cd.scheduled_start, cd.scheduled_end, cd.actual_start, cd.actual_end, cd.downtime_expected_minutes, asg.name AS assignee, sv.name AS service, ${CATEGORY_PATH} AS category,
         cd.risk_level, cd.risk_score, tpl.name AS template, cm.title AS cab_meeting, ci.decision AS cab_decision
       FROM tickets t JOIN change_details cd ON cd.ticket_id = t.id LEFT JOIN config_options rk ON rk.id = cd.risk_id
         LEFT JOIN change_templates tpl ON tpl.id = cd.template_id LEFT JOIN cab_meetings cm ON cm.id = cd.cab_meeting_id LEFT JOIN cab_meeting_items ci ON ci.meeting_id = cm.id AND ci.ticket_id = t.id ${ticketJoins}
@@ -289,7 +290,7 @@ registerReport({
   defaultDateRange: 'last_90_days',
   async run(ctx, p): Promise<ReportResult> {
     const list = await rows<Record<string, unknown>>(ctx, sql`
-      SELECT t.id, t.number, t.title, cu.name AS customer, pr.label AS priority, st.label AS status, st.status_category, cat.label AS category, sv.name AS service, asg.name AS assignee,
+      SELECT t.id, t.number, t.title, cu.name AS customer, pr.label AS priority, st.label AS status, st.status_category, ${CATEGORY_PATH} AS category, sv.name AS service, asg.name AS assignee,
         t.created_at, t.resolved_at, left(pd.root_cause, 300) AS root_cause, pd.is_known_error, (pd.workaround IS NOT NULL AND pd.workaround <> '') AS has_workaround, (pd.permanent_fix IS NOT NULL AND pd.permanent_fix <> '') AS has_permanent_fix,
         (SELECT count(*)::int FROM ticket_links l WHERE (l.target_ticket_id = t.id OR l.source_ticket_id = t.id) AND l.link_type IN ('problem_of', 'caused_by', 'related')) AS linked_incidents,
         CASE WHEN pd.is_known_error THEN coalesce(pd.ke_status, 'open') END AS ke_status, coalesce(pd.portal_visible, false) AS portal_visible, fc.number AS fix_change

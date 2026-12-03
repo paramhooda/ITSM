@@ -81,9 +81,11 @@ export async function triageTicket(ticketId: string): Promise<TriageOutcome> {
     const [done] = await tx.select({ id: schema.aiSuggestions.id }).from(schema.aiSuggestions).where(and(eq(schema.aiSuggestions.entityType, 'ticket'), eq(schema.aiSuggestions.entityId, row.id), sql`${schema.aiSuggestions.payload}->>'triage' = 'true'`)).limit(1);
     if (done) return { skipped: 'already triaged' };
     const triage = await loadTriageSettings(tx);
-    const gathered = featureEnabled(settings, 'classify') ? await gatherClassification(ctx, { title: row.title, description: row.description, type: row.type, domainHint: row.domain }) : null;
+    // A request raised from a catalog item is classified by the item (its ticket category and team); only the owner and the knowledge run.
+    const fromCatalog = row.type === 'request' && !!row.catalogItemId;
+    const gathered = featureEnabled(settings, 'classify') && !fromCatalog ? await gatherClassification(ctx, { title: row.title, description: row.description, type: row.type, domainHint: row.domain }) : null;
     const source = await optionById(tx, row.sourceId);
-    return { row, settings, triage, gathered, sourceKey: source?.key ?? null };
+    return { row, settings, triage, gathered, fromCatalog, sourceKey: source?.key ?? null };
   });
   if ('skipped' in g) return { ticketId, skipped: g.skipped };
 
@@ -136,12 +138,12 @@ export async function triageTicket(ticketId: string): Promise<TriageOutcome> {
       if (applied.length) {
         await updateTicket(ctx, row.id, patch);
         row = await reloadTicket(tx, row.id);
-        lines.push(`classified as ${[result.labels.category, result.labels.subcategory].filter(Boolean).join(' / ')} (${result.confidence}% sure)`);
+        lines.push(`classified as ${result.labels.path ?? [result.labels.category, result.labels.subcategory].filter(Boolean).join(' / ')} (${result.confidence}% sure)`);
       } else if (result.categoryId) {
-        lines.push(`${result.labels.category}${result.labels.subcategory ? ` / ${result.labels.subcategory}` : ''} proposed (${result.confidence}% sure)`);
+        lines.push(`${result.labels.path ?? result.labels.category} proposed (${result.confidence}% sure)`);
       }
       out.classification = { status: applied.length ? 'applied' : 'proposed', confidence: result.confidence, aiGenerated, labels: result.labels, applied };
-    }
+    } else if (g.fromCatalog) lines.push('classification from the catalog item');
 
     if (featureEnabled(g.settings, 'assign')) {
       const rec = await recommendAssignmentIn(ctx, row.id);

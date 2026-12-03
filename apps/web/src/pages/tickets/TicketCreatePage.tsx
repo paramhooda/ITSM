@@ -18,6 +18,8 @@ import { PriorityBadge } from '@/components/tickets/PriorityBadge';
 import { TypeBadge } from '@/components/tickets/TicketStatusBadge';
 import type { TicketType, CatalogItem, ScopeStatus } from '@/components/tickets/types';
 import { ClassifyDraftButton } from '@/components/ai/ClassifyDraftButton';
+import { ClassificationPicker, type ClassificationLevels } from '@/components/tickets/ClassificationPicker';
+import { pathLabel } from '@/lib/optionPath';
 import { FilePicker, pastedFiles } from '@/components/attachments/FilePicker';
 import { addFiles, uploadAttachments, reportUploadFailures, UPLOAD_HINT } from '@/components/attachments/upload';
 import { KnownErrorSuggestions } from '@/components/known-errors/KnownErrorSuggestions';
@@ -149,7 +151,8 @@ export default function TicketCreatePage() {
     patch({ siteId: '', contractId: '' });
   }, [f.customerId]);
 
-  const subcategories = options('ticket_subcategory', { parentId: f.categoryId || null }).filter((o) => o.parentId === f.categoryId);
+  // A request classifies to the activity sub (the catalog item is the leaf); a problem may stop at the catalog; an incident or change goes to the leaf.
+  const classificationLevels: ClassificationLevels = f.type === 'request' ? 'category' : f.type === 'problem' ? 'leaf-optional' : 'leaf';
   const teamEngineers = (engineers.data ?? []).filter((e) => !f.assignedTeamId || e.teamIds.includes(f.assignedTeamId));
   const services = lookups?.services ?? [];
 
@@ -290,11 +293,8 @@ export default function TicketCreatePage() {
 
           <Card title="Classification" actions={<ClassifyDraftButton title={f.title} description={f.description} customerId={f.customerId || undefined} type={f.type} onApply={(r) => patch({ categoryId: r.categoryId ?? '', subcategoryId: r.subcategoryId ?? '', impactId: r.impactId ?? '', urgencyId: r.urgencyId ?? '', priorityId: !isCustomer && r.priorityId ? r.priorityId : f.priorityId })} />}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Category">
-                <Select value={f.categoryId} onChange={(e) => patch({ categoryId: e.target.value, subcategoryId: '' })} placeholder="Select…" options={options('ticket_category').map((o) => ({ value: o.id, label: `${o.label}${o.domain !== 'general' ? ` · ${o.domain.toUpperCase()}` : ''}` }))} />
-              </Field>
-              <Field label="Subcategory">
-                <Select value={f.subcategoryId} onChange={(e) => patch({ subcategoryId: e.target.value })} placeholder={subcategories.length ? 'Select…' : '—'} disabled={!subcategories.length} options={subcategories.map((o) => ({ value: o.id, label: o.label }))} />
+              <Field label="Classification" className="sm:col-span-2" hint={category && category.domain !== 'general' ? `${category.domain.toUpperCase().replace('_', ' ')} domain` : undefined}>
+                <ClassificationPicker value={{ categoryId: f.categoryId || null, subcategoryId: f.subcategoryId || null }} onChange={(v) => patch({ categoryId: v.categoryId ?? '', subcategoryId: v.subcategoryId ?? '' })} ticketType={f.type} levels={classificationLevels} placeholder={f.type === 'request' ? 'Service area › category…' : f.type === 'change' ? 'Service area › category › activity…' : 'Service area › category › type…'} />
               </Field>
               <Field label="Impact">
                 <Select value={f.impactId} onChange={(e) => patch({ impactId: e.target.value })} placeholder="Select…" options={options('ticket_impact').map((o) => ({ value: o.id, label: o.label }))} />
@@ -337,7 +337,7 @@ export default function TicketCreatePage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {!isCustomer && (
                   <Field label="Standard change template" className="sm:col-span-2" hint={template ? `${template.skipApproval ? 'Pre-approved: no approval workflow. ' : ''}${template.description ?? ''}`.trim() || undefined : 'Prefills the plans; a pre-approved template skips approval'}>
-                    <Select value={f.changeTemplateId} onChange={(e) => patch({ changeTemplateId: e.target.value })} placeholder="No template" options={(templates.data?.items ?? []).map((t) => ({ value: t.id, label: `${t.name}${t.skipApproval ? ' · pre-approved' : ''}` }))} />
+                    <Select value={f.changeTemplateId} onChange={(e) => patch({ changeTemplateId: e.target.value })} placeholder="No template" options={(templates.data?.items ?? []).map((t) => ({ value: t.id, label: [t.name, pathLabel(byId(t.categoryId), byId) || null, t.riskLabel ? `risk ${t.riskLabel.toLowerCase()}` : null, t.skipApproval ? 'pre-approved' : null].filter(Boolean).join(' · ') }))} />
                     <div className="mt-1 text-[12px]"><Link to="/operations/change-catalog" className="text-brand-700 hover:underline">Browse the catalog</Link></div>
                   </Field>
                 )}

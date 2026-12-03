@@ -108,7 +108,9 @@ export const prtgAdapter: IntegrationAdapter = {
     group: 'Customer A',
     probe: 'Local Probe',
   },
-  defaultRules: { domain: 'noc', defaultCategoryKey: 'availability', assignTeamKey: 'noc', titleTemplate: '{{host}}: {{sensor}} {{statusText}}' },
+  // A monitoring alert is about the monitored host, so the default is the hosting tree's server infrastructure catalog (its leaves include Availability Issue
+  // and Server Down); `categoryBySensor` refines it per sensor and the stored rules of older installations are rewritten to the same key by the seed.
+  defaultRules: { domain: 'noc', defaultCategoryKey: 'managed_hosting__server_infrastructure_incident', assignTeamKey: 'noc', titleTemplate: '{{host}}: {{sensor}} {{statusText}}' },
   docs: `### Configure PRTG
 
 1. In PRTG open **Setup → Account Settings → Notification Templates** and add a template, e.g. *ITSM webhook*.

@@ -1,17 +1,25 @@
 import { resetWhatsAppSettingsCache, assertWebhookUrl } from '@/modules/notifications/channels';
 import { resetNotificationCategoryCache } from '@/modules/notifications/preferences';
-import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull } from 'drizzle-orm';
-import { OPTION_TYPES, OPTION_PARENT_TYPES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, type OptionType } from '@itsm/shared';
+import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ilike, getTableName } from 'drizzle-orm';
+import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
 import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ForbiddenError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
+import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
+import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
 
-/** Everything the UI needs to render forms, filters and badges, in one call. */
+/**
+ * Everything the UI needs to render forms, filters and badges, in one call. The
+ * heavy option types (`HEAVY_OPTION_TYPES`: the 1,400-odd classification leaves)
+ * are left out; the web reads them per parent through `/config/options/children`,
+ * by text through `/config/options/search` and one at a time through
+ * `/config/options/:id`.
+ */
 export async function lookups(ctx: Ctx) {
   const [options, teams, ciTypes, relationshipTypes, slaPolicies, calendars, services, settings] = await Promise.all([
-    ctx.tx.select().from(schema.configOptions).orderBy(asc(schema.configOptions.type), asc(schema.configOptions.sortOrder), asc(schema.configOptions.label)),
+    ctx.tx.select().from(schema.configOptions).where(sql`${schema.configOptions.type} NOT IN (${sql.join(HEAVY_OPTION_TYPES.map((t) => sql`${t}`), sql`, `)})`).orderBy(asc(schema.configOptions.type), asc(schema.configOptions.sortOrder), asc(schema.configOptions.label)),
     ctx.tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name, teamType: schema.teams.teamType, isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.isActive, true)).orderBy(asc(schema.teams.name)),
     ctx.tx.select({ id: schema.ciTypes.id, key: schema.ciTypes.key, name: schema.ciTypes.name, icon: schema.ciTypes.icon, color: schema.ciTypes.color, attributeSchema: schema.ciTypes.attributeSchema, parentKey: schema.ciTypes.parentKey }).from(schema.ciTypes).where(eq(schema.ciTypes.isActive, true)).orderBy(asc(schema.ciTypes.sortOrder)),
     ctx.tx.select({ id: schema.ciRelationshipTypes.id, key: schema.ciRelationshipTypes.key, name: schema.ciRelationshipTypes.name, inverseName: schema.ciRelationshipTypes.inverseName, impactDirection: schema.ciRelationshipTypes.impactDirection }).from(schema.ciRelationshipTypes).where(eq(schema.ciRelationshipTypes.isActive, true)).orderBy(asc(schema.ciRelationshipTypes.name)),
@@ -39,16 +47,113 @@ export async function listOptions(ctx: Ctx, type?: string, includeInactive = tru
 export type OptionInput = Partial<typeof schema.configOptions.$inferInsert> & { type: string; key: string; label: string };
 
 /**
- * Sub-option types (ticket_subcategory, service_subcategory) must point at an
- * option of their parent type. Returns without checking for other types.
+ * Sub-option types (`OPTION_PARENT_TYPES`: a leaf under a category, a category
+ * under a classification root, a service subcategory under a service category)
+ * must point at an option of their parent type. For the types in
+ * `OPTIONAL_PARENT_TYPES` (a `ticket_category`) the parent may be empty: an
+ * administrator may keep a flat category without inventing a root, and the
+ * picker shows it under "Uncategorised". Returns without checking for types
+ * that have no parent type.
  */
 export async function assertOptionParent(ctx: Ctx, type: string, parentId: string | null | undefined) {
   const parentType = OPTION_PARENT_TYPES[type as OptionType];
   if (!parentType) return;
   const label = type.replace(/_/g, ' ');
-  if (!parentId) throw new ValidationError(`A ${label} requires a parent ${parentType.replace(/_/g, ' ')}`);
+  if (!parentId) {
+    if (OPTIONAL_PARENT_TYPES.includes(type as OptionType)) return;
+    throw new ValidationError(`A ${label} requires a parent ${parentType.replace(/_/g, ' ')}`);
+  }
   const [parent] = await ctx.tx.select({ id: schema.configOptions.id, type: schema.configOptions.type }).from(schema.configOptions).where(eq(schema.configOptions.id, parentId)).limit(1);
   if (!parent || parent.type !== parentType) throw new ValidationError(`The parent of a ${label} must be a ${parentType.replace(/_/g, ' ')} option`);
+}
+
+// ---------------------------------------------------------------- the classification tree (children, search, one node)
+
+const appliesToType = (ticketType: string | undefined) => (ticketType ? sql`(cardinality(${schema.configOptions.appliesTo}) = 0 OR ${ticketType} = ANY(${schema.configOptions.appliesTo}))` : undefined);
+
+const assertTicketType = (ticketType: string | undefined) => {
+  if (ticketType && !(TICKET_TYPES as readonly string[]).includes(ticketType)) throw new ValidationError(`Unknown ticket type: ${ticketType}`);
+};
+
+/**
+ * The options of one type under one parent, for the picker's browse columns:
+ * the roots (`type=ticket_service_area`, no parent), the categories of a root
+ * (`parentId`), the leaves of a category. `parentId` empty on a type with an
+ * optional parent returns the parentless rows (the "Uncategorised" group).
+ * `ticketType` slices by `appliesTo` (an empty `appliesTo` applies to every
+ * type). Active rows only unless `includeInactive`.
+ */
+export async function optionChildren(ctx: Ctx, input: { type: string; parentId?: string | null; ticketType?: string; includeInactive?: boolean }) {
+  if (!(OPTION_TYPES as readonly string[]).includes(input.type)) throw new ValidationError(`Unknown option type: ${input.type}`);
+  assertTicketType(input.ticketType);
+  const parentType = OPTION_PARENT_TYPES[input.type as OptionType];
+  const conds = [eq(schema.configOptions.type, input.type)];
+  if (parentType) conds.push(input.parentId ? eq(schema.configOptions.parentId, input.parentId) : isNull(schema.configOptions.parentId));
+  if (!input.includeInactive) conds.push(eq(schema.configOptions.isActive, true));
+  const slice = appliesToType(input.ticketType);
+  if (slice) conds.push(slice);
+  return ctx.tx.select().from(schema.configOptions).where(and(...conds)).orderBy(asc(schema.configOptions.sortOrder), asc(schema.configOptions.label));
+}
+
+export interface OptionSearchHit {
+  id: string;
+  type: string;
+  key: string;
+  label: string;
+  parentId: string | null;
+  domain: string;
+  appliesTo: string[];
+  isActive: boolean;
+  metadata: Record<string, unknown>;
+  /** Ancestors first (root, then category for a leaf). */
+  path: { id: string; label: string }[];
+  /** "Root › Category › Leaf". */
+  pathLabel: string;
+}
+
+const toHit = (n: ClassificationNode): OptionSearchHit => ({ id: n.id, type: n.type, key: n.key, label: n.label, parentId: n.parentId, domain: n.domain, appliesTo: n.appliesTo, isActive: n.isActive, metadata: n.metadata, path: n.ancestors.map((a) => ({ id: a.id, label: a.label })), pathLabel: n.pathLabel });
+
+const SEARCH_LIMIT = 25;
+const SEARCH_MAX = 100;
+
+/**
+ * Text search across the classification tree (roots, categories and leaves, or
+ * the `types` given) by label or key, with the parent chain on every hit so a
+ * leaf that exists in 38 catalogs ("Performance Issue") is never shown bare.
+ * `ticketType` slices by `appliesTo`; `parentId` limits the hits to the rows
+ * under that node (its children and grandchildren). Shorter labels rank first
+ * among matches that start with the text; active rows first; at most `limit`
+ * (25 by default, 100 at most).
+ */
+export async function searchOptions(ctx: Ctx, input: { q: string; ticketType?: string; types?: string[]; parentId?: string | null; limit?: number; includeInactive?: boolean }): Promise<OptionSearchHit[]> {
+  assertTicketType(input.ticketType);
+  const types = (input.types?.length ? input.types : [...CLASSIFICATION_TYPES]).filter((t) => (OPTION_TYPES as readonly string[]).includes(t));
+  if (!types.length) throw new ValidationError('No searchable option type given');
+  const q = input.q.trim();
+  if (!q) return [];
+  const limit = Math.min(SEARCH_MAX, Math.max(1, input.limit ?? SEARCH_LIMIT));
+  const pattern = `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+  const o = schema.configOptions;
+  const conds = [inArray(o.type, types), or(ilike(o.label, pattern), ilike(o.key, pattern))!];
+  if (!input.includeInactive) conds.push(eq(o.isActive, true));
+  const slice = appliesToType(input.ticketType);
+  if (slice) conds.push(slice);
+  if (input.parentId) conds.push(sql`(${o.parentId} = ${input.parentId}::uuid OR ${o.parentId} IN (SELECT id FROM config_options WHERE parent_id = ${input.parentId}::uuid))`);
+  const rows = await ctx.tx
+    .select({ id: o.id })
+    .from(o)
+    .where(and(...conds))
+    .orderBy(sql`${o.isActive} DESC`, sql`CASE WHEN lower(${o.label}) = lower(${q}) THEN 0 WHEN ${o.label} ILIKE ${`${q}%`} THEN 1 ELSE 2 END`, sql`length(${o.label})`, asc(o.label), asc(o.sortOrder))
+    .limit(limit);
+  const nodes = await classificationPath(ctx.tx, rows.map((r) => r.id));
+  return rows.map((r) => nodes.get(r.id)).filter((n): n is ClassificationNode => !!n).map(toHit);
+}
+
+/** One option by id with its parent chain (the web resolves a leaf id it does not hold in lookups this way). */
+export async function getOption(ctx: Ctx, id: string): Promise<OptionSearchHit> {
+  const n = (await classificationPath(ctx.tx, [id])).get(id);
+  if (!n) throw new NotFoundError('Option');
+  return toHit(n);
 }
 
 export async function createOption(ctx: Ctx, input: OptionInput) {
@@ -85,9 +190,24 @@ export async function deleteOption(ctx: Ctx, id: string) {
   return { deleted: true };
 }
 
+/**
+ * Renumbers the given options 10, 20, 30… in the order given. The ids must be
+ * siblings (one type, one parent), so a move on the Option lists page sends
+ * the rows of one group and the statement touches those rows only, never the
+ * 1,400 leaves of a type; one `UPDATE … FROM (VALUES …)`.
+ */
 export async function reorderOptions(ctx: Ctx, ids: string[]) {
-  for (let i = 0; i < ids.length; i++) await ctx.tx.update(schema.configOptions).set({ sortOrder: (i + 1) * 10 }).where(eq(schema.configOptions.id, ids[i]));
-  await ctx.audit({ entityType: 'config_option', action: 'reorder', metadata: { ids } });
+  const clean = [...new Set(ids)];
+  if (!clean.length) return;
+  const rows = await ctx.tx.select({ id: schema.configOptions.id, type: schema.configOptions.type, parentId: schema.configOptions.parentId }).from(schema.configOptions).where(inArray(schema.configOptions.id, clean));
+  if (rows.length !== clean.length) throw new NotFoundError('Option');
+  const types = new Set(rows.map((r) => r.type));
+  const parents = new Set(rows.map((r) => r.parentId ?? ''));
+  if (types.size > 1) throw new ValidationError('Reorder one option list at a time');
+  if (parents.size > 1) throw new ValidationError('Reorder options within one parent at a time');
+  const values = sql.join(clean.map((id, i) => sql`(${id}::uuid, ${(i + 1) * 10}::int)`), sql`, `);
+  await ctx.tx.execute(sql`UPDATE config_options AS o SET sort_order = v.sort_order, updated_at = now() FROM (VALUES ${values}) AS v(id, sort_order) WHERE o.id = v.id`);
+  await ctx.audit({ entityType: 'config_option', action: 'reorder', metadata: { ids: clean, type: rows[0]!.type, parentId: rows[0]!.parentId } });
 }
 
 // ---------------------------------------------------------------- priority matrix
@@ -160,6 +280,8 @@ export async function createConfig(ctx: Ctx, kind: string, input: Record<string,
   if (kind === 'notification-categories') throw new ValidationError('Categories cannot be added');
   validateConfigInput(kind, input);
   const [row] = await ctx.tx.insert(def.table as typeof schema.businessCalendars).values(input as never).returning();
+  const key = (row as { key?: unknown }).key;
+  if (typeof key === 'string' && key) await clearTombstone(ctx.tx, getTableName(def.table), key);
   await ctx.audit({ entityType: def.label, entityId: (row as { id: string }).id, entityLabel: String((row as { name?: string }).name ?? ''), action: 'create' });
   return row;
 }
@@ -193,6 +315,9 @@ export async function deleteConfig(ctx: Ctx, kind: string, id: string) {
   if (!row) throw new NotFoundError(def.label);
   if ((row as { isSystem?: boolean }).isSystem) throw new ValidationError('System entries cannot be deleted; deactivate them instead');
   await ctx.tx.delete(t).where(eq(t.id, id));
+  // A keyed row the seed knows (a calendar, an approval workflow loaded as a default) stays deleted: the tombstone makes the keyed insert-if-missing skip it on the next start.
+  const key = (row as { key?: unknown }).key;
+  if (typeof key === 'string' && key) await tombstone(ctx.tx, getTableName(def.table), key, { deletedBy: ctx.user.id });
   await ctx.audit({ entityType: def.label, entityId: id, entityLabel: String((row as { name?: string }).name ?? ''), action: 'delete' });
 }
 

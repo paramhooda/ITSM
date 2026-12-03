@@ -74,7 +74,7 @@ describe('generic adapter + rule helpers', () => {
   });
   it('normalizes rules with adapter defaults', () => {
     const r = normalizeRules({ dedupeWindowMinutes: 30, severityToPriority: { critical: 'p1' } }, 'fortisiem');
-    expect(r).toMatchObject({ domain: 'soc', defaultCategoryKey: 'security_incident', dedupeWindowMinutes: 30, minSeverityForTicket: 'medium', autoResolve: true });
+    expect(r).toMatchObject({ domain: 'soc', defaultCategoryKey: 'security_soc__security_incident_response', dedupeWindowMinutes: 30, minSeverityForTicket: 'medium', autoResolve: true });
     expect(r.severityToPriority).toEqual({ critical: 'p1', high: 'p2', medium: 'p3', low: 'p4', info: 'p5' });
     expect(r.severityToSecuritySeverity?.info).toBe('informational');
     expect(normalizeRules('garbage', 'prtg').domain).toBe('noc');
@@ -168,7 +168,7 @@ describe.skipIf(!hasDb)('integration pipeline (database)', () => {
     expect(res.apiKey?.key).toMatch(/^itsm_/);
     rawKeyA = res.apiKey!.key;
     ids.apiKeyA = res.apiKey!.id;
-    expect(res.rules).toMatchObject({ domain: 'noc', defaultCategoryKey: 'availability', dedupeWindowMinutes: 240, autoResolve: true });
+    expect(res.rules).toMatchObject({ domain: 'noc', defaultCategoryKey: 'managed_hosting__server_infrastructure_incident', dedupeWindowMinutes: 240, autoResolve: true });
     expect(res.webhookUrl).toContain(`/api/integrations/prtg/${res.id}`);
     const [key] = await withSystem((tx) => tx.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, ids.apiKeyA)));
     expect(key.customerId).toBe(ids.customerA);
@@ -320,7 +320,7 @@ describe.skipIf(!hasDb)('integration pipeline (database)', () => {
     const high = await withSystem((tx) => optionId(tx, 'security_severity', 'high'));
     const p2 = await withSystem((tx) => optionId(tx, 'ticket_priority', 'p2'));
     const siemSource = await withSystem((tx) => optionId(tx, 'ticket_source', 'siem'));
-    const category = await withSystem((tx) => optionId(tx, 'ticket_category', 'security_incident'));
+    const category = await withSystem((tx) => optionId(tx, 'ticket_category', 'security_soc__security_incident_response'));
     expect(t).toMatchObject({ domain: 'soc', securitySeverityId: high, priorityId: p2, sourceId: siemSource, categoryId: category, externalRef: `fortisiem:inc-${suffix}` });
     expect(t.tags).toContain('fortisiem');
     const detail = await asAdmin((ctx) => svc.getEvent(ctx, siemEventId));
@@ -347,7 +347,7 @@ describe.skipIf(!hasDb)('integration pipeline (database)', () => {
     expect(sim.outcome).toBe('ticket');
     expect(sim.customer?.id).toBe(ids.customerA);
     expect(sim.ci?.id).toBe(ids.ciA);
-    expect(sim.ticket).toMatchObject({ priorityKey: 'p1', categoryKey: 'availability', domain: 'noc', title: 'fw-01: Ping Down' });
+    expect(sim.ticket).toMatchObject({ priorityKey: 'p1', categoryKey: 'managed_hosting__server_infrastructure_incident', domain: 'noc', title: 'fw-01: Ping Down' });
     const after = await asAdmin((ctx) => svc.listEvents(ctx, { page: 1, pageSize: 1, integrationId: ids.prtg }));
     expect(after.total).toBe(before.total);
   });

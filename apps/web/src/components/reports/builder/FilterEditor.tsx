@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Button, Input, Select } from '@/components/ui';
 import { Segmented } from '@/components/dashboards/Panel';
-import { useLookups, useCustomersLookup, useEngineers } from '@/hooks/useLookups';
+import { useLookups, useCustomersLookup, useEngineers, isHeavyOptionType } from '@/hooks/useLookups';
 import { useSites } from '@/components/cmdb/hooks';
+import { ClassificationMultiPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabel } from '@/lib/optionPath';
 import { OPERATOR_LABELS, VALUELESS_OPERATORS, type CatalogField, type FieldType, type ReportFilter } from '../types';
 
 const DATE_TYPES: FieldType[] = ['date', 'datetime'];
@@ -15,12 +17,14 @@ const newId = () => `f${++seq}`;
 
 /** Resolves the choices of an option, enum or ref field from the lookups the rest of the app already loads. */
 function useChoices(field: CatalogField, scopeCustomerId: string | null): { choices: { value: string; label: string }[]; note?: string } {
-  const { options, lookups } = useLookups();
+  const { options, lookups, byId } = useLookups();
   const customers = useCustomersLookup();
   const engineers = useEngineers();
   const o = field.options ?? {};
   const sites = useSites(o.lookup === 'site' ? scopeCustomerId : null);
   if (o.values) return { choices: o.values };
+  // Categories read with their service area so two "DNS Incident" chips never look alike; the heavy type never comes from lookups (see ValueControl).
+  if (o.optionType === 'ticket_category') return { choices: options(o.optionType).map((x) => ({ value: x.id, label: pathLabel(x, byId) })) };
   if (o.optionType) return { choices: options(o.optionType).map((x) => ({ value: x.id, label: x.label })) };
   switch (o.lookup) {
     case 'customer':
@@ -69,6 +73,8 @@ function ValuePicker({ field, value, onChange, scopeCustomerId }: { field: Catal
 function ValueControl({ field, flt, onValue, scopeCustomerId }: { field: CatalogField; flt: ReportFilter; onValue: (v: unknown) => void; scopeCustomerId: string | null }) {
   if (VALUELESS_OPERATORS.includes(flt.op)) return <div className="text-[12px] text-subtle py-2">No value needed</div>;
   const pair = Array.isArray(flt.value) ? (flt.value as unknown[]) : ['', ''];
+  // A heavy option type (the 1,467 classification leaves) is searched and browsed on the tree (root › category › leaf), never listed whole.
+  if (field.options?.optionType && (field.options.searchable || isHeavyOptionType(field.options.optionType))) return <ClassificationMultiPicker value={Array.isArray(flt.value) ? (flt.value as string[]) : []} onChange={onValue} types={[field.options.optionType as 'ticket_subcategory']} placeholder={`Search or browse ${field.label.toLowerCase()}…`} />;
   if (PICK_TYPES.includes(field.type)) return <ValuePicker field={field} value={Array.isArray(flt.value) ? (flt.value as string[]) : []} onChange={onValue} scopeCustomerId={scopeCustomerId} />;
   if (DATE_TYPES.includes(field.type)) {
     if (flt.op === 'last_n_days' || flt.op === 'next_n_days') return <Input type="number" min={1} max={3650} value={flt.value === undefined ? '' : String(flt.value)} onChange={(e) => onValue(e.target.value === '' ? undefined : Number(e.target.value))} placeholder="Days" aria-label="Days" />;

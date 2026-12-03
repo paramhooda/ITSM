@@ -4,7 +4,7 @@ import { ForbiddenError } from '@/core/errors';
 import { BREACHED } from '@/modules/dashboards/common';
 import { addDays, daysBetween, isValidTimezone, type DateRange } from './dates';
 import { canRunReport, findReport, type ReportDefinition, type ReportParams, type ReportResult, type SummaryTile, type ValueUnit } from './registry';
-import { rows, customerCond, rangeCond, socCond, ticketJoins, openCond, pct, num, round1 } from './definitions/helpers';
+import { rows, customerCond, rangeCond, socCond, ticketJoins, openCond, pct, num, round1, CATEGORY_PATH } from './definitions/helpers';
 
 /**
  * Reusable server-side computations behind the report documents: the previous
@@ -157,7 +157,7 @@ export async function ticketKpis(ctx: Ctx, s: Scope): Promise<TicketKpis> {
   };
 }
 
-export type BreakdownDimension = 'priority' | 'service' | 'category' | 'engineer' | 'team' | 'site' | 'customer' | 'type' | 'source';
+export type BreakdownDimension = 'priority' | 'service' | 'root' | 'category' | 'engineer' | 'team' | 'site' | 'customer' | 'type' | 'source';
 export interface BreakdownRow {
   /** The record behind the row (option, service, user, team, site or customer id; the type key for `type`), null for the "none" row, so the row can drill down. */
   id: string | null;
@@ -173,7 +173,9 @@ export interface BreakdownRow {
 const DIMENSION = {
   priority: { id: sql`pr.id::text`, expr: sql`coalesce(pr.label, 'No priority')`, order: sql`min(coalesce(pr.level, 99)), opened DESC` },
   service: { id: sql`sv.id::text`, expr: sql`coalesce(sv.name, 'No service')`, order: sql`opened DESC` },
-  category: { id: sql`cat.id::text`, expr: sql`coalesce(cat.label, 'No category')`, order: sql`opened DESC` },
+  // The classification root (the category itself when it has none) is the default grouping; the category prints its path.
+  root: { id: sql`coalesce(root.id, cat.id)::text`, expr: sql`coalesce(root.label, cat.label, 'No category')`, order: sql`opened DESC` },
+  category: { id: sql`cat.id::text`, expr: sql`coalesce(${CATEGORY_PATH}, 'No category')`, order: sql`opened DESC` },
   engineer: { id: sql`asg.id::text`, expr: sql`coalesce(asg.name, 'Unassigned')`, order: sql`opened DESC` },
   team: { id: sql`tm.id::text`, expr: sql`coalesce(tm.name, 'No team')`, order: sql`opened DESC` },
   site: { id: sql`si.id::text`, expr: sql`coalesce(si.name, 'No site')`, order: sql`opened DESC` },

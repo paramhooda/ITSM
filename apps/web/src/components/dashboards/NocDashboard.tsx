@@ -152,7 +152,7 @@ export function NocDashboard({ days = 30, customerId = '', teamId = '' }: { days
       : by === 'team'
         ? d.byTeam.map((r) => ({ id: r.id, label: r.name, open: r.open, breached: r.breached, key: { teamId: r.id ?? undefined } }))
         : d.byService.map((r) => ({ id: r.id, label: r.name, open: r.open, breached: r.breached, key: { serviceId: r.id ?? undefined } }));
-  const byNoun = { category: 'NOC category', team: 'the team that carries them', service: 'the service they concern' }[by];
+  const byNoun = { category: 'service area', team: 'the team that carries them', service: 'the service they concern' }[by];
   return (
     <div className="flex flex-col gap-6">
       <KpiGrid

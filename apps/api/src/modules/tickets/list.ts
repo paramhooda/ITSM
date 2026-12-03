@@ -1,6 +1,6 @@
 import { eq, and, or, inArray, isNull, isNotNull, gte, lte, lt, ne, sql, desc, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import type { TicketType, WaitingOn } from '@itsm/shared';
+import { STATUS_CATEGORIES, type TicketType, type WaitingOn } from '@itsm/shared';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ForbiddenError, ValidationError } from '@/core/errors';
@@ -14,11 +14,13 @@ import type { ListQuery, StatsQuery } from './schemas';
 import { toDay, addDays, daysBetween } from '@/modules/reports/dates';
 import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { surveyPendingCond } from '@/modules/surveys/figures';
+import { categoryIdsUnder, OTHER_LEAF_IDS, joinPath } from './classification';
 
 const T = schema.tickets;
 const st = alias(schema.configOptions, 'st');
 const pr = alias(schema.configOptions, 'pr');
 const cat = alias(schema.configOptions, 'cat');
+const root = alias(schema.configOptions, 'root');
 const assignee = alias(schema.users, 'assignee');
 
 /** Visibility conditions shared by list/stats (and the task boards): customer users via RLS; SOC tickets need soc:read. */
@@ -90,7 +92,8 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
   if (q.serviceId) conds.push(eq(T.serviceId, q.serviceId));
   const statusIds = csv(q.statusId);
   if (statusIds.length) conds.push(inArray(T.statusId, statusIds));
-  const cats = csv(q.statusCategory);
+  // Only the known categories reach the enum comparison; `any` (the web's "Any status" chip) and typos mean no status condition instead of a failed query.
+  const cats = csv(q.statusCategory).filter((c) => (STATUS_CATEGORIES as readonly string[]).includes(c));
   if (cats.length) conds.push(statusIdsOfCategories(cats));
   // Who the ticket waits on: the one predicate behind "Awaiting customer" / "Waiting on you" (`waitingOn=customer`) and the staff pills for the other parties.
   const waits = csv(q.waitingOn);
@@ -101,7 +104,11 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
   if (q.assigneeId) conds.push(eq(T.assigneeId, q.assigneeId));
   const teams = csv(q.teamId);
   if (teams.length) conds.push(inArray(T.assignedTeamId, teams));
-  if (q.categoryId) conds.push(or(eq(T.categoryId, q.categoryId), eq(T.subcategoryId, q.categoryId))!);
+  // A classification filter names a node of the tree at any level: a root matches every category under it (so a dashboard
+  // bar or a saved view can carry a root id like any category id), a category matches itself, a leaf matches the subcategory.
+  if (q.categoryId) conds.push(or(eq(T.categoryId, q.categoryId), eq(T.subcategoryId, q.categoryId), inArray(T.categoryId, categoryIdsUnder(q.categoryId)))!);
+  // The per-catalog `Other` leaves: the tickets whose classification stopped at "something else", for the taxonomy review loop.
+  if (q.other) conds.push(inArray(T.subcategoryId, OTHER_LEAF_IDS));
   const domains = csv(q.domain);
   if (domains.length) conds.push(inArray(T.domain, domains));
   if (q.scopeStatus) conds.push(eq(T.scopeStatus, q.scopeStatus));
@@ -197,6 +204,9 @@ export async function listTickets(ctx: Ctx, q: ListQuery) {
       priorityLevel: pr.level,
       categoryId: T.categoryId,
       categoryLabel: cat.label,
+      rootId: root.id,
+      rootLabel: root.label,
+      subcategoryId: T.subcategoryId,
       domain: T.domain,
       scopeStatus: T.scopeStatus,
       assigneeId: T.assigneeId,
@@ -232,6 +242,7 @@ export async function listTickets(ctx: Ctx, q: ListQuery) {
     .leftJoin(st, eq(st.id, T.statusId))
     .leftJoin(pr, eq(pr.id, T.priorityId))
     .leftJoin(cat, eq(cat.id, T.categoryId))
+    .leftJoin(root, eq(root.id, cat.parentId))
     .leftJoin(schema.customers, eq(schema.customers.id, T.customerId))
     .leftJoin(schema.sites, eq(schema.sites.id, T.siteId))
     .leftJoin(schema.services, eq(schema.services.id, T.serviceId))
@@ -259,6 +270,12 @@ export async function listTickets(ctx: Ctx, q: ListQuery) {
     priority: r.priorityId ? { id: r.priorityId, key: r.priorityKey, label: r.priorityLabel, color: r.priorityColor, level: r.priorityLevel } : null,
     categoryId: r.categoryId,
     categoryLabel: r.categoryLabel,
+    subcategoryId: r.subcategoryId,
+    /** The classification root the category sits under (the category itself when it has no parent), for grouping and the root filter. */
+    rootId: r.categoryId ? r.rootId ?? r.categoryId : null,
+    rootLabel: r.categoryId ? r.rootLabel ?? r.categoryLabel : null,
+    /** "Root › Category": the label every surface prints, so two catalogs with one name never read alike. */
+    pathLabel: r.categoryLabel ? joinPath([r.rootLabel, r.categoryLabel]) : null,
     domain: r.domain,
     scopeStatus: r.scopeStatus,
     assigneeId: r.assigneeId,
@@ -513,7 +530,7 @@ export async function similarTickets(ctx: Ctx, id: string) {
 
 // ---------------------------------------------------------------- exact counts and breakdowns (assistant query layer)
 
-export const GROUP_DIMENSIONS = ['status', 'statusCategory', 'type', 'priority', 'customer', 'team', 'assignee', 'service', 'category', 'site', 'slaState'] as const;
+export const GROUP_DIMENSIONS = ['status', 'statusCategory', 'type', 'priority', 'customer', 'team', 'assignee', 'service', 'root', 'category', 'site', 'slaState'] as const;
 export type GroupDimension = (typeof GROUP_DIMENSIONS)[number];
 
 /** One number: how many tickets match the filters. Same predicates as the list, so it never disagrees with it. */
@@ -530,7 +547,10 @@ const GROUP_SQL: Record<Exclude<GroupDimension, 'slaState'>, { label: SQL; join:
   team: { label: sql`coalesce(tm.name, 'No team')`, join: sql`left join teams tm on tm.id = tickets.assigned_team_id`, order: sql`count(*) desc, 1 asc` },
   assignee: { label: sql`coalesce(u.name, 'Unassigned')`, join: sql`left join users u on u.id = tickets.assignee_id`, order: sql`count(*) desc, 1 asc` },
   service: { label: sql`coalesce(s.name, 'No service')`, join: sql`left join services s on s.id = tickets.service_id`, order: sql`count(*) desc, 1 asc` },
-  category: { label: sql`coalesce(cat.label, 'No category')`, join: sql`left join config_options cat on cat.id = tickets.category_id`, order: sql`count(*) desc, 1 asc` },
+  // The classification root (the category's parent, or the category itself when it has none), then the category with its path.
+  root: { label: sql`coalesce(root.label, cat.label, 'No category')`, join: sql`left join config_options cat on cat.id = tickets.category_id left join config_options root on root.id = cat.parent_id`, order: sql`count(*) desc, 1 asc` },
+  // concat_ws never returns NULL, so the fallback must test the join itself (same guard as the reports' CATEGORY_PATH).
+  category: { label: sql`CASE WHEN cat.id IS NULL THEN 'No category' ELSE concat_ws(' › ', root.label, cat.label) END`, join: sql`left join config_options cat on cat.id = tickets.category_id left join config_options root on root.id = cat.parent_id`, order: sql`count(*) desc, 1 asc` },
   site: { label: sql`coalesce(si.name, 'No site')`, join: sql`left join sites si on si.id = tickets.site_id`, order: sql`count(*) desc, 1 asc` },
 };
 

@@ -50,17 +50,33 @@ Input.displayName = 'Input';
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...props }, ref) => <textarea ref={ref} className={cn('input min-h-[80px] resize-y', className)} {...props} />);
 Textarea.displayName = 'Textarea';
 
+export interface SelectOption { value: string; label: string; disabled?: boolean }
+/** An `optgroup`: the filter bars group categories under their service area this way (DESIGN.md, *Lists*). */
+export interface SelectGroup { label: string; options: SelectOption[] }
 export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
-  options?: { value: string; label: string; disabled?: boolean }[];
+  options?: SelectOption[];
+  /** Grouped choices rendered after `options`, one `optgroup` each; never a flat list of a tree's second level. */
+  groups?: SelectGroup[];
   placeholder?: string;
 }
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(({ className, options, placeholder, children, ...props }, ref) => (
+/** Every option of a select, groups flattened, for labelling a chosen value. */
+export const selectChoices = (props: Pick<SelectProps, 'options' | 'groups'>): SelectOption[] => [...(props.options ?? []), ...(props.groups ?? []).flatMap((g) => g.options)];
+export const Select = forwardRef<HTMLSelectElement, SelectProps>(({ className, options, groups, placeholder, children, ...props }, ref) => (
   <select ref={ref} className={cn('input', className)} {...props}>
     {placeholder !== undefined && <option value="">{placeholder}</option>}
     {options?.map((o) => (
       <option key={o.value} value={o.value} disabled={o.disabled}>
         {o.label}
       </option>
+    ))}
+    {groups?.map((g) => (
+      <optgroup key={g.label} label={g.label}>
+        {g.options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </optgroup>
     ))}
     {children}
   </select>

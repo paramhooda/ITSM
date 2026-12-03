@@ -6,6 +6,8 @@ import { customers } from './customers';
 
 export const slaPolicies = pgTable('sla_policies', {
   id: id(),
+  /** Stable key of a seeded policy (`gold_24x7`, `silver_24x7`, `gold_9x5`, `standard_9x5`); null for policies an administrator creates. */
+  key: text('key'),
   name: text('name').notNull(),
   description: text('description'),
   calendarId: uuid('calendar_id').references(() => businessCalendars.id, { onDelete: 'set null' }),
@@ -17,7 +19,7 @@ export const slaPolicies = pgTable('sla_policies', {
   /** The parties whose wait stops them (values from WAITING_ON); `internal` absent means an internal hold keeps every clock running. */
   pauseWaitingOn: text('pause_waiting_on').array().notNull().default(['customer', 'vendor', 'change', 'agreement']),
   ...timestamps,
-});
+}, (t) => [uniqueIndex('sla_policies_key_uniq').on(t.key).where(sql`${t.key} IS NOT NULL`)]);
 
 export const slaTargets = pgTable('sla_targets', {
   id: id(),

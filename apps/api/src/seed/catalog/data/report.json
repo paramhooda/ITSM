@@ -1,0 +1,2867 @@
+{
+  "generatedBy": "apps/api/scripts/catalog/generate-defaults.mjs",
+  "_source": {
+    "incident": {
+      "file": "incident_catalog.xlsx",
+      "sheet": "30_All_Catalog_Values",
+      "headerRow": 3,
+      "dataRows": 766,
+      "sha256": "5391dfefe5638b6e48c9dd199b118b3fdd3f46a6dcd43c6bfc699afc4eae6c88"
+    },
+    "request": {
+      "file": "service_request_catalog.xlsx",
+      "sheet": "05_Catalog_Master",
+      "headerRow": 5,
+      "dataRows": 498,
+      "sha256": "6cb69baf46e90b7909e2f4fdb99ba0ff2cdda63c6d0c7a99378372fbfed0226e"
+    },
+    "change": {
+      "file": "change_activity_master.xlsx",
+      "sheet": "05_Activity_Master",
+      "headerRow": 3,
+      "dataRows": 701,
+      "sha256": "de2dbc8c1ea861c3c0f04ddfe77def21ad37dad8060d1307c426fd6ba50792d6"
+    }
+  },
+  "counts": {
+    "options": {
+      "roots": 24,
+      "categories": 233,
+      "leaves": 1467
+    },
+    "platform": {
+      "roots": 1,
+      "categories": 9,
+      "leaves": 3
+    },
+    "totals": {
+      "roots": 25,
+      "categories": 242,
+      "leaves": 1470
+    },
+    "incident": {
+      "areas": 14,
+      "catalogs": 80,
+      "types": 766,
+      "other": 80,
+      "inactiveCatalogs": 3,
+      "inactiveTypes": 20
+    },
+    "activity": {
+      "mains": 19,
+      "subs": 153,
+      "shared": 56,
+      "requestOnly": 53,
+      "changeOnly": 44,
+      "changeActivities": 701
+    },
+    "request": {
+      "items": 498,
+      "approval": {
+        "Yes": 293,
+        "No": 205
+      },
+      "classes": {
+        "F2": 232,
+        "F1": 80,
+        "F3": 185,
+        "F4": 1
+      },
+      "assignmentGroups": {
+        "Microsoft 365 Team": 50,
+        "Network Operations Team": 48,
+        "SOC Team": 35,
+        "Datacenter Facilities Team": 34,
+        "Cloud Services Team": 26,
+        "Wireless Network Team": 25,
+        "SAP Basis Team": 25,
+        "Vulnerability Management Team": 24,
+        "Server Infrastructure Team": 20,
+        "Backup Operations Team": 19,
+        "MFT Services Team": 19,
+        "ITSM Administration Team": 19,
+        "Endpoint Security Team": 18,
+        "Network Security / Firewall Team": 17,
+        "Database Team": 17,
+        "Datacenter Hardware Team": 16,
+        "Monitoring / NOC Team": 14,
+        "Virtualization Team": 14,
+        "Storage Team": 14,
+        "Network / ADC Team": 12,
+        "Disaster Recovery Team": 12,
+        "Identity / Active Directory Team": 8,
+        "Cloud Licensing / Account Operations Team": 6,
+        "Infrastructure Services Team": 5,
+        "Network Security Team": 1
+      }
+    },
+    "change": {
+      "standardCandidates": 107,
+      "lowRiskCandidates": 41,
+      "mediumRiskCandidates": 66,
+      "destructiveLowRisk": 8,
+      "commercialFirst": 28,
+      "sdwanAdditions": 22
+    }
+  },
+  "roots": [
+    {
+      "key": "aws_cloud",
+      "label": "AWS Cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "incident",
+        "problem"
+      ],
+      "source": "incident",
+      "sourceNames": [
+        "AWS Cloud"
+      ]
+    },
+    {
+      "key": "azure_cloud",
+      "label": "Azure Cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "incident",
+        "problem"
+      ],
+      "source": "incident",
+      "sourceNames": [
+        "Azure Cloud"
+      ]
+    },
+    {
+      "key": "backup_recovery",
+      "label": "Backup & Recovery",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Backup & Recovery",
+        "Backup"
+      ]
+    },
+    {
+      "key": "database",
+      "label": "Database",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Database"
+      ]
+    },
+    {
+      "key": "dc_colocation",
+      "label": "DC & Colocation",
+      "domain": "amc",
+      "appliesTo": [
+        "incident",
+        "problem"
+      ],
+      "source": "incident",
+      "sourceNames": [
+        "DC & Colocation"
+      ]
+    },
+    {
+      "key": "dc_facilities",
+      "label": "DC Facilities",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "DC Facilities"
+      ]
+    },
+    {
+      "key": "disaster_recovery",
+      "label": "Disaster Recovery",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Disaster Recovery"
+      ]
+    },
+    {
+      "key": "end_user_computing",
+      "label": "End User Computing",
+      "domain": "service_desk",
+      "appliesTo": [],
+      "source": "incident",
+      "sourceNames": [
+        "End User Computing"
+      ]
+    },
+    {
+      "key": "endpoint_security",
+      "label": "Endpoint Security",
+      "domain": "soc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Endpoint Security"
+      ]
+    },
+    {
+      "key": "hardware",
+      "label": "Hardware",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Hardware"
+      ]
+    },
+    {
+      "key": "itsm_administration",
+      "label": "ITSM Administration",
+      "domain": "service_desk",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "ITSM Administration"
+      ]
+    },
+    {
+      "key": "managed_file_transfer",
+      "label": "Managed File Transfer",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Managed File Transfer",
+        "GoAnywhere MFT"
+      ]
+    },
+    {
+      "key": "managed_hosting",
+      "label": "Managed Hosting",
+      "domain": "noc",
+      "appliesTo": [
+        "incident",
+        "problem"
+      ],
+      "source": "incident",
+      "sourceNames": [
+        "Managed Hosting"
+      ]
+    },
+    {
+      "key": "microsoft_365",
+      "label": "Microsoft 365",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Microsoft 365"
+      ]
+    },
+    {
+      "key": "monitoring_tooling",
+      "label": "Monitoring & Tooling",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Monitoring & Tooling",
+        "Monitoring"
+      ]
+    },
+    {
+      "key": "network",
+      "label": "Network",
+      "domain": "noc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Network"
+      ]
+    },
+    {
+      "key": "power_electrical",
+      "label": "Power & Electrical",
+      "domain": "amc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Power & Electrical"
+      ]
+    },
+    {
+      "key": "public_cloud",
+      "label": "Public Cloud",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Public Cloud"
+      ]
+    },
+    {
+      "key": "sap_basis",
+      "label": "SAP Basis",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "SAP Basis"
+      ]
+    },
+    {
+      "key": "security_soc",
+      "label": "Security SOC",
+      "domain": "soc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Security SOC",
+        "SOC"
+      ]
+    },
+    {
+      "key": "server",
+      "label": "Server",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Server"
+      ]
+    },
+    {
+      "key": "storage",
+      "label": "Storage",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Storage"
+      ]
+    },
+    {
+      "key": "virtualization",
+      "label": "Virtualization",
+      "domain": "noc",
+      "appliesTo": [
+        "request",
+        "change"
+      ],
+      "source": "activity",
+      "sourceNames": [
+        "Virtualization"
+      ]
+    },
+    {
+      "key": "vulnerability_management",
+      "label": "Vulnerability Management",
+      "domain": "soc",
+      "appliesTo": [],
+      "source": "both",
+      "sourceNames": [
+        "Vulnerability Management"
+      ]
+    }
+  ],
+  "mergedRoots": [
+    {
+      "key": "backup_recovery",
+      "label": "Backup & Recovery",
+      "sourceNames": [
+        "Backup & Recovery",
+        "Backup"
+      ],
+      "synonym": true
+    },
+    {
+      "key": "database",
+      "label": "Database",
+      "sourceNames": [
+        "Database"
+      ],
+      "synonym": false
+    },
+    {
+      "key": "disaster_recovery",
+      "label": "Disaster Recovery",
+      "sourceNames": [
+        "Disaster Recovery"
+      ],
+      "synonym": false
+    },
+    {
+      "key": "managed_file_transfer",
+      "label": "Managed File Transfer",
+      "sourceNames": [
+        "Managed File Transfer",
+        "GoAnywhere MFT"
+      ],
+      "synonym": true
+    },
+    {
+      "key": "microsoft_365",
+      "label": "Microsoft 365",
+      "sourceNames": [
+        "Microsoft 365"
+      ],
+      "synonym": false
+    },
+    {
+      "key": "monitoring_tooling",
+      "label": "Monitoring & Tooling",
+      "sourceNames": [
+        "Monitoring & Tooling",
+        "Monitoring"
+      ],
+      "synonym": true
+    },
+    {
+      "key": "network",
+      "label": "Network",
+      "sourceNames": [
+        "Network"
+      ],
+      "synonym": false
+    },
+    {
+      "key": "security_soc",
+      "label": "Security SOC",
+      "sourceNames": [
+        "Security SOC",
+        "SOC"
+      ],
+      "synonym": true
+    },
+    {
+      "key": "vulnerability_management",
+      "label": "Vulnerability Management",
+      "sourceNames": [
+        "Vulnerability Management"
+      ],
+      "synonym": false
+    }
+  ],
+  "domainRule": "incident catalogs inherit the root domain; request and change subs inherit it except under soc roots, where they load general so the Service Desk and the NOC manager keep sight of them",
+  "normalisations": [
+    {
+      "id": "N1",
+      "title": "Trim and collapse whitespace on every cell",
+      "appliesIn": 1,
+      "applied": 0,
+      "note": "no cell needed trimming (defensive)"
+    },
+    {
+      "id": "N2",
+      "title": "Conjunction: \" and \" becomes \" & \" in Main and Sub Category names of the change master (the request master spells them with &)",
+      "appliesIn": 1,
+      "applied": 181,
+      "labels": [
+        "Backup › Access & Security",
+        "Backup › Repositories & Appliances",
+        "DC Facilities › Cabling & Cross-connect",
+        "DC Facilities › Cooling & Fire",
+        "DC Facilities › Space & Racks",
+        "Database › Access & Security",
+        "Database › Backup & Restore",
+        "Database › HA & Replication",
+        "Endpoint Security › Access & Platform",
+        "Endpoint Security › Policies & Detection",
+        "Endpoint Security › Sensors & Hosts",
+        "GoAnywhere MFT › Platform & Support",
+        "GoAnywhere MFT › Services & Security",
+        "Hardware › Access & Security",
+        "Hardware › Firmware & BIOS",
+        "Hardware › iLO & iDRAC",
+        "ITSM Administration › Catalogue & Workflow",
+        "ITSM Administration › Users & Access",
+        "Microsoft 365 › Tenant & Security",
+        "Network › IDS & DDoS",
+        "Power & Electrical › DG & Fuel",
+        "Power & Electrical › Electrical Distribution",
+        "Power & Electrical › Maintenance",
+        "Power & Electrical › Monitoring & Support",
+        "Power & Electrical › Rack Power",
+        "Power & Electrical › UPS & Battery",
+        "SAP Basis › Access & Security",
+        "SAP Basis › HA & DR",
+        "SAP Basis › Monitoring & Support",
+        "SAP Basis › Patching & Upgrades",
+        "SAP Basis › Users & Roles",
+        "SOC › Alerting & Escalation",
+        "SOC › Detection & Threat Intelligence",
+        "Server › Access & Security",
+        "Server › DNS & DHCP",
+        "Storage › Access & Security",
+        "Storage › NAS & File",
+        "Storage › Snapshot & Replication",
+        "Virtualization › Access & Security",
+        "Virtualization › Host & Cluster",
+        "Virtualization › Management Server & Settings",
+        "Virtualization › Snapshot & Clone"
+      ]
+    },
+    {
+      "id": "N3",
+      "title": "Governance bucket singular to plural: sub \"Review & Governance\" becomes \"Reviews & Governance\"",
+      "appliesIn": 1,
+      "applied": 23,
+      "labels": [
+        "Backup › Review & Governance",
+        "Database › Review & Governance",
+        "Hardware › Review & Governance",
+        "Power & Electrical › Review & Governance"
+      ]
+    },
+    {
+      "id": "N4",
+      "title": "Team fold: assignment group \"Network Security Team\" is \"Network Security / Firewall Team\"",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N5",
+      "title": "UK spelling where the files disagree with each other (Licence, authorised, Centralised/Localised, Enrolment, Sign-in, IoC); consistently spelled words are left as supplied",
+      "appliesIn": 1,
+      "applied": 30
+    },
+    {
+      "id": "N6",
+      "title": "Keys are slugs ([a-z0-9_], at most 64 characters); the master id is the key of a leaf",
+      "appliesIn": 1,
+      "applied": 1724,
+      "longestCategoryKey": "managed_file_transfer__trading_partner_connectivity_incident"
+    },
+    {
+      "id": "N7",
+      "title": "Same-named catalogs under two areas stay distinct nodes with path-qualified keys",
+      "appliesIn": 1,
+      "applied": 6,
+      "labels": [
+        "DNS Incident",
+        "DHCP Incident",
+        "Endpoint Security Incident"
+      ]
+    },
+    {
+      "id": "N8",
+      "title": "\"Other\" leaves are kept, keyed by id, flagged metadata.other and sorted last in their catalog",
+      "appliesIn": 1,
+      "applied": 80
+    },
+    {
+      "id": "N9",
+      "title": "Default Priority \"Normal\" becomes the platform priority p3 on every item",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N10",
+      "title": "Fulfillment Target is derived from the class and stored once on the class option",
+      "appliesIn": 2,
+      "applied": null,
+      "note": "applied when commit 2 loads its rows"
+    },
+    {
+      "id": "N11",
+      "title": "Approval Required Yes/No becomes the Customer approval workflow or none; the method column is dropped",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N12",
+      "title": "The change master's Child Category is a cross-cutting facet stored as metadata.facet, never a tree level",
+      "appliesIn": 1,
+      "applied": 701,
+      "facets": {
+        "Configuration & Platform": 230,
+        "Policy, Rule & Security": 91,
+        "Deployment & Lifecycle": 48,
+        "Monitoring, Logging & Integration": 44,
+        "HA, DR & Resilience": 39,
+        "Certificates & Authentication": 38,
+        "Routing & Connectivity": 36,
+        "Backup, Restore & Recovery": 36,
+        "Capacity & Resource Change": 34,
+        "Firmware, Patch & Upgrade": 33,
+        "Maintenance & Housekeeping": 24,
+        "NAT & Addressing": 18,
+        "Service & Application Administration": 16,
+        "Access & Privilege": 14
+      }
+    },
+    {
+      "id": "N13",
+      "title": "Change attributes normalised into enums on the activity leaf; CAB is derived from risk = high and not stored",
+      "appliesIn": 1,
+      "applied": 701
+    },
+    {
+      "id": "N14",
+      "title": "The request master's Child Category is kept as metadata.child on the item, not a tree level",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N15",
+      "title": "Source ids kept as metadata.sourceId; request id prefixes are never used as category keys",
+      "appliesIn": 1,
+      "applied": 1467
+    },
+    {
+      "id": "N16",
+      "title": "Internal lifecycle and tool-administration items load portal-hidden",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N17",
+      "title": "Generic request forms by repeated activity name; a required Details field whenever a form is empty",
+      "appliesIn": 4,
+      "applied": null,
+      "note": "applied when commit 4 loads its rows"
+    },
+    {
+      "id": "N18",
+      "title": "Synonym roots merged: Backup, Monitoring, SOC and GoAnywhere MFT take the incident file's product-neutral label",
+      "appliesIn": 1,
+      "applied": 4,
+      "merged": [
+        {
+          "activityMain": "Backup",
+          "root": "Backup & Recovery"
+        },
+        {
+          "activityMain": "Monitoring",
+          "root": "Monitoring & Tooling"
+        },
+        {
+          "activityMain": "SOC",
+          "root": "Security SOC"
+        },
+        {
+          "activityMain": "GoAnywhere MFT",
+          "root": "Managed File Transfer"
+        }
+      ]
+    }
+  ],
+  "spelling": [
+    {
+      "id": "N5a",
+      "from": "\\bLicense\\b",
+      "to": "Licence",
+      "hits": [
+        {
+          "file": "inc",
+          "id": 62,
+          "before": "License Issue",
+          "after": "Licence Issue"
+        },
+        {
+          "file": "inc",
+          "id": 734,
+          "before": "License Issue",
+          "after": "Licence Issue"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0045",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0089",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0126",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0150",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0174",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0210",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0237",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0276",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0344",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0370",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0409",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0427",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0459",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0589",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0614",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0623",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0636",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0660",
+          "before": "Activate or Update License",
+          "after": "Activate or Update Licence"
+        }
+      ]
+    },
+    {
+      "id": "N5b",
+      "from": "\\b([Uu]n)?authorized\\b",
+      "to": "authorised",
+      "hits": [
+        {
+          "file": "inc",
+          "id": 360,
+          "before": "Unauthorized Access",
+          "after": "Unauthorised Access"
+        },
+        {
+          "file": "inc",
+          "id": 383,
+          "before": "Unauthorized Software Detection",
+          "after": "Unauthorised Software Detection"
+        },
+        {
+          "file": "inc",
+          "id": 395,
+          "before": "Unauthorized Access Incident",
+          "after": "Unauthorised Access Incident"
+        },
+        {
+          "file": "inc",
+          "id": 633,
+          "before": "Unauthorized Access Attempt",
+          "after": "Unauthorised Access Attempt"
+        }
+      ]
+    },
+    {
+      "id": "N5c",
+      "from": "\\b(Centr|Loc)alized\\b",
+      "to": "$1alised",
+      "hits": [
+        {
+          "file": "chg",
+          "id": "CHG-0688",
+          "before": "Modify Centralized Policy",
+          "after": "Modify Centralised Policy"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0689",
+          "before": "Modify Localized Policy",
+          "after": "Modify Localised Policy"
+        }
+      ]
+    },
+    {
+      "id": "N5d",
+      "from": "\\bEnrollment\\b",
+      "to": "Enrolment",
+      "hits": [
+        {
+          "file": "inc",
+          "id": 756,
+          "before": "Enrollment Issue",
+          "after": "Enrolment Issue"
+        }
+      ]
+    },
+    {
+      "id": "N5e",
+      "from": "\\bSign-In\\b",
+      "to": "Sign-in",
+      "hits": [
+        {
+          "file": "inc",
+          "id": 362,
+          "before": "Suspicious Sign-In Investigation",
+          "after": "Suspicious Sign-in Investigation"
+        }
+      ]
+    },
+    {
+      "id": "N5f",
+      "from": "\\bIOC\\b",
+      "to": "IoC",
+      "hits": [
+        {
+          "file": "chg",
+          "id": "CHG-0609",
+          "before": "Add Custom IOC",
+          "after": "Add Custom IoC"
+        },
+        {
+          "file": "chg",
+          "id": "CHG-0610",
+          "before": "Remove Custom IOC",
+          "after": "Remove Custom IoC"
+        }
+      ]
+    }
+  ],
+  "loadedInactive": [
+    {
+      "key": "network__dns_incident",
+      "label": "DNS Incident",
+      "root": "network",
+      "activeCopy": "managed_hosting__dns_incident",
+      "leaves": [
+        "inc_0146",
+        "inc_0147",
+        "inc_0148",
+        "inc_0149",
+        "inc_0150",
+        "inc_0151",
+        "inc_0152"
+      ]
+    },
+    {
+      "key": "network__dhcp_incident",
+      "label": "DHCP Incident",
+      "root": "network",
+      "activeCopy": "managed_hosting__dhcp_incident",
+      "leaves": [
+        "inc_0153",
+        "inc_0154",
+        "inc_0155",
+        "inc_0156",
+        "inc_0157",
+        "inc_0158"
+      ]
+    },
+    {
+      "key": "end_user_computing__endpoint_security_incident",
+      "label": "Endpoint Security Incident",
+      "root": "end_user_computing",
+      "activeCopy": "security_soc__endpoint_security_incident",
+      "leaves": [
+        "inc_0745",
+        "inc_0746",
+        "inc_0747",
+        "inc_0748",
+        "inc_0749",
+        "inc_0750",
+        "inc_0751"
+      ]
+    }
+  ],
+  "duplicatesKept": {
+    "catalogsUnderTwoAreas": [
+      {
+        "label": "DNS Incident",
+        "keys": [
+          "network__dns_incident",
+          "managed_hosting__dns_incident"
+        ],
+        "inactive": [
+          "network__dns_incident"
+        ]
+      },
+      {
+        "label": "DHCP Incident",
+        "keys": [
+          "network__dhcp_incident",
+          "managed_hosting__dhcp_incident"
+        ],
+        "inactive": [
+          "network__dhcp_incident"
+        ]
+      },
+      {
+        "label": "Endpoint Security Incident",
+        "keys": [
+          "security_soc__endpoint_security_incident",
+          "end_user_computing__endpoint_security_incident"
+        ],
+        "inactive": [
+          "end_user_computing__endpoint_security_incident"
+        ]
+      }
+    ],
+    "leavesWithinArea": [
+      {
+        "root": "aws_cloud",
+        "label": "Access Issue",
+        "ids": [
+          522,
+          533,
+          574
+        ],
+        "catalogs": [
+          "AWS Compute Incident",
+          "AWS Storage Incident",
+          "AWS Database Incident"
+        ]
+      },
+      {
+        "root": "aws_cloud",
+        "label": "Configuration Issue",
+        "ids": [
+          558,
+          566,
+          583
+        ],
+        "catalogs": [
+          "AWS Backup Incident",
+          "AWS Disaster Recovery Incident",
+          "AWS Platform Incident"
+        ]
+      },
+      {
+        "root": "aws_cloud",
+        "label": "Connectivity Issue",
+        "ids": [
+          544,
+          570
+        ],
+        "catalogs": [
+          "AWS Networking Incident",
+          "AWS Database Incident"
+        ]
+      },
+      {
+        "root": "aws_cloud",
+        "label": "Performance Issue",
+        "ids": [
+          521,
+          531,
+          560,
+          567,
+          571
+        ],
+        "catalogs": [
+          "AWS Compute Incident",
+          "AWS Storage Incident",
+          "AWS Backup Incident",
+          "AWS Disaster Recovery Incident",
+          "AWS Database Incident"
+        ]
+      },
+      {
+        "root": "aws_cloud",
+        "label": "Provisioning Failure",
+        "ids": [
+          525,
+          579
+        ],
+        "catalogs": [
+          "AWS Compute Incident",
+          "AWS Platform Incident"
+        ]
+      },
+      {
+        "root": "aws_cloud",
+        "label": "Replication Issue",
+        "ids": [
+          534,
+          572
+        ],
+        "catalogs": [
+          "AWS Storage Incident",
+          "AWS Database Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Access Issue",
+        "ids": [
+          468,
+          483
+        ],
+        "catalogs": [
+          "Azure Storage Incident",
+          "Azure Identity & Access Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Configuration Issue",
+        "ids": [
+          492,
+          501
+        ],
+        "catalogs": [
+          "Azure Backup Incident",
+          "Azure Site Recovery Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Connectivity Issue",
+        "ids": [
+          477,
+          506
+        ],
+        "catalogs": [
+          "Azure Networking Incident",
+          "Azure Database Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Performance Issue",
+        "ids": [
+          463,
+          495,
+          502,
+          507
+        ],
+        "catalogs": [
+          "Azure Storage Incident",
+          "Azure Backup Incident",
+          "Azure Site Recovery Incident",
+          "Azure Database Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Policy Issue",
+        "ids": [
+          494,
+          517
+        ],
+        "catalogs": [
+          "Azure Backup Incident",
+          "Azure Platform Incident"
+        ]
+      },
+      {
+        "root": "azure_cloud",
+        "label": "Replication Issue",
+        "ids": [
+          469,
+          508
+        ],
+        "catalogs": [
+          "Azure Storage Incident",
+          "Azure Database Incident"
+        ]
+      },
+      {
+        "root": "backup_recovery",
+        "label": "Configuration Issue",
+        "ids": [
+          267,
+          285
+        ],
+        "catalogs": [
+          "Backup Incident",
+          "Replication Incident"
+        ]
+      },
+      {
+        "root": "backup_recovery",
+        "label": "Monitoring Alert",
+        "ids": [
+          268,
+          286
+        ],
+        "catalogs": [
+          "Backup Incident",
+          "Replication Incident"
+        ]
+      },
+      {
+        "root": "backup_recovery",
+        "label": "Performance Issue",
+        "ids": [
+          258,
+          278,
+          283,
+          294
+        ],
+        "catalogs": [
+          "Backup Incident",
+          "Restore Incident",
+          "Replication Incident",
+          "Backup Infrastructure Incident"
+        ]
+      },
+      {
+        "root": "dc_colocation",
+        "label": "Environmental Monitoring Failure",
+        "ids": [
+          613,
+          641
+        ],
+        "catalogs": [
+          "Cooling & Environmental Incident",
+          "Datacenter Monitoring Incident"
+        ]
+      },
+      {
+        "root": "dc_colocation",
+        "label": "Power Monitoring Failure",
+        "ids": [
+          607,
+          640
+        ],
+        "catalogs": [
+          "Power & Electrical Incident",
+          "Datacenter Monitoring Incident"
+        ]
+      },
+      {
+        "root": "end_user_computing",
+        "label": "Access Issue",
+        "ids": [
+          735,
+          752
+        ],
+        "catalogs": [
+          "Software & Application Incident",
+          "Mobile Device Incident"
+        ]
+      },
+      {
+        "root": "end_user_computing",
+        "label": "Compliance Issue",
+        "ids": [
+          747,
+          757
+        ],
+        "catalogs": [
+          "Endpoint Security Incident",
+          "Mobile Device Incident"
+        ]
+      },
+      {
+        "root": "end_user_computing",
+        "label": "Performance Issue",
+        "ids": [
+          705,
+          731
+        ],
+        "catalogs": [
+          "Desktop & Laptop Incident",
+          "Software & Application Incident"
+        ]
+      },
+      {
+        "root": "managed_file_transfer",
+        "label": "Authentication Failure",
+        "ids": [
+          656,
+          683
+        ],
+        "catalogs": [
+          "Trading Partner Connectivity Incident",
+          "Security & Certificate Incident"
+        ]
+      },
+      {
+        "root": "managed_file_transfer",
+        "label": "Configuration Issue",
+        "ids": [
+          658,
+          667,
+          690
+        ],
+        "catalogs": [
+          "Trading Partner Connectivity Incident",
+          "Protocol Connectivity Incident",
+          "MFT Platform Incident"
+        ]
+      },
+      {
+        "root": "managed_file_transfer",
+        "label": "Performance Issue",
+        "ids": [
+          649,
+          674,
+          686
+        ],
+        "catalogs": [
+          "File Transfer Incident",
+          "Job & Workflow Incident",
+          "MFT Platform Incident"
+        ]
+      },
+      {
+        "root": "managed_file_transfer",
+        "label": "Validation Failure",
+        "ids": [
+          678,
+          697
+        ],
+        "catalogs": [
+          "Security & Certificate Incident",
+          "Data Processing Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Authentication Issue",
+        "ids": [
+          162,
+          204,
+          233,
+          243,
+          252
+        ],
+        "catalogs": [
+          "Server Infrastructure Incident",
+          "Active Directory Incident",
+          "IIS Incident",
+          "Apache / Web Server Incident",
+          "RDS / RDP Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Capacity Issue",
+        "ids": [
+          173,
+          196
+        ],
+        "catalogs": [
+          "Server Infrastructure Incident",
+          "Storage Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Configuration Issue",
+        "ids": [
+          235,
+          242
+        ],
+        "catalogs": [
+          "IIS Incident",
+          "Apache / Web Server Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Performance Issue",
+        "ids": [
+          169,
+          192,
+          212,
+          220,
+          227,
+          234,
+          244,
+          253
+        ],
+        "catalogs": [
+          "Server Infrastructure Incident",
+          "Storage Incident",
+          "Active Directory Incident",
+          "DNS Incident",
+          "DHCP Incident",
+          "IIS Incident",
+          "Apache / Web Server Incident",
+          "RDS / RDP Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Replication Issue",
+        "ids": [
+          201,
+          206,
+          217
+        ],
+        "catalogs": [
+          "Storage Incident",
+          "Active Directory Incident",
+          "DNS Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Server Down",
+        "ids": [
+          159,
+          214,
+          222
+        ],
+        "catalogs": [
+          "Server Infrastructure Incident",
+          "DNS Incident",
+          "DHCP Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Service Failure",
+        "ids": [
+          163,
+          231,
+          239
+        ],
+        "catalogs": [
+          "Server Infrastructure Incident",
+          "IIS Incident",
+          "Apache / Web Server Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "SSL Certificate Issue",
+        "ids": [
+          232,
+          240
+        ],
+        "catalogs": [
+          "IIS Incident",
+          "Apache / Web Server Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Web Application Access Issue",
+        "ids": [
+          236,
+          245
+        ],
+        "catalogs": [
+          "IIS Incident",
+          "Apache / Web Server Incident"
+        ]
+      },
+      {
+        "root": "managed_hosting",
+        "label": "Website Down",
+        "ids": [
+          229,
+          238
+        ],
+        "catalogs": [
+          "IIS Incident",
+          "Apache / Web Server Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "Authentication Issue",
+        "ids": [
+          36,
+          49
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "File Access Issue",
+        "ids": [
+          38,
+          54
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "File Download Issue",
+        "ids": [
+          42,
+          56
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "File Upload Issue",
+        "ids": [
+          41,
+          55
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "Login Issue",
+        "ids": [
+          35,
+          48
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "Performance Issue",
+        "ids": [
+          45,
+          59
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "Permission Issue",
+        "ids": [
+          40,
+          51
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "microsoft_365",
+        "label": "Service Health Issue",
+        "ids": [
+          46,
+          60
+        ],
+        "catalogs": [
+          "OneDrive Incident",
+          "SharePoint Online Incident"
+        ]
+      },
+      {
+        "root": "monitoring_tooling",
+        "label": "Configuration Issue",
+        "ids": [
+          419,
+          427
+        ],
+        "catalogs": [
+          "Monitoring Platform Incident",
+          "Monitoring Agent Incident"
+        ]
+      },
+      {
+        "root": "monitoring_tooling",
+        "label": "Dashboard Unavailable",
+        "ids": [
+          415,
+          437
+        ],
+        "catalogs": [
+          "Monitoring Platform Incident",
+          "Dashboard & Reporting Incident"
+        ]
+      },
+      {
+        "root": "monitoring_tooling",
+        "label": "Performance Issue",
+        "ids": [
+          416,
+          439
+        ],
+        "catalogs": [
+          "Monitoring Platform Incident",
+          "Dashboard & Reporting Incident"
+        ]
+      },
+      {
+        "root": "monitoring_tooling",
+        "label": "Upgrade Failure",
+        "ids": [
+          420,
+          426
+        ],
+        "catalogs": [
+          "Monitoring Platform Incident",
+          "Monitoring Agent Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Access Issue",
+        "ids": [
+          75,
+          85
+        ],
+        "catalogs": [
+          "Firewall Incident",
+          "VPN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Authentication Issue",
+        "ids": [
+          82,
+          126
+        ],
+        "catalogs": [
+          "VPN Incident",
+          "Wireless Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Configuration Issue",
+        "ids": [
+          78,
+          123
+        ],
+        "catalogs": [
+          "Firewall Incident",
+          "Switch Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Hardware Failure",
+        "ids": [
+          77,
+          121
+        ],
+        "catalogs": [
+          "Firewall Incident",
+          "Switch Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Latency",
+        "ids": [
+          105,
+          142
+        ],
+        "catalogs": [
+          "MPLS Incident",
+          "WAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Packet Loss",
+        "ids": [
+          96,
+          106,
+          143
+        ],
+        "catalogs": [
+          "Internet / ISP Incident",
+          "MPLS Incident",
+          "WAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Performance Issue",
+        "ids": [
+          73,
+          103,
+          114,
+          122,
+          130,
+          140
+        ],
+        "catalogs": [
+          "Firewall Incident",
+          "MPLS Incident",
+          "SD-WAN Incident",
+          "Switch Incident",
+          "Wireless Incident",
+          "WAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Port Issue",
+        "ids": [
+          118,
+          135
+        ],
+        "catalogs": [
+          "Switch Incident",
+          "LAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Routing Issue",
+        "ids": [
+          104,
+          112,
+          141
+        ],
+        "catalogs": [
+          "MPLS Incident",
+          "SD-WAN Incident",
+          "WAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "Site Connectivity Issue",
+        "ids": [
+          107,
+          144
+        ],
+        "catalogs": [
+          "MPLS Incident",
+          "WAN Incident"
+        ]
+      },
+      {
+        "root": "network",
+        "label": "VLAN Issue",
+        "ids": [
+          119,
+          134
+        ],
+        "catalogs": [
+          "Switch Incident",
+          "LAN Incident"
+        ]
+      },
+      {
+        "root": "security_soc",
+        "label": "Ransomware Incident",
+        "ids": [
+          379,
+          399
+        ],
+        "catalogs": [
+          "Endpoint Security Incident",
+          "Security Incident Response"
+        ]
+      }
+    ]
+  },
+  "otherLeaves": [
+    "inc_0018",
+    "inc_0034",
+    "inc_0047",
+    "inc_0061",
+    "inc_0071",
+    "inc_0080",
+    "inc_0092",
+    "inc_0101",
+    "inc_0109",
+    "inc_0116",
+    "inc_0124",
+    "inc_0132",
+    "inc_0138",
+    "inc_0145",
+    "inc_0152",
+    "inc_0158",
+    "inc_0176",
+    "inc_0190",
+    "inc_0203",
+    "inc_0213",
+    "inc_0221",
+    "inc_0228",
+    "inc_0237",
+    "inc_0246",
+    "inc_0255",
+    "inc_0269",
+    "inc_0280",
+    "inc_0287",
+    "inc_0295",
+    "inc_0314",
+    "inc_0343",
+    "inc_0358",
+    "inc_0367",
+    "inc_0377",
+    "inc_0386",
+    "inc_0392",
+    "inc_0402",
+    "inc_0413",
+    "inc_0422",
+    "inc_0429",
+    "inc_0436",
+    "inc_0443",
+    "inc_0451",
+    "inc_0461",
+    "inc_0470",
+    "inc_0481",
+    "inc_0489",
+    "inc_0496",
+    "inc_0503",
+    "inc_0510",
+    "inc_0519",
+    "inc_0528",
+    "inc_0536",
+    "inc_0547",
+    "inc_0555",
+    "inc_0561",
+    "inc_0568",
+    "inc_0575",
+    "inc_0584",
+    "inc_0608",
+    "inc_0616",
+    "inc_0623",
+    "inc_0631",
+    "inc_0639",
+    "inc_0646",
+    "inc_0654",
+    "inc_0660",
+    "inc_0668",
+    "inc_0676",
+    "inc_0684",
+    "inc_0693",
+    "inc_0700",
+    "inc_0711",
+    "inc_0719",
+    "inc_0728",
+    "inc_0737",
+    "inc_0744",
+    "inc_0751",
+    "inc_0758",
+    "inc_0766"
+  ],
+  "platformAdded": [
+    {
+      "type": "ticket_service_area",
+      "key": "amc_field",
+      "label": "AMC & Field Service",
+      "why": "root for the eight AMC categories the field module raises preventive-maintenance requests under (pm.ticket_category_key)"
+    },
+    {
+      "type": "ticket_category",
+      "key": "preventive_maintenance",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "breakdown_support",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "site_visit",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "hardware_support",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "network_support",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "server_support",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "inspection",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_category",
+      "key": "health_check",
+      "parent": "amc_field",
+      "why": "AMC category kept under the AMC & Field Service root"
+    },
+    {
+      "type": "ticket_subcategory",
+      "key": "scheduled_pm",
+      "parent": "preventive_maintenance",
+      "why": "AMC leaf kept so the root is not the only one with an empty third column"
+    },
+    {
+      "type": "ticket_subcategory",
+      "key": "emergency_visit",
+      "parent": "breakdown_support",
+      "why": "AMC leaf kept so the root is not the only one with an empty third column"
+    },
+    {
+      "type": "ticket_subcategory",
+      "key": "part_replacement",
+      "parent": "hardware_support",
+      "why": "AMC leaf kept so the root is not the only one with an empty third column"
+    },
+    {
+      "type": "ticket_category",
+      "key": "end_user_computing__workplace",
+      "label": "Workplace",
+      "parent": "end_user_computing",
+      "why": "the nine platform workplace requests (the masters carry no End User Computing request catalog, Q22)"
+    }
+  ],
+  "excludedColumns": {
+    "incident": [
+      "Record Type",
+      "Status"
+    ],
+    "request": [
+      "Phase-1 Approval Method",
+      "Default Priority",
+      "Fulfillment Target"
+    ],
+    "change": [
+      "Recommended Change Type",
+      "Implementation Boundary",
+      "Review Action",
+      "Review Notes",
+      "Status",
+      "Original S.No",
+      "CAB Condition"
+    ]
+  },
+  "changeAttributes": {
+    "distributions": {
+      "standardCandidate": {
+        "conditional": 557,
+        "no": 37,
+        "yes": 107
+      },
+      "risk": {
+        "high": 56,
+        "low": 41,
+        "medium": 604
+      },
+      "downtime": {
+        "expected": 62,
+        "possible": 639
+      },
+      "independentTester": {
+        "false": 587,
+        "true": 114
+      },
+      "customerApproval": {
+        "conditional": 449,
+        "required": 252
+      },
+      "securityApproval": {
+        "not_required": 513,
+        "required": 188
+      },
+      "commercialDependency": {
+        "conditional": 22,
+        "no": 651,
+        "yes": 28
+      },
+      "processRoute": {
+        "change": 673,
+        "commercial_first": 28
+      }
+    },
+    "standardCandidates": [
+      {
+        "id": "CHG-0036",
+        "key": "chg_0036",
+        "path": "Network › Firewall › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0037",
+        "key": "chg_0037",
+        "path": "Network › Firewall › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0041",
+        "key": "chg_0041",
+        "path": "Network › Firewall › Schedule Firewall Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0044",
+        "key": "chg_0044",
+        "path": "Network › Firewall › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0049",
+        "key": "chg_0049",
+        "path": "Network › Firewall › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0050",
+        "key": "chg_0050",
+        "path": "Network › Firewall › Rule Cleanup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0083",
+        "key": "chg_0083",
+        "path": "Network › Router › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0084",
+        "key": "chg_0084",
+        "path": "Network › Router › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0088",
+        "key": "chg_0088",
+        "path": "Network › Router › Schedule Router Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0093",
+        "key": "chg_0093",
+        "path": "Network › Router › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0094",
+        "key": "chg_0094",
+        "path": "Network › Router › ACL Cleanup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0120",
+        "key": "chg_0120",
+        "path": "Network › Switch › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0121",
+        "key": "chg_0121",
+        "path": "Network › Switch › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0125",
+        "key": "chg_0125",
+        "path": "Network › Switch › Schedule Switch Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0130",
+        "key": "chg_0130",
+        "path": "Network › Switch › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0131",
+        "key": "chg_0131",
+        "path": "Network › Switch › ACL Cleanup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0144",
+        "key": "chg_0144",
+        "path": "Network › Access Point › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0145",
+        "key": "chg_0145",
+        "path": "Network › Access Point › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0149",
+        "key": "chg_0149",
+        "path": "Network › Access Point › Schedule AP Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0154",
+        "key": "chg_0154",
+        "path": "Network › Access Point › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0168",
+        "key": "chg_0168",
+        "path": "Network › Wireless Controller › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0169",
+        "key": "chg_0169",
+        "path": "Network › Wireless Controller › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0173",
+        "key": "chg_0173",
+        "path": "Network › Wireless Controller › Schedule Controller Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0175",
+        "key": "chg_0175",
+        "path": "Network › Wireless Controller › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0179",
+        "key": "chg_0179",
+        "path": "Network › Wireless Controller › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0190",
+        "key": "chg_0190",
+        "path": "Network › Load Balancer › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0204",
+        "key": "chg_0204",
+        "path": "Network › Load Balancer › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0205",
+        "key": "chg_0205",
+        "path": "Network › Load Balancer › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0209",
+        "key": "chg_0209",
+        "path": "Network › Load Balancer › Schedule Load Balancer Reboot",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0214",
+        "key": "chg_0214",
+        "path": "Network › Load Balancer › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0215",
+        "key": "chg_0215",
+        "path": "Network › Load Balancer › Virtual Server Cleanup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0233",
+        "key": "chg_0233",
+        "path": "Monitoring & Tooling › PRTG Platform › Perform Housekeeping",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0236",
+        "key": "chg_0236",
+        "path": "Monitoring & Tooling › PRTG Platform › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0241",
+        "key": "chg_0241",
+        "path": "Monitoring & Tooling › PRTG Platform › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0251",
+        "key": "chg_0251",
+        "path": "Server › Server Lifecycle › Reboot Server",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0252",
+        "key": "chg_0252",
+        "path": "Server › Server Lifecycle › Shutdown Server",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0256",
+        "key": "chg_0256",
+        "path": "Server › OS Administration › Apply OS Patch",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0257",
+        "key": "chg_0257",
+        "path": "Server › OS Administration › Roll Back OS Patch",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0258",
+        "key": "chg_0258",
+        "path": "Server › OS Administration › Restart Service",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0262",
+        "key": "chg_0262",
+        "path": "Server › OS Administration › Clean Disk Space",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0263",
+        "key": "chg_0263",
+        "path": "Server › OS Administration › Manage Scheduled Task",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0272",
+        "key": "chg_0272",
+        "path": "Server › Server Configuration › Install or Update Agent",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0273",
+        "key": "chg_0273",
+        "path": "Server › Server Configuration › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0274",
+        "key": "chg_0274",
+        "path": "Server › Server Configuration › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0275",
+        "key": "chg_0275",
+        "path": "Server › Server Configuration › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0281",
+        "key": "chg_0281",
+        "path": "Server › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0298",
+        "key": "chg_0298",
+        "path": "Server › Web Server › Restart Web Service",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0311",
+        "key": "chg_0311",
+        "path": "Virtualization › Virtual Machine › Power On VM",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0312",
+        "key": "chg_0312",
+        "path": "Virtualization › Virtual Machine › Power Off VM",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0313",
+        "key": "chg_0313",
+        "path": "Virtualization › Virtual Machine › Restart VM",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0319",
+        "key": "chg_0319",
+        "path": "Virtualization › Virtual Machine › VM Cleanup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0320",
+        "key": "chg_0320",
+        "path": "Virtualization › Snapshot & Clone › Create Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0321",
+        "key": "chg_0321",
+        "path": "Virtualization › Snapshot & Clone › Delete Snapshot",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0322",
+        "key": "chg_0322",
+        "path": "Virtualization › Snapshot & Clone › Revert Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0341",
+        "key": "chg_0341",
+        "path": "Virtualization › Management Server & Settings › Modify Logging Settings",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0342",
+        "key": "chg_0342",
+        "path": "Virtualization › Management Server & Settings › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0343",
+        "key": "chg_0343",
+        "path": "Virtualization › Management Server & Settings › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0347",
+        "key": "chg_0347",
+        "path": "Virtualization › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0358",
+        "key": "chg_0358",
+        "path": "Storage › Snapshot & Replication › Create Storage Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0359",
+        "key": "chg_0359",
+        "path": "Storage › Snapshot & Replication › Delete Storage Snapshot",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0360",
+        "key": "chg_0360",
+        "path": "Storage › Snapshot & Replication › Restore from Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0361",
+        "key": "chg_0361",
+        "path": "Storage › Snapshot & Replication › Manage Snapshot Schedule",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0367",
+        "key": "chg_0367",
+        "path": "Storage › Array Configuration › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0369",
+        "key": "chg_0369",
+        "path": "Storage › Array Configuration › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0377",
+        "key": "chg_0377",
+        "path": "Storage › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0403",
+        "key": "chg_0403",
+        "path": "Hardware › Power › Power Off Server",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0404",
+        "key": "chg_0404",
+        "path": "Hardware › Power › Power On Server",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0411",
+        "key": "chg_0411",
+        "path": "Hardware › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0412",
+        "key": "chg_0412",
+        "path": "Backup & Recovery › Backup Jobs › Delete Backup Data",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0414",
+        "key": "chg_0414",
+        "path": "Backup & Recovery › Backup Jobs › Configure Backup Copy",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0419",
+        "key": "chg_0419",
+        "path": "Backup & Recovery › Repositories & Appliances › Create Backup Repository",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0420",
+        "key": "chg_0420",
+        "path": "Backup & Recovery › Repositories & Appliances › Extend Backup Repository",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0421",
+        "key": "chg_0421",
+        "path": "Backup & Recovery › Repositories & Appliances › Delete Backup Repository",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0422",
+        "key": "chg_0422",
+        "path": "Backup & Recovery › Repositories & Appliances › Add or Remove Backup Proxy",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0423",
+        "key": "chg_0423",
+        "path": "Backup & Recovery › Backup Platform › Upgrade Backup Software",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0425",
+        "key": "chg_0425",
+        "path": "Backup & Recovery › Backup Platform › Install or Update Backup Agent",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0426",
+        "key": "chg_0426",
+        "path": "Backup & Recovery › Backup Platform › Enable Backup Monitoring",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0428",
+        "key": "chg_0428",
+        "path": "Backup & Recovery › Backup Platform › Restore Backup Configuration",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0430",
+        "key": "chg_0430",
+        "path": "Backup & Recovery › Access & Security › Backup Hardening",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0431",
+        "key": "chg_0431",
+        "path": "Backup & Recovery › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0439",
+        "key": "chg_0439",
+        "path": "Database › Database Lifecycle › Restart Database",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0443",
+        "key": "chg_0443",
+        "path": "Database › Database Administration › Manage Scheduled Job",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0446",
+        "key": "chg_0446",
+        "path": "Database › Backup & Restore › Configure Database Backup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0447",
+        "key": "chg_0447",
+        "path": "Database › Backup & Restore › Modify Database Backup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0457",
+        "key": "chg_0457",
+        "path": "Database › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0458",
+        "key": "chg_0458",
+        "path": "Database › Database Configuration › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0482",
+        "key": "chg_0482",
+        "path": "Power & Electrical › Electrical Distribution › Schedule Planned Power Shutdown",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0485",
+        "key": "chg_0485",
+        "path": "Power & Electrical › Maintenance › Schedule Preventive Maintenance",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0500",
+        "key": "chg_0500",
+        "path": "DC Facilities › Maintenance › Schedule Preventive Maintenance",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0504",
+        "key": "chg_0504",
+        "path": "Public Cloud › AWS › Start or Stop EC2 Instance",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0507",
+        "key": "chg_0507",
+        "path": "Public Cloud › AWS › Create EBS Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0508",
+        "key": "chg_0508",
+        "path": "Public Cloud › AWS › Delete EBS Snapshot",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0513",
+        "key": "chg_0513",
+        "path": "Public Cloud › AWS › Configure AWS Backup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0526",
+        "key": "chg_0526",
+        "path": "Public Cloud › Microsoft Azure › Start or Stop Azure VM",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0529",
+        "key": "chg_0529",
+        "path": "Public Cloud › Microsoft Azure › Create Azure Snapshot",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0530",
+        "key": "chg_0530",
+        "path": "Public Cloud › Microsoft Azure › Delete Azure Snapshot",
+        "risk": "low",
+        "destructive": true
+      },
+      {
+        "id": "CHG-0535",
+        "key": "chg_0535",
+        "path": "Public Cloud › Microsoft Azure › Configure Azure Backup",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0564",
+        "key": "chg_0564",
+        "path": "Managed File Transfer › Services & Security › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0573",
+        "key": "chg_0573",
+        "path": "Managed File Transfer › Platform & Support › Configure Log Forwarding",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0587",
+        "key": "chg_0587",
+        "path": "Security SOC › SIEM Platform › Modify Log Retention",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0590",
+        "key": "chg_0590",
+        "path": "Security SOC › SIEM Platform › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0594",
+        "key": "chg_0594",
+        "path": "Security SOC › SIEM Platform › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0637",
+        "key": "chg_0637",
+        "path": "ITSM Administration › Platform › Install or Renew Certificate",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0646",
+        "key": "chg_0646",
+        "path": "SAP Basis › System Lifecycle › Start or Stop SAP System",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0647",
+        "key": "chg_0647",
+        "path": "SAP Basis › System Lifecycle › Restart SAP Instance",
+        "risk": "low",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0657",
+        "key": "chg_0657",
+        "path": "SAP Basis › System Administration › Manage Background Job",
+        "risk": "medium",
+        "destructive": false
+      },
+      {
+        "id": "CHG-0671",
+        "key": "chg_0671",
+        "path": "SAP Basis › Access & Security › Mitigate Vulnerability",
+        "risk": "medium",
+        "destructive": false
+      }
+    ],
+    "commercialFirst": [
+      {
+        "id": "CHG-0045",
+        "key": "chg_0045",
+        "path": "Network › Firewall › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0089",
+        "key": "chg_0089",
+        "path": "Network › Router › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0126",
+        "key": "chg_0126",
+        "path": "Network › Switch › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0150",
+        "key": "chg_0150",
+        "path": "Network › Access Point › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0174",
+        "key": "chg_0174",
+        "path": "Network › Wireless Controller › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0210",
+        "key": "chg_0210",
+        "path": "Network › Load Balancer › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0216",
+        "key": "chg_0216",
+        "path": "Network › WAN Link › Provision New Link"
+      },
+      {
+        "id": "CHG-0217",
+        "key": "chg_0217",
+        "path": "Network › WAN Link › Modify Link Bandwidth"
+      },
+      {
+        "id": "CHG-0218",
+        "key": "chg_0218",
+        "path": "Network › WAN Link › Change Link Vendor"
+      },
+      {
+        "id": "CHG-0237",
+        "key": "chg_0237",
+        "path": "Monitoring & Tooling › PRTG Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0242",
+        "key": "chg_0242",
+        "path": "Monitoring & Tooling › Client Lifecycle › Onboard Client"
+      },
+      {
+        "id": "CHG-0243",
+        "key": "chg_0243",
+        "path": "Monitoring & Tooling › Client Lifecycle › Offboard Client"
+      },
+      {
+        "id": "CHG-0245",
+        "key": "chg_0245",
+        "path": "Monitoring & Tooling › Client Lifecycle › Setup POC"
+      },
+      {
+        "id": "CHG-0246",
+        "key": "chg_0246",
+        "path": "Monitoring & Tooling › Client Lifecycle › Close POC"
+      },
+      {
+        "id": "CHG-0276",
+        "key": "chg_0276",
+        "path": "Server › Server Configuration › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0344",
+        "key": "chg_0344",
+        "path": "Virtualization › Management Server & Settings › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0370",
+        "key": "chg_0370",
+        "path": "Storage › Array Configuration › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0409",
+        "key": "chg_0409",
+        "path": "Hardware › iLO & iDRAC › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0427",
+        "key": "chg_0427",
+        "path": "Backup & Recovery › Backup Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0459",
+        "key": "chg_0459",
+        "path": "Database › Database Configuration › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0460",
+        "key": "chg_0460",
+        "path": "Disaster Recovery › DR Onboarding › Onboard Client to DR"
+      },
+      {
+        "id": "CHG-0461",
+        "key": "chg_0461",
+        "path": "Disaster Recovery › DR Onboarding › Offboard Client from DR"
+      },
+      {
+        "id": "CHG-0543",
+        "key": "chg_0543",
+        "path": "Public Cloud › Distributor Portal › Cancel Subscription"
+      },
+      {
+        "id": "CHG-0589",
+        "key": "chg_0589",
+        "path": "Security SOC › SIEM Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0614",
+        "key": "chg_0614",
+        "path": "Endpoint Security › Access & Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0623",
+        "key": "chg_0623",
+        "path": "Vulnerability Management › Scanner Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0636",
+        "key": "chg_0636",
+        "path": "ITSM Administration › Platform › Activate or Update Licence"
+      },
+      {
+        "id": "CHG-0660",
+        "key": "chg_0660",
+        "path": "SAP Basis › System Administration › Activate or Update Licence"
+      }
+    ],
+    "destructiveLowRisk": [
+      "CHG-0412",
+      "CHG-0421",
+      "CHG-0422",
+      "CHG-0321",
+      "CHG-0359",
+      "CHG-0508",
+      "CHG-0530",
+      "CHG-0423"
+    ]
+  }
+}

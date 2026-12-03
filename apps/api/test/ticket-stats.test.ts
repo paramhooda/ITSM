@@ -190,6 +190,14 @@ describe('ticket stats', () => {
     expect(teams[ids.noc]).toBe(0);
   });
 
+  it('breaks unclassified tickets down under "No category" at both classification levels (never an empty label)', async () => {
+    // concat_ws() never yields NULL, so a plain coalesce over the path would print '' for a ticket without a category.
+    const byCategory = await asAdmin((ctx) => groupTickets(ctx, { customerId: ids.customerId }, 'category'));
+    expect(byCategory.groups).toEqual([{ label: 'No category', count: 3 }]);
+    const byRoot = await asAdmin((ctx) => groupTickets(ctx, { customerId: ids.customerId }, 'root'));
+    expect(byRoot.groups).toEqual([{ label: 'No category', count: 3 }]);
+  });
+
   it('quick filters never move each other: a tile or assignee condition narrows the list but leaves every tile and the chips where they were', async () => {
     const base = await asAdmin((ctx) => ticketStats(ctx, { customerId: ids.customerId }));
     const tiles = (x: Awaited<ReturnType<typeof ticketStats>>) => ({ open: x.open, breached: x.breached, atRisk: x.atRisk, unassigned: x.unassigned, mine: x.mine, major: x.major, highRisk: x.highRisk, unhappy: x.unhappy, knownErrors: x.knownErrors, dueToday: x.dueToday, overdue: x.overdue });

@@ -1,5 +1,6 @@
 export * from './permissions.js';
 export * from './constants.js';
+export * from './legacy.js';
 export * from './types.js';
 export * from './appmap.js';
 export * from './ticketLinks.js';

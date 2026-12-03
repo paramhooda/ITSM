@@ -210,7 +210,7 @@ export interface ClassificationResult extends Base {
   priorityId: string | null;
   confidence: number;
   rationale: string;
-  labels: Record<'category' | 'subcategory' | 'impact' | 'urgency' | 'priority', string | null>;
+  labels: Record<'category' | 'subcategory' | 'impact' | 'urgency' | 'priority', string | null> & { root?: string | null; path?: string | null };
   current?: { categoryId: string | null; subcategoryId: string | null; impactId: string | null; urgencyId: string | null; priorityId: string | null };
 }
 export type DraftClassification = Omit<ClassificationResult, 'suggestionId'>;

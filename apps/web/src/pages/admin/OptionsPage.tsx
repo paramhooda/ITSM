@@ -3,11 +3,14 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2, ChevronUp, ChevronDown, Ban, Star } from 'lucide-react';
-import { OPTION_TYPES, OPTION_PARENT_TYPES, TICKET_TYPES, DOMAINS, STATUS_CATEGORIES } from '@itsm/shared';
+import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, TICKET_TYPES, DOMAINS, STATUS_CATEGORIES } from '@itsm/shared';
 import { get, post, patch, del } from '@/api/client';
 import { Button, Select, Badge, type Column } from '@/components/ui';
-import { useLookups, type ConfigOption } from '@/hooks/useLookups';
+import { useLookups, clearOptionCache, type ConfigOption } from '@/hooks/useLookups';
 import { useConfigFilter } from '@/hooks/useConfigFilter';
+import { useListState } from '@/hooks/useListState';
+import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
+import { pathLabel, pathLabelOf } from '@/lib/optionPath';
 import { titleCase } from '@/lib/format';
 import { SectionHeader } from '@/components/admin/AdminLayout';
 import { ConfigTable, MonoCell, ActiveDot } from '@/components/admin/ConfigTable';
@@ -18,10 +21,11 @@ import { useAdminMutation } from '@/components/admin/api';
 import { moveBeside } from '@/lib/configFilter';
 
 export const OPTION_GROUPS: { group: string; types: [string, string][] }[] = [
-  { group: 'Tickets', types: [['ticket_category', 'Categories'], ['ticket_subcategory', 'Subcategories'], ['ticket_priority', 'Priorities'], ['ticket_impact', 'Impact'], ['ticket_urgency', 'Urgency'], ['ticket_status', 'Statuses'], ['ticket_source', 'Sources'], ['resolution_code', 'Resolution codes'], ['closure_code', 'Closure codes']] },
+  // The classification trees: service areas (roots) › categories › subcategories (the leaves: incident types and change activities).
+  { group: 'Tickets', types: [['ticket_service_area', 'Service areas'], ['ticket_category', 'Categories'], ['ticket_subcategory', 'Subcategories'], ['ticket_priority', 'Priorities'], ['ticket_impact', 'Impact'], ['ticket_urgency', 'Urgency'], ['ticket_status', 'Statuses'], ['ticket_source', 'Sources'], ['resolution_code', 'Resolution codes'], ['closure_code', 'Closure codes']] },
   { group: 'Customers', types: [['customer_type', 'Customer types'], ['customer_status', 'Customer statuses'], ['customer_industry', 'Industries'], ['site_type', 'Site types']] },
   { group: 'Contracts & scope', types: [['contract_type', 'Contract types'], ['contract_status', 'Contract statuses'], ['entitlement_type', 'Entitlement types'], ['scope_header', 'Scope headers'], ['scope_category', 'Scope categories'], ['scope_type', 'Scope types'], ['scope_status', 'Scope statuses']] },
-  { group: 'Services', types: [['service_category', 'Service categories'], ['service_subcategory', 'Service subcategories'], ['service_status', 'Service statuses']] },
+  { group: 'Services', types: [['service_category', 'Service categories'], ['service_subcategory', 'Service subcategories'], ['service_status', 'Service statuses'], ['fulfilment_class', 'Fulfilment classes']] },
   { group: 'Assets', types: [['asset_category', 'Asset categories'], ['asset_status', 'Asset statuses'], ['software_category', 'Software categories']] },
   { group: 'Field & Maintenance', types: [['field_visit_type', 'Visit types'], ['field_visit_status', 'Visit statuses'], ['pm_frequency', 'PM frequencies']] },
   { group: 'Changes & Security', types: [['change_type', 'Change types'], ['change_risk', 'Change risk levels'], ['security_severity', 'Security severities']] },
@@ -35,8 +39,10 @@ export const optionTypeLabel = (type: string) => OPTION_GROUPS.flatMap((g) => g.
 const singular = (label: string) => (label.endsWith('ies') ? label.slice(0, -3) + 'y' : label.endsWith('ses') ? label.slice(0, -2) : label.endsWith('s') ? label.slice(0, -1) : label).toLowerCase();
 
 const LEVEL_TYPES = ['ticket_priority', 'ticket_impact', 'ticket_urgency', 'change_risk', 'security_severity'];
-const APPLIES_TYPES = ['ticket_status', 'ticket_priority', 'ticket_category', 'ticket_subcategory', 'ticket_source', 'resolution_code', 'closure_code'];
-const DOMAIN_TYPES = ['ticket_category', 'ticket_subcategory', 'service_category', 'service_subcategory', 'scope_header', 'scope_category'];
+const APPLIES_TYPES = ['ticket_status', 'ticket_priority', 'ticket_service_area', 'ticket_category', 'ticket_subcategory', 'ticket_source', 'resolution_code', 'closure_code'];
+const DOMAIN_TYPES = ['ticket_service_area', 'ticket_category', 'ticket_subcategory', 'service_category', 'service_subcategory', 'scope_header', 'scope_category'];
+/** The leaf level of the classification tree: 1,467 rows, so the Parent pill goes root → category and the parent field is the tree picker. */
+const LEAF_TYPE = 'ticket_subcategory';
 
 type OptionValues = Record<string, unknown>;
 
@@ -45,18 +51,41 @@ export default function OptionsPage() {
   const navigate = useNavigate();
   const type = typeParam && (OPTION_TYPES as readonly string[]).includes(typeParam) ? typeParam : 'ticket_category';
   const lookups = useLookups();
-  const q = useQuery({ queryKey: ['config', 'options', type], queryFn: () => get<ConfigOption[]>('/config/options', { type, includeInactive: true }) });
-  const rows = useMemo(() => [...(q.data ?? [])].sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label)), [q.data]);
-  const editor = useEditor<ConfigOption>();
-  const invalidate = [['config', 'options', type]];
-
-  const create = useAdminMutation((body: OptionValues) => post('/config/options', body), { invalidate, lookups: true, success: 'Option added' });
-  const update = useAdminMutation(({ id, ...body }: OptionValues & { id: string }) => patch(`/config/options/${id}`, body), { invalidate, lookups: true, success: 'Option updated' });
-  const remove = useAdminMutation((id: string) => del<{ deleted?: boolean; deactivated?: boolean }>(`/config/options/${id}`), { invalidate, lookups: true, onSuccess: (r) => toast.success(r.deactivated ? 'Entry deactivated' : 'Entry deleted') });
-  const reorder = useAdminMutation((ids: string[]) => post('/config/options/reorder', { ids }), { invalidate, lookups: true });
-
+  const q = useQuery({ queryKey: ['config', 'options', type], queryFn: () => get<ConfigOption[]>('/config/options', { type, includeInactive: true }), staleTime: 5 * 60_000 });
   const parentType = (OPTION_PARENT_TYPES as Record<string, string>)[type];
-  const parentOptions = (parentType ? lookups.options(parentType, { includeInactive: true }) ?? [] : []).map((o) => ({ value: o.id, label: o.label }));
+  const isLeaf = type === LEAF_TYPE;
+  // A parented list reads parent by parent (the parent's path, then the row's own order), so siblings sit together and an arrow moves a row among them.
+  const rows = useMemo(() => {
+    const list = [...(q.data ?? [])];
+    const parentKey = (r: ConfigOption) => (parentType ? pathLabelOf(r.parentId, lookups.byId, '') : '');
+    return list.sort((a, b) => parentKey(a).localeCompare(parentKey(b)) || a.sortOrder - b.sortOrder || a.label.localeCompare(b.label));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q.data, parentType, lookups.data]);
+  const editor = useEditor<ConfigOption>();
+  // The two-step Parent pill on the leaves: the Root pill (service area) narrows the categories the Parent pill offers.
+  const { state: urlState } = useListState();
+  // The whole `['config', 'options']` prefix: this list, the picker's browse columns (`children`), its search hits and the
+  // single-row reads (`one`) all cache under it, so an edit here is seen by every picker in the session; the lazily filled
+  // `byId` cache behind leaf chips is dropped too (`clearOptionCache`).
+  const invalidate = [['config', 'options']];
+
+  const create = useAdminMutation((body: OptionValues) => post('/config/options', body), { invalidate, lookups: true, success: 'Option added', onSuccess: clearOptionCache });
+  const update = useAdminMutation(({ id, ...body }: OptionValues & { id: string }) => patch(`/config/options/${id}`, body), { invalidate, lookups: true, success: 'Option updated', onSuccess: clearOptionCache });
+  const remove = useAdminMutation((id: string) => del<{ deleted?: boolean; deactivated?: boolean }>(`/config/options/${id}`), {
+    invalidate,
+    lookups: true,
+    onSuccess: (r) => {
+      clearOptionCache();
+      toast.success(r.deactivated ? 'Entry deactivated' : 'Entry deleted');
+    },
+  });
+  const reorder = useAdminMutation((ids: string[]) => post('/config/options/reorder', { ids }), { invalidate, lookups: true, onSuccess: clearOptionCache });
+
+  const parentRows = parentType ? lookups.options(parentType, { includeInactive: true }) : [];
+  const rootRows = isLeaf ? lookups.options('ticket_service_area', { includeInactive: true }) : [];
+  const parentOptions = (isLeaf && urlState.root ? parentRows.filter((o) => o.parentId === urlState.root) : parentRows).map((o) => ({ value: o.id, label: isLeaf ? pathLabel(o, lookups.byId) : o.label }));
+  const parentOptional = (OPTIONAL_PARENT_TYPES as readonly string[]).includes(type);
+  const hasSourceId = useMemo(() => (q.data ?? []).some((r) => r.metadata?.sourceId !== undefined && r.metadata?.sourceId !== null), [q.data]);
   const hasLevel = LEVEL_TYPES.includes(type);
   const hasApplies = APPLIES_TYPES.includes(type);
   const hasDomain = DOMAIN_TYPES.includes(type);
@@ -65,10 +94,11 @@ export default function OptionsPage() {
 
   const listLabel = optionTypeLabel(type);
   const f = useConfigFilter(rows, {
-    search: [(r) => r.label, (r) => r.key, (r) => r.description, (r) => (isSub ? lookups.byId(r.parentId)?.label : null)],
+    search: [(r) => r.label, (r) => r.key, (r) => r.description, (r) => (isSub ? pathLabelOf(r.parentId, lookups.byId, '') : null), (r) => (hasSourceId ? String(r.metadata?.sourceId ?? '') : null)],
     selects: [
       ...(hasDomain ? [{ key: 'domain', label: 'Domain', options: DOMAINS.map((d) => ({ value: d, label: d === 'general' ? 'General (all)' : d.toUpperCase().replace('_', ' ') })), predicate: (r: ConfigOption, v: string) => r.domain === v }] : []),
-      ...(isSub ? [{ key: 'parent', label: 'Parent', options: parentOptions, predicate: (r: ConfigOption, v: string) => r.parentId === v }] : []),
+      ...(isLeaf ? [{ key: 'root', label: 'Service area', options: rootRows.map((o) => ({ value: o.id, label: o.label })), predicate: (r: ConfigOption, v: string) => lookups.byId(r.parentId)?.parentId === v }] : []),
+      ...(isSub ? [{ key: 'parent', label: isLeaf ? 'Category' : 'Parent', options: parentOptions, predicate: (r: ConfigOption, v: string) => r.parentId === v }] : []),
     ],
     active: (r) => r.isActive,
     noun: [singular(listLabel), listLabel.toLowerCase()],
@@ -79,7 +109,11 @@ export default function OptionsPage() {
     { key: 'label', label: 'Label', type: 'text', required: true },
     { key: 'key', label: 'Key', type: 'key', required: true, hint: 'Stable identifier used by rules and integrations', disabled: (v) => !!v.id },
     { key: 'description', label: 'Description', type: 'textarea', rows: 2 },
-    ...(isSub ? [{ key: 'parentId', label: 'Parent category', type: 'select', options: parentOptions, required: true, hint: 'The main header this entry sits under' } as FieldSpec<OptionValues>] : []),
+    ...(isLeaf
+      ? [{ key: 'parentId', label: 'Parent category', type: 'custom', required: true, span: 2, hint: 'Service area › category this entry sits under', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} levels="category" includeInactive disabled={disabled} placeholder="Choose the category…" /> } as FieldSpec<OptionValues>]
+      : isSub
+        ? [{ key: 'parentId', label: type === 'ticket_category' ? 'Service area' : 'Parent category', type: 'select', options: parentRows.map((o) => ({ value: o.id, label: o.label })), required: !parentOptional, hint: parentOptional ? 'Leave empty for a flat category outside the service areas' : 'The main header this entry sits under' } as FieldSpec<OptionValues>]
+        : []),
     ...(hasDomain ? [{ key: 'domain', label: 'Domain', type: 'select', options: DOMAINS.map((d) => ({ value: d, label: d === 'general' ? 'General (all)' : d.toUpperCase().replace('_', ' ') })) } as FieldSpec<OptionValues>] : []),
     ...(isStatus ? [{ key: 'statusCategory', label: 'Status category', type: 'select', required: true, options: STATUS_CATEGORIES.map((s) => ({ value: s, label: titleCase(s) })), hint: 'Drives SLA clocks and reports for any custom status' } as FieldSpec<OptionValues>, { key: 'pausesSla', label: 'Pauses SLA clocks', type: 'boolean', placeholder: 'Clock stops while tickets are in this status' } as FieldSpec<OptionValues>] : []),
     ...(hasLevel ? [{ key: 'level', label: 'Level', type: 'number', min: 1, hint: '1 = highest' } as FieldSpec<OptionValues>] : []),
@@ -99,7 +133,9 @@ export default function OptionsPage() {
       </span>
     ) },
     { key: 'key', header: 'Key', render: (r) => <MonoCell>{r.key}</MonoCell> },
-    ...(isSub ? [{ key: 'parentId', header: 'Parent', render: (r: ConfigOption) => lookups.byId(r.parentId)?.label ?? '—' }] : []),
+    // A two-level parent prints as its path ("Network › Firewall Incident"); a flat category reads "—".
+    ...(isSub ? [{ key: 'parentId', header: type === 'ticket_category' ? 'Service area' : 'Parent', render: (r: ConfigOption) => (r.parentId ? <span className="text-muted whitespace-nowrap">{pathLabelOf(r.parentId, lookups.byId)}</span> : <span className="text-subtle">—</span>) }] : []),
+    ...(hasSourceId ? [{ key: 'sourceId', header: 'Source', render: (r: ConfigOption) => (r.metadata?.sourceId !== undefined && r.metadata?.sourceId !== null ? <MonoCell>{String(r.metadata.sourceId)}</MonoCell> : <span className="text-subtle">—</span>) }] : []),
     ...(hasDomain ? [{ key: 'domain', header: 'Domain', render: (r: ConfigOption) => <span className="text-muted">{r.domain === 'general' ? 'General' : r.domain.toUpperCase().replace('_', ' ')}</span> }] : []),
     ...(isStatus ? [{ key: 'statusCategory', header: 'Category', render: (r: ConfigOption) => <span className="inline-flex items-center gap-2"><Badge color={r.color ?? undefined}>{titleCase(r.statusCategory ?? '')}</Badge>{r.pausesSla && <span className="text-[11.5px] text-subtle">pauses SLA</span>}</span> }] : []),
     ...(hasLevel ? [{ key: 'level', header: 'Level', render: (r: ConfigOption) => r.level ?? '—' }] : []),
@@ -108,13 +144,22 @@ export default function OptionsPage() {
     { key: 'isActive', header: 'Status', render: (r) => <ActiveDot active={r.isActive} /> },
   ];
 
-  // One call with the whole order; the row moves past the row shown next to it, so an
-  // inactive entry hidden from the view keeps its place and never swallows a move.
-  const move = (row: ConfigOption, dir: -1 | 1) => {
-    const neighbour = f.matching[f.matching.findIndex((r) => r.id === row.id) + dir];
-    if (!neighbour) return;
-    reorder.mutate(moveBeside(rows.map((r) => r.id), row.id, neighbour.id, dir));
+  // One call with the order of the row's siblings only (the rows under the same parent): the row moves past the
+  // sibling shown next to it, so an inactive entry hidden from the view keeps its place and never swallows a move,
+  // and an arrow on a leaf is one statement over its category, not over 1,467 rows.
+  const siblingNeighbour = (row: ConfigOption, dir: -1 | 1) => {
+    const i = f.matching.findIndex((r) => r.id === row.id);
+    for (let j = i + dir; j >= 0 && j < f.matching.length; j += dir) if ((f.matching[j]!.parentId ?? null) === (row.parentId ?? null)) return f.matching[j]!;
+    return undefined;
   };
+  const move = (row: ConfigOption, dir: -1 | 1) => {
+    const neighbour = siblingNeighbour(row, dir);
+    if (!neighbour) return;
+    const siblings = rows.filter((r) => (r.parentId ?? null) === (row.parentId ?? null)).sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label)).map((r) => r.id);
+    reorder.mutate(moveBeside(siblings, row.id, neighbour.id, dir));
+  };
+  // The arrows wait while a search or the Domain pill narrows the view; narrowing to a service area or a parent keeps them, since a move is among siblings anyway.
+  const reorderBlocked = f.applied.some((a) => !['inactive', 'root', 'parent'].includes(a.key));
 
   const initial: OptionValues = editor.row
     ? { ...editor.row }
@@ -139,7 +184,7 @@ export default function OptionsPage() {
     <div>
       <SectionHeader
         title="Option lists"
-        description="Pick-lists used across tickets, customers, contracts, services, assets and more. System entries can be renamed or deactivated but not removed."
+        description="Pick-lists used across tickets, customers, contracts, services, assets and more, including the classification trees (service area › category › subcategory). System entries can be renamed, re-parented or deactivated but not removed."
         actions={<Button icon={<Plus className="h-4 w-4" />} onClick={editor.create}>New entry</Button>}
       />
       <ConfigToolbar
@@ -170,8 +215,8 @@ export default function OptionsPage() {
         emptyDescription={f.filtered ? 'Try another search, or clear the conditions in the breadcrumb above.' : undefined}
         actions={[
           // The arrows wait while a search or a pill narrows the view; the row moves past the row shown next to it.
-          { label: 'Move up', icon: <ChevronUp className="h-4 w-4" />, inline: true, onClick: (r) => move(r, -1), disabled: (r) => f.narrowed || f.matching[0]?.id === r.id },
-          { label: 'Move down', icon: <ChevronDown className="h-4 w-4" />, inline: true, onClick: (r) => move(r, 1), disabled: (r) => f.narrowed || f.matching[f.matching.length - 1]?.id === r.id },
+          { label: 'Move up', icon: <ChevronUp className="h-4 w-4" />, inline: true, onClick: (r) => move(r, -1), disabled: (r) => reorderBlocked || !siblingNeighbour(r, -1) },
+          { label: 'Move down', icon: <ChevronDown className="h-4 w-4" />, inline: true, onClick: (r) => move(r, 1), disabled: (r) => reorderBlocked || !siblingNeighbour(r, 1) },
           { label: 'Edit', icon: <Pencil className="h-4 w-4" />, inline: true, onClick: editor.edit },
           { label: 'Deactivate', icon: <Ban className="h-4 w-4" />, hidden: (r) => !r.isSystem || !r.isActive, onClick: (r) => update.mutate({ id: r.id, isActive: false }) },
           { label: 'Activate', icon: <Star className="h-4 w-4" />, hidden: (r) => r.isActive, onClick: (r) => update.mutate({ id: r.id, isActive: true }) },

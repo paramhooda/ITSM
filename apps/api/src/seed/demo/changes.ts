@@ -90,7 +90,7 @@ export async function seedChanges(state: DemoState, tx: Tx) {
       change: { scheduledStart: s.start, scheduledEnd: addMinutes(s.start, s.minutes) },
     });
     await changeStatus(rajesh, ticket.id, { statusId: scheduledStatus, comment: `Pre-approved standard change scheduled for ${s.start.toISOString().slice(0, 16).replace('T', ' ')} UTC.` });
-    state.tickets.set(`std-${s.template}-${s.customerKey}`, { id: ticket.id, number: ticket.number, customerKey: cust.key, type: 'change', createdAt: ticket.createdAt, title: ticket.title, categoryKey: '', ciId: ci?.id ?? null, siteKey: cust.sites[0]?.key ?? null, resolvedAt: null, open: true, priorityKey: 'p4' });
+    state.tickets.set(`std-${s.template}-${s.customerKey}`, { id: ticket.id, number: ticket.number, customerKey: cust.key, type: 'change', createdAt: ticket.createdAt, title: ticket.title, rootKey: '', categoryKey: '', templateKey: s.template, ciId: ci?.id ?? null, siteKey: cust.sites[0]?.key ?? null, resolvedAt: null, open: true, priorityKey: 'p4' });
   }
   state.counts.standardChanges = standard.length;
 

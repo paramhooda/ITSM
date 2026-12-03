@@ -204,7 +204,8 @@ registerReport({
     const previous = await ticketKpis(ctx, { ...scope, from: prev.from, to: prev.to });
     const byPriority = await breakdown(ctx, scope, 'priority');
     const byService = await breakdown(ctx, scope, 'service');
-    const byCategory = await breakdown(ctx, scope, 'category');
+    // Customers read the top classification roots (Network, Microsoft 365…), not 80 catalogs.
+    const byCategory = await breakdown(ctx, scope, 'root');
     const bySite = await breakdown(ctx, scope, 'site');
     const byEngineer = staff ? await breakdown(ctx, scope, 'engineer') : [];
     const ageing = await backlogAgeing(ctx, { customerId });
@@ -324,7 +325,7 @@ registerReport({
           { type: 'donut', title: 'Opened by priority', data: byPriority.map((r) => ({ label: r.label, count: r.opened })), x: 'label', y: 'count', insight: 'none' },
           ...chart(heatChart),
           { type: 'bar', title: 'Top services by tickets', data: byService.slice(0, 8).map((r) => ({ label: r.label, count: r.opened })), x: 'label', y: 'count', horizontal: true },
-          { type: 'bar', title: 'Top categories by tickets', data: byCategory.slice(0, 8).map((r) => ({ label: r.label, count: r.opened })), x: 'label', y: 'count', horizontal: true },
+          { type: 'bar', title: 'Top service areas by tickets', data: byCategory.slice(0, 8).map((r) => ({ label: r.label, count: r.opened })), x: 'label', y: 'count', horizontal: true },
         ],
         callouts: afterHoursPct !== null ? [callout(afterHoursPct >= 35 ? 'attention' : 'info', 'Demand', `${afterHoursPct}% of tickets arrived outside 09:00-18:00 on weekdays or at the weekend (${timezone})`)] : [],
       },
