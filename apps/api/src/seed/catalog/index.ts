@@ -15,9 +15,11 @@
  * Commit 2 adds the four request fulfilment classes (`fulfilment_class` in
  * options.ts) and, in `sla.ts`, the three calendars, the four SLA policies and the
  * three approval workflows by key, called from `seedDefaults` in place of the old
- * insert-if-empty seeds. Later commits load the 13 teams and the routing rules,
- * the 498 request items and the standard-change templates through
- * `seedCatalogDefaults`.
+ * insert-if-empty seeds. Commit 3 adds the thirteen teams (`TEAM_SEEDS` in
+ * options.ts, seeded by `seedTeams`) and, in `routing.ts`, the 25 → 13 assignment
+ * group map and the 38 routing rules seeded once through `seedCatalogDefaults`.
+ * Later commits load the 498 request items and the standard-change templates
+ * through the same entry point.
  *
  * Normalisation at load (every rule is in `scripts/catalog/rules.mjs` and listed
  * with its rows in `data/report.json` and `docs/CATALOG-DEFAULTS.md`): N1 whitespace,
@@ -42,44 +44,13 @@
  */
 import type { Tx } from '@/db/client';
 import { logger } from '@/core/logger';
-import { seedTree, type TreeRow, type OptionIds } from './tree';
+import { seedTree, type OptionIds } from './tree';
 import { applyLegacyCategoryUpgrade, applyLegacyTemplateUpgrade, applyIntegrationDefaultsUpgrade } from './legacy';
-import incidentTreeJson from './data/incident-tree.json';
-import activityTreeJson from './data/activity-tree.json';
-import changeActivitiesJson from './data/change-activities.json';
-import reportJson from './data/report.json';
+import { CATALOG_REPORT, CLASSIFICATION_ROWS } from './rows';
+import { seedAssignmentRules, ASSIGNMENT_RULE_SPECS } from './routing';
 
-interface TreeFile {
-  roots?: TreeRow[];
-  categories?: TreeRow[];
-  leaves?: TreeRow[];
-}
-
-const incidentTree = incidentTreeJson as unknown as TreeFile;
-const activityTree = activityTreeJson as unknown as TreeFile;
-const changeActivities = changeActivitiesJson as unknown as TreeFile;
-
-/** The generator's report (`data/report.json`): counts, normalisations, inactive rows, platform rows. Tests and the seed log read it, never a typed-in number. */
-export const CATALOG_REPORT = reportJson as unknown as {
-  counts: {
-    options: { roots: number; categories: number; leaves: number };
-    platform: { roots: number; categories: number; leaves: number };
-    totals: { roots: number; categories: number; leaves: number };
-    incident: { areas: number; catalogs: number; types: number; other: number; inactiveCatalogs: number; inactiveTypes: number };
-    activity: { mains: number; subs: number; shared: number; requestOnly: number; changeOnly: number; changeActivities: number };
-  };
-  roots: { key: string; label: string; domain: string; appliesTo: string[]; source: string; sourceNames: string[] }[];
-  loadedInactive: { key: string; label: string; root: string; activeCopy: string; leaves: string[] }[];
-  otherLeaves: string[];
-  platformAdded: { type: string; key: string; parent?: string }[];
-};
-
-/** The rows the three data files define, in load order: roots, categories, leaves. */
-export const CLASSIFICATION_ROWS = {
-  roots: [...(incidentTree.roots ?? []), ...(activityTree.roots ?? [])],
-  categories: [...(incidentTree.categories ?? []), ...(activityTree.categories ?? [])],
-  leaves: [...(incidentTree.leaves ?? []), ...(changeActivities.leaves ?? [])],
-};
+export { CATALOG_REPORT, CLASSIFICATION_ROWS };
+export { TEAMS_MAP, ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_STAMP } from './routing';
 
 export interface ClassificationCounts {
   roots: { inserted: number; total: number };
@@ -119,10 +90,11 @@ export async function applyClassificationUpgrades(tx: Tx) {
 }
 
 /**
- * Hook for the rows that need workflows, policies, classes and teams (request
- * items, change templates, routing rules): filled by the commits that follow;
+ * The rows that need workflows, policies, classes and teams: the routing rules
+ * (commit 3), the request items (commit 4) and the change templates (commit 5);
  * called after the SLA, approval, change and team seeds.
  */
-export async function seedCatalogDefaults(_tx: Tx): Promise<void> {
-  // Commit 4 (request items), commit 5 (change templates) and commit 3 (routing rules) load here.
+export async function seedCatalogDefaults(tx: Tx): Promise<void> {
+  const rules = await seedAssignmentRules(tx);
+  logger.info({ rules: rules.total, seeded: rules.applied }, `catalog defaults: ${ASSIGNMENT_RULE_SPECS.length} assignment rules (${rules.applied ? 'seeded once' : 'already seeded'})`);
 }

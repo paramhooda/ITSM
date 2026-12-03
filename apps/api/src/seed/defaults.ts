@@ -6,6 +6,7 @@ import { OPTION_SEEDS, PRIORITY_MATRIX, TEAM_SEEDS, CI_TYPE_SEEDS, RELATIONSHIP_
 import { NOTIFICATION_TEMPLATE_SEEDS_ALL, NOTIFICATION_RULE_SEEDS } from './templates';
 import { applyOptionUpgrades, applyTicketUpgrades } from './upgrades';
 import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDefaults } from './catalog';
+import { once } from './catalog/stamps';
 import { applyCatalogKeysUpgrade, applyLegacyPoliciesUpgrade, seedCalendarsByKey, seedSlaPoliciesByKey, seedApprovalWorkflowsByKey, CUSTOMER_APPROVAL_DESCRIPTION } from './catalog/sla';
 import { logger } from '@/core/logger';
 
@@ -123,22 +124,78 @@ async function seedPriorityMatrix(tx: Tx) {
   }
 }
 
-async function seedTeams(tx: Tx) {
-  for (const t of TEAM_SEEDS) await tx.insert(schema.teams).values(t).onConflictDoNothing();
+/**
+ * The thirteen default teams (options.ts `TEAM_SEEDS`): inserted if missing by key
+ * and never updated, so a rename, a retype, a mailbox or a deactivation by an
+ * administrator survives every start; a seeded team is deactivated, never
+ * deleted (`iam/service.ts`), so nothing here resurrects one. The stamp
+ * `team_names_v1` renames the three keys whose seed name changed, once, and only
+ * while the row still carries the old seed name.
+ */
+export async function seedTeams(tx: Tx): Promise<{ inserted: string[]; total: number }> {
+  const inserted: string[] = [];
+  for (const { renamedFrom: _r, ...t } of TEAM_SEEDS) {
+    const rows = await tx.insert(schema.teams).values(t).onConflictDoNothing().returning({ key: schema.teams.key });
+    if (rows.length) inserted.push(t.key);
+  }
+  await once(tx, 'team_names_v1', async () => {
+    const renamed: string[] = [];
+    for (const t of TEAM_SEEDS) {
+      if (!t.renamedFrom?.length) continue;
+      const rows = await tx.update(schema.teams).set({ name: t.name, updatedAt: new Date() }).where(and(eq(schema.teams.key, t.key), inArray(schema.teams.name, t.renamedFrom))).returning({ key: schema.teams.key });
+      if (rows.length) renamed.push(t.key);
+    }
+    return { renamed };
+  });
   await seedTeamShifts(tx);
+  logger.info({ teams: inserted }, `catalog defaults: ${TEAM_SEEDS.length} teams (${inserted.length} new)`);
+  return { inserted, total: TEAM_SEEDS.length };
 }
 
-/** Day and night shifts for the operations teams, so the handover page works out of the box. */
-async function seedTeamShifts(tx: Tx) {
-  const [existing] = await tx.select({ id: schema.teamShifts.id }).from(schema.teamShifts).limit(1);
-  if (existing) return;
-  const teams = await tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams).where(inArray(schema.teams.key, ['noc', 'soc', 'service_desk']));
+/** The shifts the operational teams start with (Asia/Kolkata): Day/Night on the 24x7 teams, three shifts on the Service Desk. */
+export const TEAM_SHIFT_SEEDS: Record<string, { name: string; startTime: string; endTime: string }[]> = {
+  service_desk: [{ name: 'Morning', startTime: '07:00', endTime: '15:00' }, { name: 'Afternoon', startTime: '15:00', endTime: '23:00' }, { name: 'Night', startTime: '23:00', endTime: '07:00' }],
+  noc: [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }],
+  soc: [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }],
+  network: [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }],
+  network_security: [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }],
+  infra: [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }],
+};
+
+/** The stamp that records which teams have received their seed shifts (`detail.teams`); a team added by an upgrade is stamped when its shifts land. */
+export const TEAM_SHIFTS_STAMP = 'team_shifts_v1';
+
+/**
+ * Day and night shifts for the operations teams, so the handover page works out
+ * of the box. A team's shifts are inserted once: the stamp `team_shifts_v1`
+ * lists the team keys already served, so a shift an administrator deleted never
+ * returns and a re-timed or renamed one is never touched, while a team that a
+ * later upgrade adds to `TEAM_SHIFT_SEEDS` still gets its shifts (and joins the
+ * stamp). The insert itself is per (team, shift name) after `SELECT … LIMIT 1`,
+ * so an installation that already had shifts before the stamp keeps its rows.
+ */
+async function seedTeamShifts(tx: Tx): Promise<{ stamped: string[] }> {
+  const [stamp] = await tx.select({ detail: schema.seedStamps.detail }).from(schema.seedStamps).where(eq(schema.seedStamps.name, TEAM_SHIFTS_STAMP)).limit(1);
+  const served = new Set(((stamp?.detail as { teams?: unknown } | null)?.teams as string[] | undefined) ?? []);
+  const pending = Object.keys(TEAM_SHIFT_SEEDS).filter((k) => !served.has(k));
+  if (!pending.length) return { stamped: [] };
+  const teams = await tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams).where(inArray(schema.teams.key, pending));
+  const stamped: string[] = [];
   for (const t of teams) {
-    const shifts = t.key === 'service_desk'
-      ? [{ name: 'Morning', startTime: '07:00', endTime: '15:00' }, { name: 'Afternoon', startTime: '15:00', endTime: '23:00' }, { name: 'Night', startTime: '23:00', endTime: '07:00' }]
-      : [{ name: 'Day', startTime: '08:00', endTime: '20:00' }, { name: 'Night', startTime: '20:00', endTime: '08:00' }];
-    await tx.insert(schema.teamShifts).values(shifts.map((sh, i) => ({ teamId: t.id, ...sh, timezone: 'Asia/Kolkata', sortOrder: (i + 1) * 10 })));
+    const shifts = TEAM_SHIFT_SEEDS[t.key] ?? [];
+    for (const [i, sh] of shifts.entries()) {
+      const [existing] = await tx.select({ id: schema.teamShifts.id }).from(schema.teamShifts).where(and(eq(schema.teamShifts.teamId, t.id), eq(schema.teamShifts.name, sh.name))).limit(1);
+      if (existing) continue;
+      await tx.insert(schema.teamShifts).values({ teamId: t.id, ...sh, timezone: 'Asia/Kolkata', sortOrder: (i + 1) * 10 });
+    }
+    served.add(t.key);
+    stamped.push(t.key);
   }
+  if (!stamped.length) return { stamped };
+  const detail = { teams: [...served].sort() };
+  await tx.insert(schema.seedStamps).values({ name: TEAM_SHIFTS_STAMP, detail }).onConflictDoUpdate({ target: schema.seedStamps.name, set: { detail } });
+  logger.info({ stamp: TEAM_SHIFTS_STAMP, teams: stamped }, 'seed upgrade applied');
+  return { stamped };
 }
 
 async function seedCiTypes(tx: Tx) {
@@ -273,6 +330,9 @@ async function seedSystemSettings(tx: Tx) {
     'tickets.auto_close_days': { value: 5, description: 'Days after resolution before a ticket is automatically closed' },
     'tickets.reopen_window_days': { value: 14, description: 'Days after closure a customer may reopen a ticket' },
     'tickets.default_sla_policy_fallback': { value: true, description: 'Apply the default SLA policy when no contract policy applies' },
+    'tickets.fallback_team_key': { value: 'service_desk', description: 'Key of the team a new ticket lands on when no assignment rule, service default team or contract team applies (the Service Desk by default); empty leaves such tickets unassigned' },
+    'tickets.fallback_ticket_types': { value: ['incident', 'request'], description: 'Ticket types the fallback team receives (incident, request, problem, change); the others stay unassigned when nothing routes them' },
+    'tickets.request_routing': { value: 'item_team_first', description: 'How a request raised from a catalog item is routed: item_team_first (the item\'s fulfilment team, then the assignment rules for items without one) or rules_first (the assignment rules first, so a customer-scoped rule can beat the item\'s team, which applies only when no rule matches)' },
     'tickets.transition_rules': { value: 'standard', description: 'Which status moves the lifecycle allows: strict (work moves forward through pending into an end state, nothing jumps back to New or from New to Closed), standard (any move among new, open, pending and resolved; closed and cancelled tickets come back to work through Reopen), loose (only Closed is final). Awaiting Approval is always reached through Request approval' },
     'tickets.pending_reason_required': { value: 'customer', description: 'When putting a ticket on hold needs a written reason: customer (only when the customer is the one waited on; the reason is the message they read), always, never. The party waited on is always recorded' },
     'tickets.cancel_comment_required': { value: false, description: 'Staff must give a reason to cancel a ticket (the closure code and the audit trail always record the cancellation)' },
@@ -284,6 +344,8 @@ async function seedSystemSettings(tx: Tx) {
     'approvals.expiry_policy': { value: 'return', description: 'What an expired approval does: return (the ticket goes back to the service desk with the clocks running), reject (the type\'s rejection path: a request ends as Rejected, a change follows approvals.rejected_change, an incident or problem returns to the engineer) or none (reminders only)' },
     'approvals.rejected_change': { value: 'return', description: 'What a rejected change becomes: return (back to Draft with the note posted, to be revised and resubmitted) or rejected (ends as Rejected)' },
     'approvals.rejection_note_required': { value: 'portal', description: 'Who must give a note when rejecting an approval: none, portal (customer approvers: the note is the reply the requester reads), all (staff too)' },
+    'dashboards.noc_team_types': { value: ['noc', 'infrastructure', 'network', 'cloud'], description: 'Team types the NOC dashboard, its team filter and its on-call panel cover, and the teams the NOC manager briefing reads when the manager belongs to none' },
+    'dashboards.soc_team_types': { value: ['soc', 'security'], description: 'Team types the SOC dashboard\'s on-call panel covers, and the teams the SOC manager briefing reads when the manager belongs to none' },
     'boards.wip_default_limit': { value: 8, description: 'Open tickets per engineer before the task board marks them over the work-in-progress limit (0 = no indicator)' },
     'boards.card_limit': { value: 300, description: 'Most cards a task board loads at once (50 to 500); the most recently active tickets or tasks are shown first' },
     'boards.note_retention_days': { value: 30, description: 'Days a sticky note marked done stays on the board before the nightly purge removes it' },

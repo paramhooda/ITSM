@@ -1,10 +1,12 @@
-import { eq, and, asc } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 
 export interface AssignmentInput {
   ticketType: string;
   categoryId?: string | null;
+  /** The classification leaf (incident type or change activity); matched by the `subcategoryIds` condition. */
+  subcategoryId?: string | null;
   serviceId?: string | null;
   customerId: string;
   priorityId?: string | null;
@@ -19,13 +21,17 @@ export interface AssignmentResult {
   userId: string | null;
   ruleId: string | null;
   ruleName: string | null;
-  source: 'rule' | 'service' | 'contract' | 'none';
+  /** `fallback`: the team of `tickets.fallback_team_key`, taken when nothing else applied and the type is in `tickets.fallback_ticket_types`. */
+  source: 'rule' | 'service' | 'contract' | 'fallback' | 'none';
+  /** The fallback team's key when `source` is `fallback` (the timeline names the service desk only when it is the one). */
+  fallbackTeamKey?: string;
 }
 
 interface RuleConditions {
   ticketTypes?: string[];
   ticketType?: string;
   categoryIds?: string[];
+  subcategoryIds?: string[];
   serviceIds?: string[];
   customerIds?: string[];
   priorityIds?: string[];
@@ -35,6 +41,12 @@ interface RuleConditions {
   source?: string;
 }
 
+/** The settings the fallback reads, with the values the seed ships (used when a row is missing). */
+export const FALLBACK_SETTINGS = {
+  teamKey: { key: 'tickets.fallback_team_key', default: 'service_desk' },
+  ticketTypes: { key: 'tickets.fallback_ticket_types', default: ['incident', 'request'] },
+} as const;
+
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? [v] : []);
 
 function matches(c: RuleConditions, input: AssignmentInput): boolean {
@@ -42,6 +54,8 @@ function matches(c: RuleConditions, input: AssignmentInput): boolean {
   if (types.length && !types.includes(input.ticketType)) return false;
   const cats = asList(c.categoryIds);
   if (cats.length && (!input.categoryId || !cats.includes(input.categoryId))) return false;
+  const leaves = asList(c.subcategoryIds);
+  if (leaves.length && (!input.subcategoryId || !leaves.includes(input.subcategoryId))) return false;
   const svcs = asList(c.serviceIds);
   if (svcs.length && (!input.serviceId || !svcs.includes(input.serviceId))) return false;
   const custs = asList(c.customerIds);
@@ -58,7 +72,8 @@ function matches(c: RuleConditions, input: AssignmentInput): boolean {
 /**
  * Picks the team / engineer for a new ticket: the first matching active
  * assignment rule (by sort order), else the service's default team, else the
- * team on the contract service.
+ * team on the contract service, else the fallback team the settings name for
+ * the ticket's type (the Service Desk for incidents and requests by default).
  */
 export async function evaluateAssignment(tx: Tx, input: AssignmentInput): Promise<AssignmentResult> {
   const rules = await tx.select().from(schema.assignmentRules).where(eq(schema.assignmentRules.isActive, true)).orderBy(asc(schema.assignmentRules.sortOrder), asc(schema.assignmentRules.createdAt));
@@ -77,7 +92,27 @@ export async function evaluateAssignment(tx: Tx, input: AssignmentInput): Promis
     if (svc?.defaultTeamId) return { teamId: svc.defaultTeamId, userId: null, ruleId: null, ruleName: null, source: 'service' };
   }
   if (input.contractTeamId) return { teamId: input.contractTeamId, userId: null, ruleId: null, ruleName: null, source: 'contract' };
+  const fallback = await fallbackTeam(tx, input.ticketType);
+  if (fallback) return { teamId: fallback.id, userId: null, ruleId: null, ruleName: null, source: 'fallback', fallbackTeamKey: fallback.key };
   return { teamId: null, userId: null, ruleId: null, ruleName: null, source: 'none' };
+}
+
+/**
+ * The active team whose key is `tickets.fallback_team_key`, for the ticket types
+ * in `tickets.fallback_ticket_types`; an empty key disables the fallback, and a
+ * type outside the list (problems and changes by default) stays unassigned so
+ * the problem and change managers triage their own queues.
+ */
+export async function fallbackTeam(tx: Tx, ticketType: string): Promise<{ id: string; key: string; name: string; teamType: string } | null> {
+  const rows = await tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, [FALLBACK_SETTINGS.teamKey.key, FALLBACK_SETTINGS.ticketTypes.key]));
+  const byKey = new Map(rows.map((r) => [r.key, r.value]));
+  const keyValue = byKey.get(FALLBACK_SETTINGS.teamKey.key);
+  const teamKey = typeof keyValue === 'string' ? keyValue.trim() : byKey.has(FALLBACK_SETTINGS.teamKey.key) ? '' : FALLBACK_SETTINGS.teamKey.default;
+  const typesValue = byKey.get(FALLBACK_SETTINGS.ticketTypes.key);
+  const types = Array.isArray(typesValue) ? typesValue.map(String) : byKey.has(FALLBACK_SETTINGS.ticketTypes.key) ? [] : [...FALLBACK_SETTINGS.ticketTypes.default];
+  if (!teamKey || !types.includes(ticketType)) return null;
+  const [team] = await tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name, teamType: schema.teams.teamType }).from(schema.teams).where(and(eq(schema.teams.key, teamKey), eq(schema.teams.isActive, true))).limit(1);
+  return team ?? null;
 }
 
 async function teamMembers(tx: Tx, teamId: string) {
@@ -86,34 +121,44 @@ async function teamMembers(tx: Tx, teamId: string) {
     .from(schema.teamMembers)
     .innerJoin(schema.users, eq(schema.users.id, schema.teamMembers.userId))
     .where(and(eq(schema.teamMembers.teamId, teamId), eq(schema.users.status, 'active')))
-    .orderBy(asc(schema.teamMembers.createdAt));
+    .orderBy(asc(schema.teamMembers.createdAt), asc(schema.teamMembers.userId));
 }
 
-/** Member after the most recently assigned ticket of the team. */
+/** Member after the one who received the team's most recently created ticket (the first member when nobody has). */
 async function roundRobin(tx: Tx, teamId: string): Promise<string | null> {
   const members = await teamMembers(tx, teamId);
   if (!members.length) return null;
   const [last] = await tx
     .select({ assigneeId: schema.tickets.assigneeId })
     .from(schema.tickets)
-    .where(eq(schema.tickets.assignedTeamId, teamId))
-    .orderBy(asc(schema.tickets.createdAt))
-    .limit(1)
-    .offset(0);
+    .where(and(eq(schema.tickets.assignedTeamId, teamId), inArray(schema.tickets.assigneeId, members.map((m) => m.userId))))
+    .orderBy(desc(schema.tickets.createdAt), desc(schema.tickets.id))
+    .limit(1);
   const idx = last?.assigneeId ? members.findIndex((m) => m.userId === last.assigneeId) : -1;
   return members[(idx + 1) % members.length]!.userId;
 }
 
-/** Member with the fewest open tickets. */
+/** Member with the fewest open tickets in the team (statuses in the new, open and pending categories; resolved, closed and cancelled work does not count). */
 async function leastLoaded(tx: Tx, teamId: string): Promise<string | null> {
   const members = await teamMembers(tx, teamId);
   if (!members.length) return null;
-  const openStatuses = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_status')));
-  const openIds = new Set(openStatuses.map((s) => s.id));
+  const openStatuses = await tx
+    .select({ id: schema.configOptions.id })
+    .from(schema.configOptions)
+    .where(and(eq(schema.configOptions.type, 'ticket_status'), inArray(schema.configOptions.statusCategory, ['new', 'open', 'pending'])));
+  const openIds = openStatuses.map((s) => s.id);
   const counts = new Map<string, number>(members.map((m) => [m.userId, 0]));
-  const rows = await tx.select({ assigneeId: schema.tickets.assigneeId, statusId: schema.tickets.statusId }).from(schema.tickets).where(eq(schema.tickets.assignedTeamId, teamId));
-  for (const r of rows) if (r.assigneeId && counts.has(r.assigneeId) && openIds.has(r.statusId)) counts.set(r.assigneeId, (counts.get(r.assigneeId) ?? 0) + 1);
-  return [...counts.entries()].sort((a, b) => a[1] - b[1])[0]![0];
+  if (openIds.length) {
+    const rows = await tx
+      .select({ assigneeId: schema.tickets.assigneeId })
+      .from(schema.tickets)
+      .where(and(eq(schema.tickets.assignedTeamId, teamId), inArray(schema.tickets.assigneeId, members.map((m) => m.userId)), inArray(schema.tickets.statusId, openIds)));
+    for (const r of rows) if (r.assigneeId && counts.has(r.assigneeId)) counts.set(r.assigneeId, (counts.get(r.assigneeId) ?? 0) + 1);
+  }
+  // Ties go to the member listed first (membership order), so the pick is stable.
+  let best = members[0]!.userId;
+  for (const m of members) if ((counts.get(m.userId) ?? 0) < (counts.get(best) ?? 0)) best = m.userId;
+  return best;
 }
 
 async function teamOfUser(tx: Tx, userId: string): Promise<string | null> {

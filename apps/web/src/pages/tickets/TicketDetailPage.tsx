@@ -161,6 +161,14 @@ export default function TicketDetailPage() {
   const [editDesc, setEditDesc] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
   const entries = useMemo(() => (timelineQ.data?.items ?? []).map(fromTimeline), [timelineQ.data]);
+  // How the team was chosen when the ticket was raised (the creation's assignment activity carries it): the rule's name, the fallback team, the service default or the contract team. Shown under the Team field while the ticket still sits on that team.
+  const routedBy = useMemo(() => {
+    const a = (timelineQ.data?.items ?? []).find((t) => t.kind === 'activity' && t.type === 'assignment' && typeof t.data?.routedBy === 'string');
+    if (!a?.data) return null;
+    const d = a.data as { routedBy: string; ruleName?: string; fallbackTeamKey?: string; teamId?: string | null };
+    const label = d.routedBy === 'rule' ? `Routed by rule "${d.ruleName ?? 'unnamed'}"` : d.routedBy === 'fallback' ? (d.fallbackTeamKey === 'service_desk' ? 'Service Desk (fallback)' : 'Fallback team (settings)') : d.routedBy === 'service' ? "Routed by the service's default team" : d.routedBy === 'contract' ? "Routed by the contract's team" : null;
+    return label ? { label, teamId: d.teamId ?? null } : null;
+  }, [timelineQ.data]);
   // "Nudge customer" lands the cursor in the reply composer, which lives in the Activity rail tab.
   const railRef = useRef<HTMLDivElement>(null);
   const focusComposer = () => railRef.current?.querySelector('textarea')?.focus();
@@ -310,7 +318,12 @@ export default function TicketDetailPage() {
       { label: 'Urgency', edit: <FieldSelect value={ticket.urgencyId} disabled={!p.update} options={opt('ticket_urgency')} onChange={(v) => update.mutate({ urgencyId: v })} /> },
       { label: 'Priority', edit: p.update && !isClosed ? <FieldSelect value={ticket.priorityId} options={priorityChoices.map((o) => ({ value: o.id, label: o.label }))} onChange={(v) => update.mutate({ priorityId: v })} /> : <PriorityBadge priority={ticket.priority} /> },
       { label: 'Severity', edit: <FieldSelect value={ticket.securitySeverityId} disabled={!p.update} options={opt('security_severity')} onChange={(v) => update.mutate({ securitySeverityId: v })} />, hidden: !isSoc },
-      { label: 'Team', edit: <FieldSelect value={ticket.assignedTeamId} disabled={!p.assign || isClosed} placeholder="No team" options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))} onChange={(v) => assign.mutate({ teamId: v, assigneeId: null })} />, hidden: isCustomer },
+      { label: 'Team', edit: (
+        <div className="min-w-0">
+          <FieldSelect value={ticket.assignedTeamId} disabled={!p.assign || isClosed} placeholder="No team" options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))} onChange={(v) => assign.mutate({ teamId: v, assigneeId: null })} />
+          {routedBy && ticket.assignedTeamId && routedBy.teamId === ticket.assignedTeamId && <div className="mt-0.5 text-[11.5px] text-muted" data-testid="ticket-routed-by">{routedBy.label}</div>}
+        </div>
+      ), hidden: isCustomer },
       { label: 'Assigned to', edit: isCustomer ? <span>{ticket.assignee?.name ?? <span className="text-muted">Being assigned</span>}</span> : <FieldSelect value={ticket.assigneeId} disabled={!p.assign || isClosed} placeholder="Unassigned" options={teamEngineers.map((e) => ({ value: e.id, label: e.name }))} onChange={(v) => assign.mutate({ assigneeId: v, autoProgress: true })} /> },
       { label: 'Due', value: ticket.dueAt ? <span className={ticket.dueAt && new Date(ticket.dueAt) < new Date() && isOpen ? 'text-red-600' : undefined}>{fmtDateTime(ticket.dueAt)}</span> : null, hidden: !ticket.dueAt },
     ],

@@ -65,6 +65,14 @@ export function waitingOnLabels(waitingOn: WaitingOn, opts: { approval?: boolean
  */
 export const TRANSITION_PROFILE_KEYS = ['strict', 'standard', 'loose'] as const;
 export type TransitionProfile = (typeof TRANSITION_PROFILE_KEYS)[number];
+
+/**
+ * How a request raised from a catalog item is routed (`tickets.request_routing`): `item_team_first` applies the item's
+ * fulfilment team before the assignment rules; `rules_first` evaluates the rules first and uses the item's team only
+ * when none matches. Read by the ticket service and offered as a select on the Settings page.
+ */
+export const REQUEST_ROUTING_MODES = ['item_team_first', 'rules_first'] as const;
+export type RequestRouting = (typeof REQUEST_ROUTING_MODES)[number];
 const ALL_CATEGORIES: StatusCategory[] = ['new', 'open', 'pending', 'resolved', 'closed', 'cancelled'];
 const WORK_AND_ENDED: StatusCategory[] = ['new', 'open', 'pending', 'resolved', 'closed', 'cancelled'];
 export const TRANSITION_PROFILES: Record<TransitionProfile, Record<StatusCategory, StatusCategory[]>> = {

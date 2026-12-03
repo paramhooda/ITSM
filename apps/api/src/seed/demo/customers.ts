@@ -80,7 +80,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Pooja Deshmukh', title: 'IT Executive', department: 'Information Technology', portal: 'customer_user', approver: true, siteKey: 'pun' },
       { name: 'Harish Menon', title: 'Finance Controller', department: 'Finance', siteKey: 'hq' },
     ],
-    fieldEngineerKeys: ['suresh', 'neha'], teamKeys: ['noc', 'service_desk', 'field'],
+    fieldEngineerKeys: ['suresh', 'neha'], teamKeys: ['noc', 'service_desk', 'network', 'infra', 'storage', 'field'],
   },
   {
     key: 'meridian', code: 'MERIDIAN', name: 'Meridian Bank', legalName: 'Meridian Bank Limited', short: 'mrd', emailDomain: 'meridianbank.example', industryKey: 'bfsi', typeKey: 'strategic', timezone: 'Asia/Kolkata', website: 'https://www.meridianbank.example', phone: '+91 22 6789 1000',
@@ -99,7 +99,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Imran Shaikh', title: 'Information Security Officer', department: 'Information Security', portal: 'customer_user', siteKey: 'hq' },
       { name: 'Kavita Joshi', title: 'DR Site Coordinator', department: 'Technology', portal: 'customer_user', siteKey: 'dr' },
     ],
-    fieldEngineerKeys: ['neha'], teamKeys: ['noc', 'service_desk', 'soc'],
+    fieldEngineerKeys: ['neha'], teamKeys: ['noc', 'service_desk', 'network', 'network_security', 'infra', 'storage', 'soc'],
   },
   {
     key: 'northwind', code: 'NWP', name: 'Northwind Pharma', legalName: 'Northwind Pharmaceuticals Ltd.', short: 'nwp', emailDomain: 'northwindpharma.example', industryKey: 'pharma', typeKey: 'mid_market', timezone: 'Asia/Kolkata', website: 'https://www.northwindpharma.example', phone: '+91 40 2345 6700',
@@ -114,7 +114,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Anjali Mishra', title: 'QA Manager', department: 'Quality Assurance', escalationLevel: 2, siteKey: 'plant' },
       { name: 'Srinivas Kolli', title: 'System Administrator', department: 'Information Technology', portal: 'customer_user', siteKey: 'rnd' },
     ],
-    fieldEngineerKeys: ['suresh', 'neha'], teamKeys: ['noc', 'service_desk', 'field'],
+    fieldEngineerKeys: ['suresh', 'neha'], teamKeys: ['noc', 'service_desk', 'network', 'infra', 'storage', 'field'],
   },
   {
     key: 'apex', code: 'APEX', name: 'Apex Retail', legalName: 'Apex Retail Ventures Pvt. Ltd.', short: 'apx', emailDomain: 'apexretail.example', industryKey: 'retail', typeKey: 'enterprise', timezone: 'Asia/Kolkata', website: 'https://www.apexretail.example', phone: '+91 80 4567 8900',
@@ -134,7 +134,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Aarti Kulkarni', title: 'IT Support Lead', department: 'Technology', portal: 'customer_user', siteKey: 'ho' },
       { name: 'Mohan Das', title: 'Store Manager', department: 'Retail Operations', siteKey: 'kor' },
     ],
-    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk'],
+    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk', 'network'],
   },
   {
     key: 'helios', code: 'HELIOS', name: 'Helios Energy', legalName: 'Helios Energy Corporation Ltd.', short: 'hel', emailDomain: 'heliosenergy.example', industryKey: 'energy', typeKey: 'government', timezone: 'Asia/Kolkata', website: 'https://www.heliosenergy.example', phone: '+91 120 456 7800',
@@ -150,7 +150,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Sunita Yadav', title: 'Manager (IT Infrastructure)', department: 'Information Technology', escalationLevel: 2, portal: 'customer_user', siteKey: 'noida' },
       { name: 'Rajendra Singh', title: 'Site In-charge', department: 'Operations', siteKey: 'jsm' },
     ],
-    fieldEngineerKeys: ['suresh'], teamKeys: ['noc', 'service_desk', 'field'],
+    fieldEngineerKeys: ['suresh'], teamKeys: ['noc', 'service_desk', 'network', 'infra', 'field'],
   },
   {
     key: 'sterling', code: 'STERLING', name: 'Sterling Hospitals', legalName: 'Sterling Healthcare Pvt. Ltd.', short: 'stl', emailDomain: 'sterlinghospitals.example', industryKey: 'healthcare', typeKey: 'enterprise', timezone: 'Asia/Kolkata', website: 'https://www.sterlinghospitals.example', phone: '+91 44 2811 9000',
@@ -166,7 +166,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Lavanya Krishnan', title: 'Biomedical & IT Coordinator', department: 'Information Technology', portal: 'customer_user', siteKey: 'main' },
       { name: 'Arun Prasad', title: 'Clinic Administrator', department: 'Administration', siteKey: 'adyar' },
     ],
-    fieldEngineerKeys: ['neha', 'suresh'], teamKeys: ['noc', 'service_desk', 'soc', 'field'],
+    fieldEngineerKeys: ['neha', 'suresh'], teamKeys: ['noc', 'service_desk', 'network', 'network_security', 'infra', 'storage', 'soc', 'field'],
   },
   {
     key: 'orbital', code: 'ORBITAL', name: 'Orbital Logistics', legalName: 'Orbital Logistics & Freight Pvt. Ltd.', short: 'orb', emailDomain: 'orbitallogistics.example', industryKey: 'logistics', typeKey: 'mid_market', timezone: 'Asia/Kolkata', website: 'https://www.orbitallogistics.example', phone: '+91 22 4000 5500',
@@ -182,7 +182,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Sheetal Patil', title: 'Operations Director', department: 'Operations', escalationLevel: 2, siteKey: 'hq' },
       { name: 'Vinod Tiwari', title: 'Warehouse Supervisor', department: 'Operations', portal: 'customer_user', siteKey: 'bhi' },
     ],
-    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk', 'field', 'cloud'],
+    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk', 'cloud', 'field'],
   },
   {
     key: 'quantum', code: 'QUANTUM', name: 'Quantum IT Services', legalName: 'Quantum IT Services Pvt. Ltd.', short: 'qit', emailDomain: 'quantumit.example', industryKey: 'it_services', typeKey: 'mid_market', timezone: 'Asia/Kolkata', website: 'https://www.quantumit.example', phone: '+91 80 6789 1200',
@@ -197,7 +197,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Rhea Kapoor', title: 'Infrastructure Lead', department: 'Technology', isPrimary: true, escalationLevel: 1, portal: 'customer_admin', siteKey: 'blr' },
       { name: 'Abhishek Sen', title: 'Security Engineer', department: 'Information Security', portal: 'customer_user', siteKey: 'blr' },
     ],
-    fieldEngineerKeys: ['neha'], teamKeys: ['noc', 'service_desk', 'soc', 'cloud'],
+    fieldEngineerKeys: ['neha'], teamKeys: ['noc', 'service_desk', 'network_security', 'soc', 'cloud'],
   },
   {
     key: 'riverside', code: 'RIVERSIDE', name: 'Riverside University', legalName: 'Riverside University Trust', short: 'rvu', emailDomain: 'riverside-univ.example', industryKey: 'education', typeKey: 'smb', timezone: 'Asia/Kolkata', website: 'https://www.riverside-univ.example', phone: '+91 141 270 3300',
@@ -213,7 +213,7 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
       { name: 'Shalini Chauhan', title: 'Network Administrator', department: 'Information Technology', isPrimary: true, escalationLevel: 1, portal: 'customer_admin', siteKey: 'campus' },
       { name: 'Rahul Meena', title: 'Help Desk Coordinator', department: 'Information Technology', portal: 'customer_user', siteKey: 'campus' },
     ],
-    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk'],
+    fieldEngineerKeys: ['amit'], teamKeys: ['noc', 'service_desk', 'network'],
   },
   {
     key: 'crestline', code: 'CRESTLINE', name: 'Crestline Hotels', legalName: 'Crestline Hotels Group Ltd.', short: 'crl', emailDomain: 'crestlinehotels.example', industryKey: 'other', typeKey: 'mid_market', timezone: 'Europe/London', website: 'https://www.crestlinehotels.example', phone: '+44 20 7946 0200',

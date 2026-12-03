@@ -3,8 +3,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Save, RotateCcw } from 'lucide-react';
 import { get, put } from '@/api/client';
-import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TRANSITION_PROFILE_KEYS } from '@itsm/shared';
+import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, REQUEST_ROUTING_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS } from '@itsm/shared';
 import { Button, Card, Input, Select, Toggle, LoadingBlock, ErrorBlock } from '@/components/ui';
+import { MultiSelect } from '@/components/admin/inputs';
+import { useLookups } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { titleCase, fmtDateTime } from '@/lib/format';
 import { SectionHeader } from '@/components/admin/AdminLayout';
@@ -18,8 +20,8 @@ interface Setting {
   updatedAt: string;
 }
 
-const GROUP_LABELS: Record<string, string> = { platform: 'Platform', tickets: 'Tickets', approvals: 'Approvals', changes: 'Change management', pm: 'Preventive maintenance', known_errors: 'Known errors', boards: 'Task boards', surveys: 'Customer satisfaction', reports: 'Reports', contracts: 'Contracts', entitlements: 'Entitlements', software: 'Software assets', portal: 'Customer portal', security: 'Security', audit: 'Audit retention', events: 'Integration events retention', ai: 'AI', smtp: 'Email delivery', notifications: 'Notifications', whatsapp: 'WhatsApp' };
-const GROUP_ORDER = ['platform', 'tickets', 'approvals', 'changes', 'pm', 'known_errors', 'boards', 'surveys', 'reports', 'contracts', 'entitlements', 'software', 'portal', 'security', 'audit', 'events', 'ai', 'smtp', 'notifications', 'whatsapp'];
+const GROUP_LABELS: Record<string, string> = { platform: 'Platform', tickets: 'Tickets', approvals: 'Approvals', changes: 'Change management', pm: 'Preventive maintenance', known_errors: 'Known errors', boards: 'Task boards', dashboards: 'Dashboards', surveys: 'Customer satisfaction', reports: 'Reports', contracts: 'Contracts', entitlements: 'Entitlements', software: 'Software assets', portal: 'Customer portal', security: 'Security', audit: 'Audit retention', events: 'Integration events retention', ai: 'AI', smtp: 'Email delivery', notifications: 'Notifications', whatsapp: 'WhatsApp' };
+const GROUP_ORDER = ['platform', 'tickets', 'approvals', 'changes', 'pm', 'known_errors', 'boards', 'dashboards', 'surveys', 'reports', 'contracts', 'entitlements', 'software', 'portal', 'security', 'audit', 'events', 'ai', 'smtp', 'notifications', 'whatsapp'];
 
 /** The settings whose value is one of a fixed list: rendered as a select so a typo cannot silently fall back to the default. */
 const ENUM_SETTINGS: Record<string, readonly string[]> = {
@@ -28,13 +30,34 @@ const ENUM_SETTINGS: Record<string, readonly string[]> = {
   'approvals.rejected_change': REJECTED_CHANGE_MODES,
   'approvals.rejection_note_required': REJECTION_NOTE_MODES,
   'approvals.expiry_policy': ['return', 'reject', 'none'],
+  'tickets.request_routing': REQUEST_ROUTING_MODES,
 };
-const ENUM_LABELS: Record<string, string> = { strict: 'Strict', standard: 'Standard', loose: 'Loose', customer: 'Customer waits only', always: 'Always', never: 'Never', return: 'Return', rejected: 'Rejected', none: 'None', portal: 'Portal', all: 'All', reject: 'Reject' };
+const ENUM_LABELS: Record<string, string> = { strict: 'Strict', standard: 'Standard', loose: 'Loose', customer: 'Customer waits only', always: 'Always', never: 'Never', return: 'Return', rejected: 'Rejected', none: 'None', portal: 'Portal', all: 'All', reject: 'Reject', item_team_first: "Catalog item's team first, then the rules", rules_first: "Assignment rules first, the item's team when none matches" };
 
-type Kind = 'boolean' | 'number' | 'number[]' | 'string[]' | 'string' | 'secret' | 'json' | 'enum';
+/**
+ * The settings whose value is a list drawn from a vocabulary the platform holds (ticket types, team types): rendered as a
+ * multiselect so a typo cannot silently drop a team type from a dashboard; a stored value outside the list stays as a chip.
+ */
+const LIST_VOCABULARIES: Record<string, 'ticket_types' | 'team_types'> = {
+  'tickets.fallback_ticket_types': 'ticket_types',
+  'dashboards.noc_team_types': 'team_types',
+  'dashboards.soc_team_types': 'team_types',
+};
+/** The settings whose value is one key of a configuration table (a team): rendered as a select over the rows, with the empty choice spelled out. */
+const KEY_SETTINGS: Record<string, { table: 'teams'; empty: string }> = {
+  'tickets.fallback_team_key': { table: 'teams', empty: 'None: leave such tickets unassigned' },
+};
+
+interface Choice {
+  value: string;
+  label: string;
+}
+
+type Kind = 'boolean' | 'number' | 'number[]' | 'string[]' | 'string' | 'secret' | 'json' | 'enum' | 'choices[]';
 function kindOf(key: string, value: unknown): Kind {
   if (value === '********' || key.endsWith('.password') || key.endsWith('.secret') || key.endsWith('.api_key')) return 'secret';
-  if (key in ENUM_SETTINGS) return 'enum';
+  if (key in ENUM_SETTINGS || key in KEY_SETTINGS) return 'enum';
+  if (key in LIST_VOCABULARIES && Array.isArray(value)) return 'choices[]';
   if (typeof value === 'boolean') return 'boolean';
   if (typeof value === 'number') return 'number';
   if (Array.isArray(value)) return value.every((v) => typeof v === 'number') ? 'number[]' : 'string[]';
@@ -49,6 +72,17 @@ export default function SettingsPage() {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   useEffect(() => setDraft({}), [q.data]);
   const save = useAdminMutation((body: Record<string, unknown>) => put('/config/settings', body), { invalidate: [['config', 'settings']], lookups: true, success: 'Settings saved' });
+  const lookups = useLookups();
+  // The choices a keyed or vocabulary setting offers come from the configuration tables, never from a list in the page.
+  const choicesFor = (key: string): Choice[] | undefined => {
+    const keyed = KEY_SETTINGS[key];
+    if (keyed) return [{ value: '', label: keyed.empty }, ...(lookups.lookups?.teams ?? []).map((t) => ({ value: t.key, label: `${t.name} (${t.key})` }))];
+    const vocabulary = LIST_VOCABULARIES[key];
+    if (vocabulary === 'ticket_types') return TICKET_TYPES.map((t) => ({ value: t, label: titleCase(t) }));
+    if (vocabulary === 'team_types') return lookups.options('team_type', { includeInactive: true }).map((o) => ({ value: o.key, label: `${o.label} (${o.key})` }));
+    const fixed = ENUM_SETTINGS[key];
+    return fixed ? fixed.map((o) => ({ value: o, label: ENUM_LABELS[o] ?? titleCase(o) })) : undefined;
+  };
 
   const groups = useMemo(() => {
     const map = new Map<string, Setting[]>();
@@ -109,7 +143,7 @@ export default function SettingsPage() {
                       <div className="text-[12px] text-muted">{s.description ?? <span className="font-mono">{s.key}</span>}</div>
                     </div>
                     <div className="md:col-span-2 flex items-center">
-                      <SettingInput kind={kind} value={value} onChange={setValue} disabled={!canWrite} options={ENUM_SETTINGS[s.key]} settingKey={s.key} />
+                      <SettingInput kind={kind} value={value} onChange={setValue} disabled={!canWrite} options={choicesFor(s.key)} settingKey={s.key} />
                     </div>
                   </div>
                 );
@@ -123,20 +157,22 @@ export default function SettingsPage() {
   );
 }
 
-function SettingInput({ kind, value, onChange, disabled, options, settingKey }: { kind: Kind; value: unknown; onChange: (v: unknown) => void; disabled: boolean; options?: readonly string[]; settingKey?: string }) {
+function SettingInput({ kind, value, onChange, disabled, options, settingKey }: { kind: Kind; value: unknown; onChange: (v: unknown) => void; disabled: boolean; options?: Choice[]; settingKey?: string }) {
   switch (kind) {
     case 'enum': {
-      // A stored value outside the list (written through the API, which does not validate) is shown as the default the loaders apply, and said so.
+      // A stored value outside the list (written through the API, which does not validate, or a team key that no longer exists) is shown as the first choice, and said so.
       const list = options ?? [];
       const stored = String(value ?? '');
-      const known = list.includes(stored);
+      const known = list.some((o) => o.value === stored);
       return (
-        <div className="space-y-1">
-          <Select value={known ? stored : (list[0] ?? '')} disabled={disabled} options={list.map((o) => ({ value: o, label: ENUM_LABELS[o] ?? titleCase(o) }))} onChange={(e) => onChange(e.target.value)} aria-label={settingKey} data-testid={`setting-${settingKey}`} />
+        <div className="space-y-1 w-full">
+          <Select value={known ? stored : (list[0]?.value ?? '')} disabled={disabled} options={list} onChange={(e) => onChange(e.target.value)} aria-label={settingKey} data-testid={`setting-${settingKey}`} />
           {!known && <p className="text-xs text-amber-700">Not a recognised value ("{stored}"); the default applies until you save a choice.</p>}
         </div>
       );
     }
+    case 'choices[]':
+      return <MultiSelect value={(value as string[]) ?? []} onChange={(v) => !disabled && onChange(v)} options={options ?? []} disabled={disabled} className="w-full" maxHeight="max-h-40" />;
     case 'boolean':
       return <Toggle checked={!!value} onChange={(v) => !disabled && onChange(v)} label={value ? 'Enabled' : 'Disabled'} />;
     case 'number':

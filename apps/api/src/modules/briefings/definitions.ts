@@ -12,7 +12,7 @@ import { expiringContracts } from '@/modules/contracts/service';
 import { entitlementSummary } from '@/modules/contracts/entitlements';
 import { buildDigest } from '@/modules/ai/digest';
 import { listQuery } from '@/modules/ai/helpers';
-import { socCond } from '@/modules/dashboards/common';
+import { socCond, teamTypesFor } from '@/modules/dashboards/common';
 import { customer as customerDashboard } from '@/modules/dashboards/service';
 import { listPortalTickets } from '@/modules/portal/service';
 import { ticketListQuery as portalListQuery } from '@/modules/portal/schemas';
@@ -188,7 +188,8 @@ function operationsManager(key: 'noc_manager' | 'soc_manager', label: string, te
     allowed: (ctx) => !isCustomerUser(ctx) && ctx.can(`dashboards:${teamType}`) && (teamType === 'noc' || ctx.can('soc:read')),
     async build(ctx, { now, timezone }) {
       const own = ctx.user.teams.map((t) => t.id);
-      const teams = await ctx.tx.select({ id: schema.teams.id, name: schema.teams.name }).from(schema.teams).where(and(eq(schema.teams.isActive, true), own.length ? inArray(schema.teams.id, own) : eq(schema.teams.teamType, teamType))).orderBy(schema.teams.name).limit(3);
+      // A manager outside every team reads the teams of the dashboard's types (`dashboards.noc_team_types` / `dashboards.soc_team_types`).
+      const teams = await ctx.tx.select({ id: schema.teams.id, name: schema.teams.name }).from(schema.teams).where(and(eq(schema.teams.isActive, true), own.length ? inArray(schema.teams.id, own) : inArray(schema.teams.teamType, await teamTypesFor(ctx, teamType)))).orderBy(schema.teams.name).limit(3);
       const ids = teams.map((t) => t.id);
       const sections: BriefingSection[] = [];
       let p1p2 = 0;

@@ -261,8 +261,24 @@ function tableOf(kind: string) {
 const RULE_CHANNELS = ['email', 'in_app', 'whatsapp'] as const;
 const CATEGORY_SWITCHES = ['emailDefault', 'emailLocked', 'whatsappDefault', 'whatsappLocked'] as const;
 
+const RULE_LIST_CONDITIONS = ['ticketTypes', 'categoryIds', 'subcategoryIds', 'serviceIds', 'customerIds', 'priorityIds', 'domains', 'sourceIds'] as const;
+const RULE_STRATEGIES = ['team', 'round_robin', 'least_loaded', 'user'] as const;
+
 /** Field-level validation for config kinds whose columns carry enumerated values. */
-function validateConfigInput(kind: string, input: Record<string, unknown>) {
+function validateConfigInput(kind: string, input: Record<string, unknown>, merged: Record<string, unknown> = input) {
+  if (kind === 'assignment-rules') {
+    if (input.conditions !== undefined) {
+      const c = input.conditions;
+      if (!c || typeof c !== 'object' || Array.isArray(c)) throw new ValidationError('conditions must be an object');
+      for (const key of RULE_LIST_CONDITIONS) {
+        const v = (c as Record<string, unknown>)[key];
+        if (v !== undefined && v !== null && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) throw new ValidationError(`conditions.${key} must be a list of ids`);
+      }
+    }
+    if (input.strategy !== undefined && !(RULE_STRATEGIES as readonly unknown[]).includes(input.strategy)) throw new ValidationError(`strategy must be one of: ${RULE_STRATEGIES.join(', ')}`);
+    // The named-engineer strategy needs its engineer (`merged` is the row as it will stand: the input on create, before + patch on update).
+    if (merged.strategy === 'user' && !merged.userId) throw new ValidationError('A rule that assigns to a specific engineer needs userId');
+  }
   if (kind === 'relationship-types' && input.impactDirection !== undefined && !(IMPACT_DIRECTIONS as readonly unknown[]).includes(input.impactDirection)) {
     throw new ValidationError(`impactDirection must be one of: ${IMPACT_DIRECTIONS.join(', ')}`);
   }
@@ -303,7 +319,7 @@ export async function updateConfig(ctx: Ctx, kind: string, id: string, patch: Re
   const [before] = await ctx.tx.select().from(t).where(eq(t.id, id)).limit(1);
   if (!before) throw new NotFoundError(def.label);
   const { id: _id, createdAt: _c, isSystem: _s, ...rest } = patch;
-  validateConfigInput(kind, rest);
+  validateConfigInput(kind, rest, { ...(before as Record<string, unknown>), ...rest });
   if (kind === 'notification-categories') {
     const row = before as unknown as typeof schema.notificationCategories.$inferSelect;
     if (row.key === 'briefing') throw new ValidationError('The daily briefing is chosen by each person on their profile');

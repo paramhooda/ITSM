@@ -13,6 +13,8 @@ import { addWorkingMinutes, CALENDAR_24X7, type CalendarDef } from '@/lib/calend
 import { calendarOf } from '@/modules/sla/engine';
 import { ctxFor, integrationPrincipal, principalOf, user, type ClassificationRef, type DemoCi, type DemoCustomer, type DemoSite, type DemoState } from './state';
 import { findEntitlement } from './contracts';
+import { TEAM_MANAGERS } from './users';
+import { TEAMS_MAP } from '../catalog/routing';
 import { backdateRuns, rewriteSla, type Phase, type TicketRun, type Timeline } from './backdate';
 import { INCIDENT_TEMPLATES, REQUEST_TEMPLATES, PROBLEM_TEMPLATES, CHANGE_TEMPLATES, type IncidentTemplate, type RequestTemplate, type ProblemTemplate, type ChangeTemplate, type Vars } from './ticket-templates';
 import { addDays, addMinutes, atIst, DAY, HOUR, isoDate, istWeekday, MINUTE, randomTimeOfDay, type Rng } from './rng';
@@ -44,7 +46,10 @@ interface Plan {
   creator: Actor;
   requesterContactId: string | null;
   requesterUserId: string | null;
+  /** The team that works the ticket (the routing table's choice). */
   teamKey: string;
+  /** The team the ticket was raised on when it differs: monitoring alarms open on the NOC and are handed to `teamKey` at assignment (Q25). */
+  intakeTeamKey: string | null;
   assigneeKey: string | null;
   managerKey: string;
   assignedAtCreation: boolean;
@@ -65,24 +70,68 @@ const TOTAL = 450;
 const CUSTOMER_WEIGHTS: Record<string, number> = { abc: 16, meridian: 15, apex: 12, sterling: 10, northwind: 9, helios: 9, orbital: 8, quantum: 8, riverside: 7, crestline: 6 };
 const PRIORITY_OF: Record<string, string> = { 'high:high': 'p1', 'high:medium': 'p2', 'high:low': 'p3', 'medium:high': 'p2', 'medium:medium': 'p3', 'medium:low': 'p4', 'low:high': 'p3', 'low:medium': 'p4', 'low:low': 'p4' };
 const LEVELS = ['high', 'medium', 'low'];
-const TEAM_OF_DOMAIN: Record<string, string> = { noc: 'noc', soc: 'soc', amc: 'field', service_desk: 'service_desk', general: 'service_desk' };
-const MANAGER_OF_TEAM: Record<string, string> = { noc: 'rajesh', soc: 'sneha', field: 'ananya', service_desk: 'ananya', cloud: 'rajesh' };
-
-/** Service areas worked by the cloud team rather than the NOC. */
+/** Service areas worked by the cloud team: the demo weights their templates by the customer's cloud flag. */
 const CLOUD_ROOTS = new Set(['azure_cloud', 'aws_cloud', 'public_cloud']);
-/** Service areas whose changes are physical work for the field team. */
+/** Service areas whose work happens on site (the work notes of their changes are logged as on-site time). */
 const FIELD_ROOTS = new Set(['hardware', 'power_electrical', 'dc_facilities', 'dc_colocation', 'amc_field']);
 const isCloud = (c: ClassificationRef | null) => !!c && CLOUD_ROOTS.has(c.rootKey);
 const isFieldWork = (c: ClassificationRef | null) => !!c && FIELD_ROOTS.has(c.rootKey);
 
+/**
+ * The team a classified ticket lands on, read from the same routing table the
+ * seeded assignment rules are built from (`data/teams-map.json`, plan section
+ * 3.6): the override categories first (Firewall and VPN incidents to Network
+ * Security & Firewall, Managed Hosting storage to Storage, Backup & DR, Firewall
+ * and IDS & DDoS changes to Network Security & Firewall), then the root. The demo
+ * therefore agrees with what the product decides for a ticket raised through the
+ * portal, where the server routes. An unclassified ticket falls back to the
+ * domain's desk, as the product's service-desk fallback does.
+ */
+function teamForClassification(cls: ClassificationRef | null, ticketType: Plan['type'], domain: string): string {
+  if (cls) {
+    const overrides = ticketType === 'change' ? TEAMS_MAP.changeOverrides : TEAMS_MAP.incidentOverrides;
+    const roots = ticketType === 'change' ? TEAMS_MAP.changeMains : TEAMS_MAP.incidentRoots;
+    const categoryKey = cls.categoryKey;
+    const override = categoryKey ? overrides.find((o) => o.categories.includes(categoryKey)) : undefined;
+    if (override) return override.team;
+    const team = roots[cls.rootKey];
+    if (team) return team;
+  }
+  return domain === 'soc' ? 'soc' : domain === 'amc' ? 'field' : domain === 'noc' ? 'noc' : 'service_desk';
+}
+
+/** The field team works on site: a customer without a field engineer on the account has its physical work run by the NOC instead. */
+function teamFor(cls: ClassificationRef | null, ticketType: Plan['type'], domain: string, cust: DemoCustomer): string {
+  const team = teamForClassification(cls, ticketType, domain);
+  return team === 'field' && !cust.fieldEngineerKeys.length ? 'noc' : team;
+}
+
+/** Who picks a ticket up: the team's lead and engineers (users.ts membership), weighted so the lead carries most of the queue. */
 function assigneeFor(rng: Rng, teamKey: string, cls: ClassificationRef | null, cust: DemoCustomer): string {
   switch (teamKey) {
     case 'noc':
       if (cls?.rootKey === 'network') return rng.weighted([['priya', 0.7], ['arjun', 0.15], ['deepak', 0.15]]);
       if (isCloud(cls) || cls?.rootKey === 'virtualization' || cls?.categoryKey === 'managed_hosting__virtualization_incident') return rng.weighted([['deepak', 0.7], ['arjun', 0.3]]);
       return rng.weighted([['arjun', 0.6], ['priya', 0.15], ['deepak', 0.25]]);
+    case 'network':
+      return rng.weighted([['arvind', 0.55], ['priya', 0.35], ['rajesh', 0.1]]);
+    case 'network_security':
+      return rng.weighted([['kavya', 0.6], ['priya', 0.25], ['karan', 0.15]]);
+    case 'infra':
+      if (cls?.rootKey === 'virtualization' || cls?.categoryKey === 'managed_hosting__virtualization_incident') return rng.weighted([['deepak', 0.7], ['arjun', 0.3]]);
+      return rng.weighted([['arjun', 0.6], ['deepak', 0.4]]);
+    case 'storage':
+      return rng.weighted([['tarun', 0.6], ['arjun', 0.3], ['deepak', 0.1]]);
+    case 'database':
+      return rng.weighted([['nandini', 0.75], ['arjun', 0.25]]);
     case 'cloud':
-      return 'deepak';
+      return rng.weighted([['deepak', 0.6], ['tarun', 0.3], ['joseph', 0.1]]);
+    case 'm365':
+      return rng.weighted([['joseph', 0.7], ['meera', 0.3]]);
+    case 'sap':
+      return 'nandini';
+    case 'mft':
+      return 'joseph';
     case 'soc':
       return rng.weighted([['karan', 0.6], ['fatima', 0.4]]);
     case 'field':
@@ -203,8 +252,15 @@ function buildPlans(state: DemoState): Plan[] {
       const open = rng.chance(0.1);
       const anyHour = sourceKey === 'monitoring' || sourceKey === 'siem' || priorityKey === 'p1';
       const createdAt = sampleCreatedAt(rng, now, open, anyHour, worksWeekends);
-      let teamKey = isCloud(cls) ? 'cloud' : TEAM_OF_DOMAIN[t.domain]!;
-      if (teamKey === 'field' && !cust.fieldEngineerKeys.length) teamKey = 'noc';
+      let teamKey = teamFor(cls, 'incident', t.domain, cust);
+      // Monitoring alarms open on the NOC, as the PRTG integration's default team says (Q25: the NOC owns event management and
+      // first response). About half are fixed at first level by the NOC engineers; the rest are handed to the domain team when
+      // an engineer there picks them up, so the NOC queue and the domain queues both carry monitoring work.
+      let intakeTeamKey: string | null = null;
+      if (sourceKey === 'monitoring' && teamKey !== 'noc') {
+        if (rng.chance(0.55)) teamKey = 'noc';
+        else intakeTeamKey = 'noc';
+      }
       const outcome: Outcome = !open ? 'resolved' : rng.weighted([['new', 0.15], ['in_progress', 0.6], ['pending_customer', t.pendingVendor ? 0.1 : 0.2], ['pending_vendor', t.pendingVendor ? 0.15 : 0.05]]);
       const assigneeKey = outcome === 'new' ? null : assigneeFor(rng, teamKey, cls, cust);
       const creator: Actor = req.creator.kind === 'msp' && req.creator.key === '__assignee__' ? { kind: 'msp', key: assigneeKey ?? assigneeFor(rng, teamKey, cls, cust) } : req.creator;
@@ -213,7 +269,7 @@ function buildPlans(state: DemoState): Plan[] {
         key: `inc-${++seq}`, type: 'incident', cust, site: effectiveSite, ci, vars, incident: t,
         classification: cls, serviceKey: t.serviceKey,
         impactKey: t.impact, urgencyKey: urgency, priorityKey, sourceKey, creator,
-        requesterContactId: req.contactId, requesterUserId: req.userId, teamKey, assigneeKey, managerKey: MANAGER_OF_TEAM[teamKey]!,
+        requesterContactId: req.contactId, requesterUserId: req.userId, teamKey, intakeTeamKey, assigneeKey, managerKey: TEAM_MANAGERS[teamKey]!,
         assignedAtCreation: creator.kind === 'msp' && !!assigneeKey && rng.chance(0.65),
         createdAt, outcome, ...slaFlags(priorityKey), workNotes: rng.weighted([[0, 0.2], [1, 0.4], [2, 0.3], [3, 0.1]]), reopen: !open && rng.chance(0.06), customerComment: creator.kind === 'portal' && rng.chance(0.45),
         approvalDecision: null, changeStage: null, problemStage: null, title: t.title(vars),
@@ -246,7 +302,7 @@ function buildPlans(state: DemoState): Plan[] {
         key: `req-${++seq}`, type: 'request', cust, site, ci, vars, request: t,
         classification: null, serviceKey: t.serviceKey, impactKey: 'low', urgencyKey: 'medium', priorityKey: 'p4', sourceKey,
         creator: req.creator.kind === 'msp' && req.creator.key === '__assignee__' ? { kind: 'msp', key: 'rohan' } : req.creator, requesterContactId: req.contactId, requesterUserId: req.userId,
-        teamKey, assigneeKey, managerKey: MANAGER_OF_TEAM[teamKey]!, assignedAtCreation: false,
+        teamKey, intakeTeamKey: null, assigneeKey, managerKey: TEAM_MANAGERS[teamKey]!, assignedAtCreation: false,
         createdAt, outcome, responseMet: rng.chance(0.92), resolutionMet: rng.chance(0.94), workNotes: rng.weighted([[0, 0.3], [1, 0.5], [2, 0.2]]), reopen: false, customerComment: req.creator.kind === 'portal' && rng.chance(0.3),
         approvalDecision, changeStage: null, problemStage: null, title: t.title(vars),
       });
@@ -264,7 +320,8 @@ function buildPlans(state: DemoState): Plan[] {
       const open = rng.chance(0.3);
       const createdAt = sampleCreatedAt(rng, now, false, false, false);
       const cls = state.refs.classification(t.path);
-      const assigneeKey = assigneeFor(rng, 'noc', cls, cust);
+      const teamKey = teamFor(cls, 'problem', 'noc', cust);
+      const assigneeKey = assigneeFor(rng, teamKey, cls, cust);
       const vars = varsFor(rng, cust, effectiveSite, ci, cust.contacts.find((c) => c.isPrimary)!.name, createdAt);
       const problemStageFor = (isOpen: boolean): Plan['problemStage'] => {
         if (!isOpen) return 'resolved';
@@ -276,7 +333,7 @@ function buildPlans(state: DemoState): Plan[] {
       plans.push({
         key: `prb-${++seq}`, type: 'problem', cust, site: effectiveSite, ci, vars, problem: t,
         classification: cls, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: 'medium', priorityKey: 'p3', sourceKey: 'engineer',
-        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: null, requesterUserId: null, teamKey: 'noc', assigneeKey, managerKey: 'rajesh', assignedAtCreation: true,
+        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: null, requesterUserId: null, teamKey, intakeTeamKey: null, assigneeKey, managerKey: TEAM_MANAGERS[teamKey]!, assignedAtCreation: true,
         createdAt, outcome: open ? 'in_progress' : 'resolved', responseMet: true, resolutionMet: true, workNotes: 1, reopen: false, customerComment: false,
         approvalDecision: null, changeStage: null, problemStage: problemStageFor(open), title: t.title(vars),
       });
@@ -291,13 +348,14 @@ function buildPlans(state: DemoState): Plan[] {
       const open = rng.chance(0.3);
       const createdAt = sampleCreatedAt(rng, now, open, false, false);
       const cls = state.refs.classification(t.path);
-      const assigneeKey = assigneeFor(rng, isFieldWork(cls) ? 'field' : 'noc', cls, cust);
+      const teamKey = teamFor(cls, 'change', 'noc', cust);
+      const assigneeKey = assigneeFor(rng, teamKey, cls, cust);
       const stage: Plan['changeStage'] = open ? rng.weighted([['draft', 0.15], ['awaiting', 0.35], ['scheduled', 0.35], ['implementing', 0.15]]) : rng.weighted([['implemented', 0.82], ['failed', 0.08], ['rejected', 0.1]]);
       const vars = varsFor(rng, cust, effectiveSite, ci, cust.contacts.find((c) => c.isPrimary)!.name, createdAt);
       plans.push({
         key: `chg-${++seq}`, type: 'change', cust, site: effectiveSite, ci, vars, change: t,
         classification: cls, serviceKey: t.serviceKey, impactKey: 'medium', urgencyKey: t.changeType === 'emergency' ? 'high' : 'low', priorityKey: t.changeType === 'emergency' ? 'p2' : 'p4', sourceKey: 'engineer',
-        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: cust.contacts.find((c) => c.isPrimary)!.id, requesterUserId: null, teamKey: isFieldWork(cls) && cust.fieldEngineerKeys.length ? 'field' : 'noc', assigneeKey, managerKey: 'rajesh', assignedAtCreation: true,
+        creator: { kind: 'msp', key: assigneeKey }, requesterContactId: cust.contacts.find((c) => c.isPrimary)!.id, requesterUserId: null, teamKey, intakeTeamKey: null, assigneeKey, managerKey: TEAM_MANAGERS[teamKey]!, assignedAtCreation: true,
         createdAt, outcome: open ? 'in_progress' : 'resolved', responseMet: true, resolutionMet: true, workNotes: 1, reopen: false, customerComment: false,
         approvalDecision: null, changeStage: stage, problemStage: null, title: t.title(vars),
       });
@@ -514,7 +572,7 @@ class Runner {
       impactId: refs.option('ticket_impact', plan.impactKey),
       urgencyId: refs.option('ticket_urgency', plan.urgencyKey),
       sourceId: creatorIsPortal ? null : refs.option('ticket_source', plan.sourceKey),
-      assignedTeamId: creatorIsPortal ? null : refs.team(plan.teamKey),
+      assignedTeamId: creatorIsPortal ? null : refs.team(plan.intakeTeamKey ?? plan.teamKey),
       assigneeId: !creatorIsPortal && plan.assignedAtCreation && plan.assigneeKey ? user(state, plan.assigneeKey).id : null,
       requesterUserId: creatorIsPortal ? null : plan.requesterUserId,
       requesterContactId: plan.requesterContactId,

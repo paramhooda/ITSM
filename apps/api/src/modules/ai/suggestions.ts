@@ -327,7 +327,7 @@ export async function recommendAssignmentIn(ctx: Ctx, ticketId: string) {
   await assertFeature(ctx, 'assign');
   const { row, detail } = await readTicket(ctx, ticketId);
   if (isCustomerUser(ctx)) throw new ForbiddenError();
-  const rule = await evaluateAssignment(ctx.tx, { ticketType: row.type, categoryId: row.categoryId, serviceId: row.serviceId, customerId: row.customerId, priorityId: row.priorityId, domain: row.domain, sourceId: row.sourceId, contractTeamId: null });
+  const rule = await evaluateAssignment(ctx.tx, { ticketType: row.type, categoryId: row.categoryId, subcategoryId: row.subcategoryId, serviceId: row.serviceId, customerId: row.customerId, priorityId: row.priorityId, domain: row.domain, sourceId: row.sourceId, contractTeamId: null });
   // A request raised from a catalog item is fulfilled by the item's team: the owner is proposed within it.
   const [item] = row.catalogItemId ? await ctx.tx.select({ name: schema.catalogItems.name, teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(eq(schema.catalogItems.id, row.catalogItemId)).limit(1) : [];
   const itemTeamId = item?.teamId ?? null;
@@ -360,7 +360,8 @@ export async function recommendAssignmentIn(ctx: Ctx, ticketId: string) {
   const teams = await ctx.tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name }).from(schema.teams).where(eq(schema.teams.isActive, true));
   const teamOf = (id: string | null | undefined) => teams.find((t) => t.id === id) ?? null;
 
-  let teamId: string | null = itemTeamId ?? rule.teamId;
+  // The fallback team is the weakest signal: the owner team of the affected CI is proposed before it.
+  let teamId: string | null = itemTeamId ?? (rule.source === 'fallback' ? null : rule.teamId);
   let userId: string | null = itemTeamId ? null : rule.userId;
   const reasons: string[] = [];
   if (itemTeamId) reasons.push(`Fulfilment team of the catalog item "${item!.name}"`);
@@ -372,6 +373,10 @@ export async function recommendAssignmentIn(ctx: Ctx, ticketId: string) {
       teamId = ci.ownerTeamId;
       reasons.push(`Owner team of the affected CI ${detail.cis[0]!.name}`);
     }
+  }
+  if (!teamId && rule.source === 'fallback' && rule.teamId) {
+    teamId = rule.teamId;
+    reasons.push('No assignment rule, service default or contract team applies: the fallback team of the settings');
   }
   if (!userId) {
     const pool = rows.filter((r) => (r.sameCustomer > 0 || r.sameCategory > 0) && (!teamId || (r.teamIds ?? []).includes(teamId)));

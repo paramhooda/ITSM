@@ -19,6 +19,8 @@ import { listOccurrences } from '@/modules/pm/service';
 import { occurrenceListQuery } from '@/modules/pm/schemas';
 import { toDay, addDays } from '@/modules/reports/dates';
 import { AGE_ORDER } from '@/modules/reports/analytics';
+import { createRota } from '@/modules/oncall/service';
+import { withSetting } from './_settings';
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids = { adminId: '', customerA: '', customerB: '', siteA: '', siteB: '', siteInactive: '', nocService: '', socService: '', amcService: '', p1: '', p4: '', portalUserId: '', bareUserId: '', nocEngineerId: '' };
@@ -428,6 +430,44 @@ describe('dashboards', () => {
       expect(t.ageing.every((a) => a.count === 0)).toBe(true);
       expect(t.arrivals.week.cells.every((c) => c.value === 0)).toBe(true);
       expect(t.teams.some((x) => x.id === team!.id)).toBe(true);
+    } finally {
+      await withSystem((tx) => tx.delete(schema.teams).where(eq(schema.teams.id, team!.id)));
+    }
+  });
+
+  it('noc(): the team list follows dashboards.noc_team_types, so the cloud-typed and the firewall teams appear and a narrowed setting hides them', async () => {
+    const seeded = await withSystem((tx) => tx.select({ id: schema.teams.id, key: schema.teams.key, teamType: schema.teams.teamType }).from(schema.teams).where(inArray(schema.teams.key, ['cloud', 'network_security', 'soc'])));
+    const byKey = Object.fromEntries(seeded.map((t) => [t.key, t]));
+    expect(byKey.cloud?.teamType).toBe('cloud');
+    expect(byKey.network_security?.teamType).toBe('network');
+    const d = await asAdmin((ctx) => noc(ctx, { days: 7 }));
+    expect(d.teams.some((t) => t.id === byKey.cloud!.id && t.teamType === 'cloud')).toBe(true);
+    expect(d.teams.some((t) => t.id === byKey.network_security!.id)).toBe(true);
+    expect(d.teams.some((t) => t.id === byKey.soc!.id)).toBe(false);
+    await withSetting('dashboards.noc_team_types', ['noc'], async () => {
+      const narrowed = await asAdmin((ctx) => noc(ctx, { days: 7 }));
+      expect(narrowed.teams.some((t) => t.id === byKey.cloud!.id)).toBe(false);
+      expect(narrowed.teams.every((t) => t.teamType === 'noc')).toBe(true);
+    });
+    // An emptied setting falls back to the seed's list rather than blanking the dashboard.
+    await withSetting('dashboards.noc_team_types', [], async () => {
+      expect((await asAdmin((ctx) => noc(ctx, { days: 7 }))).teams.some((t) => t.id === byKey.cloud!.id)).toBe(true);
+    });
+  });
+
+  it('soc(): the on-call panel covers the team types of dashboards.soc_team_types, so a security-typed team with a rota appears', async () => {
+    const [team] = await withSystem((tx) => tx.insert(schema.teams).values({ key: `dash_sec_${suffix}`, name: `Dash security team ${suffix}`, teamType: 'security' }).returning());
+    await withSystem((tx) => tx.insert(schema.teamMembers).values({ teamId: team!.id, userId: ids.nocEngineerId }));
+    try {
+      await asAdmin((ctx) => createRota(ctx, { teamId: team!.id, name: `Primary ${suffix}`, startDate: addDays(today, -7), handoffTime: '00:00', timezone: 'Asia/Kolkata', participants: [ids.nocEngineerId] }));
+      const s = await asAdmin((ctx) => soc(ctx, { days: 7 }));
+      const mine = s.onCall.find((o) => o.teamId === team!.id);
+      expect(mine).toBeDefined();
+      expect(mine!.teamType).toBe('security');
+      expect(mine!.rotas.some((r) => r.userId === ids.nocEngineerId)).toBe(true);
+      // Typed as `security`, the team stays off the NOC's on-call panel whenever a NOC-typed team is on call.
+      const n = await asAdmin((ctx) => noc(ctx, { days: 7 }));
+      if (n.onCall.some((o) => ['noc', 'infrastructure', 'network', 'cloud'].includes(o.teamType))) expect(n.onCall.some((o) => o.teamId === team!.id)).toBe(false);
     } finally {
       await withSystem((tx) => tx.delete(schema.teams).where(eq(schema.teams.id, team!.id)));
     }

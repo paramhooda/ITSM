@@ -15,7 +15,7 @@ import { TICKET_TYPES } from '@itsm/shared';
 import * as approvalsSvc from '@/modules/tickets/approvals';
 import { portalStatusOf } from '@/modules/portal/service';
 import { plannedChangeBuckets, upcomingVisitCond, upcomingOccurrenceCond, occurrenceStandaloneCond, visitWindowCond, occurrenceWindowCond, visitDate, occurrenceDate, upcomingHorizon, PORTAL_UPCOMING_DAYS } from '@/modules/portal/upcoming';
-import { q, one, num, pct, asDate, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, AGE_BUCKET, TICKET_LIST_COLS, TICKET_LIST_COLS_STAFF, TICKET_LIST_JOINS, EMPTY, dailySeries, ticketFlowSeries, domainFlowSeries, arrivalsWeek, attentionByCustomer, accountCounts, clampDays, NOT_SOC_DOMAINS, sumOf, weightedOf, delta, toDay, addDays, daysBetween, METRIC_KEYS, type MetricKey, byClassificationRoot } from './common';
+import { q, one, num, pct, asDate, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, AGE_BUCKET, TICKET_LIST_COLS, TICKET_LIST_COLS_STAFF, TICKET_LIST_JOINS, EMPTY, dailySeries, ticketFlowSeries, domainFlowSeries, arrivalsWeek, attentionByCustomer, accountCounts, clampDays, NOT_SOC_DOMAINS, sumOf, weightedOf, delta, toDay, addDays, daysBetween, METRIC_KEYS, type MetricKey, byClassificationRoot, teamTypesFor, teamTypeList } from './common';
 import { nocTotals, socTotals, amcTotals, nocScope, socScope, amcScope } from './totals';
 import { deskSeries, openLoad } from './overview';
 
@@ -191,7 +191,9 @@ export async function noc(ctx: Ctx, opts: { days?: number; customerId?: string |
   const base = scope;
   const cust = EMPTY;
   const totals = await nocTotals(ctx, { customerId, teamId });
-  const teams = await q<Row>(ctx, sql`SELECT te.id, te.name, te.team_type FROM teams te WHERE te.is_active AND te.team_type IN ('noc', 'infrastructure', 'network') ORDER BY te.name`);
+  // The team types the NOC covers come from the setting `dashboards.noc_team_types`, so a new team type never vanishes from the dashboard.
+  const nocTypes = teamTypeList(await teamTypesFor(ctx, 'noc'));
+  const teams = await q<Row>(ctx, sql`SELECT te.id, te.name, te.team_type FROM teams te WHERE te.is_active AND te.team_type IN ${nocTypes} ORDER BY te.name`);
   const openIncidents = await q<Row>(ctx, sql`
     SELECT pr.id, coalesce(pr.label, 'No priority') AS label, pr.key, pr.color, coalesce(pr.level, 99) AS level, count(*)::int AS count, count(*) FILTER (WHERE ${BREACHED})::int AS breached
     FROM tickets t LEFT JOIN config_options pr ON pr.id = t.priority_id WHERE ${base} ${cust} AND t.type = 'incident' AND ${openCond()} GROUP BY pr.id, pr.label, pr.key, pr.color, pr.level ORDER BY level`);
@@ -223,9 +225,9 @@ export async function noc(ctx: Ctx, opts: { days?: number; customerId?: string |
     SELECT d.day::text AS day, count(e.id)::int AS count, count(e.id) FILTER (WHERE e.ticket_id IS NOT NULL)::int AS ticketed
     FROM d LEFT JOIN integration_events e ON e.received_at::date = d.day AND ${eventsWhere} AND e.received_at >= current_date - 6 GROUP BY d.day ORDER BY d.day`);
   const workload = await q<Row>(ctx, sql`
-    WITH ops AS (SELECT DISTINCT tm.user_id FROM team_members tm JOIN teams te ON te.id = tm.team_id WHERE te.team_type IN ('noc', 'infrastructure', 'network') AND te.is_active ${teamId ? sql`AND te.id = ${teamId}::uuid` : EMPTY})
+    WITH ops AS (SELECT DISTINCT tm.user_id FROM team_members tm JOIN teams te ON te.id = tm.team_id WHERE te.team_type IN ${nocTypes} AND te.is_active ${teamId ? sql`AND te.id = ${teamId}::uuid` : EMPTY})
     SELECT u.id, u.name, count(t.id)::int AS open, count(t.id) FILTER (WHERE pr.level <= 2)::int AS critical, count(t.id) FILTER (WHERE ${BREACHED})::int AS breached, count(t.id) FILTER (WHERE t.updated_at < now() - interval '24 hours')::int AS stale,
-      (SELECT string_agg(te.name, ', ' ORDER BY te.name) FROM team_members tm JOIN teams te ON te.id = tm.team_id WHERE tm.user_id = u.id AND te.team_type IN ('noc', 'infrastructure', 'network')) AS teams
+      (SELECT string_agg(te.name, ', ' ORDER BY te.name) FROM team_members tm JOIN teams te ON te.id = tm.team_id WHERE tm.user_id = u.id AND te.team_type IN ${nocTypes}) AS teams
     FROM users u LEFT JOIN tickets t ON t.assignee_id = u.id AND ${base} ${cust} AND ${openCond()} LEFT JOIN config_options pr ON pr.id = t.priority_id
     WHERE u.status = 'active' AND u.user_type = 'msp' AND (u.id IN (SELECT user_id FROM ops) OR (NOT EXISTS (SELECT 1 FROM ops) AND t.id IS NOT NULL))
     GROUP BY u.id, u.name ORDER BY open DESC, u.name LIMIT 25`);
@@ -243,7 +245,7 @@ export async function noc(ctx: Ctx, opts: { days?: number; customerId?: string |
   const timezone = await scopeTimezone(ctx, customerId);
   const ageing = await backlogAgeing(ctx, { customerId, domains: NOT_SOC_DOMAINS, teamId }, now);
   const arrivals = { timezone, week: await arrivalsWeek(ctx, sql`AND ${base} ${cust}`, { from, to: today, timezone }), pattern: { from, to: today, cells: await arrivalHeatmap(ctx, { customerId, from, to: today, timezone, domains: NOT_SOC_DOMAINS, teamId }) } };
-  const onCall = await onCallFor(ctx, ['noc', 'infrastructure', 'network']);
+  const onCall = await onCallFor(ctx, await teamTypesFor(ctx, 'noc'));
   const bucket = (r: Row) => ({ id: (r.id as string | null) ?? null, name: String(r.name), open: num(r.open), breached: num(r.breached), atRisk: num(r.at_risk) });
   // SLA compliance · Nd over the NOC's scope (every domain but security, the customer, the team): resolution clocks that ended in the period.
   const sla = await resolutionCompliance(ctx, { from, to: today, fence: sql`AND ${base} ${cust}` });
@@ -348,7 +350,7 @@ export async function soc(ctx: Ctx, opts: { days?: number; customerId?: string |
   const timezone = await scopeTimezone(ctx, customerId);
   const ageing = await backlogAgeing(ctx, { customerId, domains: ['soc'] }, now);
   const arrivals = { timezone, week: await arrivalsWeek(ctx, sql`AND ${base} ${cust}`, { from: from30, to: today, timezone }), pattern: { from: from30, to: today, cells: await arrivalHeatmap(ctx, { customerId, from: from30, to: today, timezone, domains: ['soc'] }) } };
-  const onCall = await onCallFor(ctx, ['soc', 'security']);
+  const onCall = await onCallFor(ctx, await teamTypesFor(ctx, 'soc'));
   // SLA compliance · Nd over the security domain: resolution clocks that ended in the period.
   const sla = await resolutionCompliance(ctx, { from: from30, to: today, fence: sql`AND ${base} ${cust}` });
   return {

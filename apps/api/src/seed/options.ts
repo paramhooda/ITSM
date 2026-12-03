@@ -369,14 +369,31 @@ export const PRIORITY_MATRIX: [string, string, string][] = [
   ['low', 'low', 'p4'],
 ];
 
-export const TEAM_SEEDS = [
-  { key: 'service_desk', name: 'Service Desk', teamType: 'service_desk', email: 'servicedesk@msp.local' },
-  { key: 'noc', name: 'Network Operations Center', teamType: 'noc', email: 'noc@msp.local' },
-  { key: 'soc', name: 'Security Operations Center', teamType: 'soc', email: 'soc@msp.local' },
-  { key: 'field', name: 'Field Services', teamType: 'field', email: 'field@msp.local' },
-  { key: 'infra', name: 'Infrastructure Team', teamType: 'infrastructure', email: 'infra@msp.local' },
-  { key: 'network', name: 'Network Team', teamType: 'network', email: 'network@msp.local' },
-  { key: 'cloud', name: 'Cloud Team', teamType: 'cloud', email: 'cloud@msp.local' },
+/**
+ * The thirteen default teams of an MSP & MSSP service provider (catalog defaults
+ * batch, commit 3; plan section 3.5): the operations centres, the Service Desk and
+ * one team per technology domain the request master's 25 assignment groups fold
+ * into (`seed/catalog/data/teams-map.json`). Inserted if missing by key, never
+ * updated; `renamedFrom` lists the seed names an earlier release shipped, renamed
+ * once by the stamp `team_names_v1` while the row still carries one of them. The
+ * Network Security & Firewall Team is typed `network`, not `security`: its tickets
+ * carry the NOC domain, so it belongs on the NOC dashboard with the other network
+ * engineers (D10). Deleting a seeded team deactivates it (`iam/service.ts`).
+ */
+export const TEAM_SEEDS: { key: string; name: string; teamType: string; email: string; description: string; renamedFrom?: string[] }[] = [
+  { key: 'service_desk', name: 'Service Desk', teamType: 'service_desk', email: 'servicedesk@msp.local', description: 'First line for customers: End User Computing incidents and the workplace requests, ITSM Administration requests and changes, the commercial-first change activities (licences, links, onboarding, subscriptions) and every incident or request no rule, service or contract routes elsewhere.' },
+  { key: 'noc', name: 'Network Operations Center', teamType: 'noc', email: 'noc@msp.local', description: 'Monitoring, event management and 24x7 first response: Monitoring & Tooling incidents, monitoring requests and changes, and the tickets the monitoring integration raises. Network and server work is owned by the Network and Server & Virtualization teams.' },
+  { key: 'network', name: 'Network Team', teamType: 'network', email: 'network@msp.local', description: 'LAN, WAN, wireless, routing and load balancing: Network incidents other than firewall and VPN, the Network Operations, Wireless Network and Network / ADC requests, and Network changes other than firewall and IDS & DDoS.' },
+  { key: 'network_security', name: 'Network Security & Firewall Team', teamType: 'network', email: 'network-security@msp.local', description: 'Perimeter security on the network: Firewall and VPN incidents, Firewall and IDS & DDoS requests and changes. Typed as a network team so it sits with the other network engineers on the NOC dashboard.' },
+  { key: 'soc', name: 'Security Operations Center', teamType: 'soc', email: 'soc@msp.local', description: 'Security monitoring and response: Security SOC and Vulnerability Management incidents, the SOC, Endpoint Security and Vulnerability Management requests and changes, and the tickets the SIEM integration raises.' },
+  { key: 'infra', name: 'Server & Virtualization Team', teamType: 'infrastructure', email: 'infra@msp.local', description: 'Servers, hypervisors, identity and core infrastructure services: Managed Hosting incidents other than storage, the Server Infrastructure, Identity / Active Directory, Infrastructure Services and Virtualization requests, and Server and Virtualization changes.', renamedFrom: ['Infrastructure Team'] },
+  { key: 'storage', name: 'Storage, Backup & DR Team', teamType: 'infrastructure', email: 'storage@msp.local', description: 'Storage arrays, backup platforms and disaster recovery: Managed Hosting storage incidents, Backup & Recovery and Disaster Recovery incidents, and the Storage, Backup and Disaster Recovery requests and changes.' },
+  { key: 'database', name: 'Database Team', teamType: 'infrastructure', email: 'database@msp.local', description: 'Database administration: Database incidents, requests and changes.' },
+  { key: 'cloud', name: 'Cloud Services Team', teamType: 'cloud', email: 'cloud@msp.local', description: 'Public cloud platforms: Azure Cloud and AWS Cloud incidents, the Cloud Services requests and Public Cloud changes. Distributor portal, licensing and account operations requests go to the Service Desk as the commercial intake.', renamedFrom: ['Cloud Team'] },
+  { key: 'm365', name: 'Microsoft 365 & Collaboration Team', teamType: 'cloud', email: 'm365@msp.local', description: 'Microsoft 365 and collaboration workloads: Microsoft 365 incidents, requests and changes.' },
+  { key: 'sap', name: 'SAP Basis Team', teamType: 'infrastructure', email: 'sap@msp.local', description: 'SAP Basis administration: SAP Basis requests and changes (the incident master has no SAP area; add catalogs under a root to route incidents here).' },
+  { key: 'mft', name: 'Managed File Transfer Team', teamType: 'infrastructure', email: 'mft@msp.local', description: 'Managed file transfer platforms: Managed File Transfer incidents and the MFT Services requests and changes.' },
+  { key: 'field', name: 'DC Facilities & Field Services', teamType: 'field', email: 'field@msp.local', description: 'Data centre facilities, power and hardware, and on-site engineering: DC & Colocation incidents, the DC Facilities, Power & Electrical and Hardware requests and changes, the AMC & Field Service root and preventive-maintenance visits.', renamedFrom: ['Field Services'] },
 ];
 
 export const CI_TYPE_SEEDS = [

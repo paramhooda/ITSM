@@ -142,7 +142,7 @@ export const assignmentRules = pgTable('assignment_rules', {
   id: id(),
   name: text('name').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),
-  /** { ticketType, categoryIds, serviceIds, customerIds, priorityIds, domain, source } */
+  /** { ticketTypes, categoryIds, subcategoryIds (classification leaves), serviceIds, customerIds, priorityIds, domains, sourceIds }; every list is optional and a rule matches when every given list holds the ticket's value */
   conditions: jsonb('conditions').$type<Record<string, unknown>>().notNull().default({}),
   teamId: uuid('team_id'),
   userId: uuid('user_id'),

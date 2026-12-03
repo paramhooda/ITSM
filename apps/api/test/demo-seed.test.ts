@@ -94,6 +94,45 @@ describe('demo dataset', () => {
     expect(await count('users', "where whatsapp_verified_at is not null and preferences -> 'notifications' <> '{}'::jsonb")).toBeGreaterThanOrEqual(6);
   });
 
+  it('staffs the thirteen teams: every team has a lead, every team that carries tickets has three members, the six shift teams have rotas and the handovers name three teams', async () => {
+    // 18 original staff plus the five leads of the per-domain teams (Network, Network Security & Firewall, Storage/Backup/DR, Database, Microsoft 365).
+    expect(await count('users', "where user_type = 'msp' and email like '%@msp.local' and email <> 'admin@msp.local'")).toBeGreaterThanOrEqual(23);
+    const teams = await withSystem(async (tx) => (await tx.execute(sql`
+      select te.key, te.is_active as active, te.manager_user_id is not null as managed,
+        (select count(*)::int from team_members m where m.team_id = te.id) as members,
+        (select count(*)::int from team_members m where m.team_id = te.id and m.is_lead) as leads,
+        (select count(*)::int from tickets t where t.assigned_team_id = te.id) as tickets,
+        (select count(*)::int from oncall_rotas r where r.team_id = te.id and r.is_active) as rotas,
+        (select count(*)::int from team_shifts s where s.team_id = te.id) as shifts
+      from teams te order by te.key`)).rows as { key: string; active: boolean; managed: boolean; members: number; leads: number; tickets: number; rotas: number; shifts: number }[]);
+    expect(teams.map((t) => t.key).sort()).toEqual(['cloud', 'database', 'field', 'infra', 'm365', 'mft', 'network', 'network_security', 'noc', 'sap', 'service_desk', 'soc', 'storage']);
+    for (const t of teams) {
+      expect(t.active, t.key).toBe(true);
+      expect(t.managed, `${t.key} has a manager`).toBe(true);
+      expect(t.members, `${t.key} has a member`).toBeGreaterThanOrEqual(1);
+      expect(t.leads, `${t.key} has one lead`).toBe(1);
+      if (t.tickets) expect(t.members, `${t.key} carries ${t.tickets} tickets and needs a lead and two engineers`).toBeGreaterThanOrEqual(3);
+      if (t.shifts) expect(t.rotas, `${t.key} runs shifts and has an on-call rota`).toBeGreaterThanOrEqual(1);
+    }
+    // The per-domain routing shows in the data: network, firewall, hosting, storage, database, cloud and collaboration work each sit on their team.
+    const tickets = Object.fromEntries(teams.map((t) => [t.key, t.tickets]));
+    for (const key of ['network', 'network_security', 'infra', 'storage', 'database', 'cloud', 'm365', 'soc', 'field', 'service_desk', 'noc']) expect(tickets[key], key).toBeGreaterThan(0);
+    // Monitoring alarms open on the NOC (the integration's default team) and are handed over when an engineer picks them up: the ones nobody has taken yet still sit there.
+    expect(await count('tickets t join config_options so on so.id = t.source_id join config_options st on st.id = t.status_id join teams te on te.id = t.assigned_team_id', "where so.key = 'monitoring' and st.status_category = 'new' and te.key <> 'noc'")).toBe(0);
+    expect(await count('tickets t join config_options so on so.id = t.source_id join teams te on te.id = t.assigned_team_id', "where so.key = 'monitoring' and te.key = 'noc'")).toBeGreaterThan(0);
+    // Every ticket sits on an active team (the four standard changes included); a firewall incident is never on the Network team, a storage incident never on Server & Virtualization.
+    expect(await count('tickets', 'where assigned_team_id is null')).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id join teams te on te.id = t.assigned_team_id', "where t.type = 'incident' and c.key in ('network__firewall_incident', 'network__vpn_incident') and te.key not in ('network_security', 'noc')")).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id join teams te on te.id = t.assigned_team_id', "where t.type = 'incident' and c.key = 'managed_hosting__storage_incident' and te.key not in ('storage', 'noc')")).toBe(0);
+    // On-call: a rota per shift team plus the NOC escalation, one cover override, two escalation policies set as team defaults.
+    expect(await count('oncall_rotas', 'where is_active')).toBeGreaterThanOrEqual(7);
+    expect(await count('oncall_rota_participants')).toBeGreaterThanOrEqual(12);
+    expect(await count('oncall_overrides')).toBeGreaterThanOrEqual(1);
+    expect(await count('oncall_escalation_policies', 'where is_active')).toBeGreaterThanOrEqual(2);
+    expect(await count('teams', 'where escalation_policy_id is not null')).toBeGreaterThanOrEqual(8);
+    expect(await count('shift_handovers h join teams te on te.id = h.team_id', "where te.key in ('noc', 'soc', 'network') and h.status in ('final', 'acknowledged')")).toBe(3);
+  });
+
   it('keeps every customer-scoped row inside its parent customer', async () => {
     const mismatches = await withSystem(async (tx) => {
       const q = async (s: string) => Number(((await tx.execute(sql.raw(s))).rows[0] as { n: number }).n);

@@ -124,9 +124,10 @@ export default async function routes(app: FastifyInstance) {
     await svc.setTeamMembers(ctx, (req.params as { id: string }).id, (req.body as { members: { userId: string; isLead?: boolean }[] }).members);
     return { ok: true };
   }));
+  // A seeded or referenced team is deactivated, not deleted: the response carries `deactivated` and the reasons for the page to show.
   r.delete('/iam/teams/:id', { preHandler: app.auth('admin:users'), schema: { tags: ['iam'], params: idParam } }, h(async (ctx, req) => {
-    await svc.deleteTeam(ctx, (req.params as { id: string }).id);
-    return { ok: true };
+    const result = await svc.deleteTeam(ctx, (req.params as { id: string }).id);
+    return { ok: true, ...result };
   }));
 
   // ---- API keys

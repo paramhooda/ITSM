@@ -273,6 +273,103 @@ The request master's `Fulfillment Class` column (F1 80, F2 232, F3 185, F4 1 of 
 | `f3` | F3 · 5 business days | `{ days: 5 }` | 2,700 working minutes on the business calendar; 5 calendar days on a 24x7 policy |
 | `f4` | F4 · 10 business days / agreed date | `{ days: 10, agreedDate: true }` | 5,400 working minutes on the business calendar; the ticket says "or agreed date" wherever the target is shown |
 
+## Teams and routing (the teams commit)
+
+Thirteen teams load on every start, inserted when missing by `teams.key` and never updated afterwards; the plan's per-domain operating model (Q5, Q17, Q25). Seven keys existed before this release (`service_desk`, `noc`, `network`, `soc`, `infra`, `cloud`, `field`; the last three renamed once by the stamp `team_names_v1` while they still carry the old seed name) and six are new. Type, mailbox and description are editable on Administration → Teams; a default team, or one that members, tickets, rules, catalog items, services or contract services reference, is deactivated instead of deleted, so it never resurrects with its members, shifts and rotas lost. The Network Security & Firewall team is typed `network`, not `security`, so it sits with the other network engineers on the NOC dashboard (`dashboards.noc_team_types`) and never on the SOC one.
+
+| Key | Team | Type | Mailbox | What routes there |
+|---|---|---|---|---|
+| `service_desk` | Service Desk | `service_desk` | `servicedesk@msp.local` | First line for customers: End User Computing incidents and the workplace requests, ITSM Administration requests and changes, the commercial-first change activities (licences, links, onboarding, subscriptions) and every incident or request no rule, service or contract routes elsewhere. |
+| `noc` | Network Operations Center | `noc` | `noc@msp.local` | Monitoring, event management and 24x7 first response: Monitoring & Tooling incidents, monitoring requests and changes, and the tickets the monitoring integration raises. Network and server work is owned by the Network and Server & Virtualization teams. |
+| `network` | Network Team | `network` | `network@msp.local` | LAN, WAN, wireless, routing and load balancing: Network incidents other than firewall and VPN, the Network Operations, Wireless Network and Network / ADC requests, and Network changes other than firewall and IDS & DDoS. |
+| `network_security` | Network Security & Firewall Team | `network` | `network-security@msp.local` | Perimeter security on the network: Firewall and VPN incidents, Firewall and IDS & DDoS requests and changes. Typed as a network team so it sits with the other network engineers on the NOC dashboard. |
+| `soc` | Security Operations Center | `soc` | `soc@msp.local` | Security monitoring and response: Security SOC and Vulnerability Management incidents, the SOC, Endpoint Security and Vulnerability Management requests and changes, and the tickets the SIEM integration raises. |
+| `infra` | Server & Virtualization Team | `infrastructure` | `infra@msp.local` | Servers, hypervisors, identity and core infrastructure services: Managed Hosting incidents other than storage, the Server Infrastructure, Identity / Active Directory, Infrastructure Services and Virtualization requests, and Server and Virtualization changes. |
+| `storage` | Storage, Backup & DR Team | `infrastructure` | `storage@msp.local` | Storage arrays, backup platforms and disaster recovery: Managed Hosting storage incidents, Backup & Recovery and Disaster Recovery incidents, and the Storage, Backup and Disaster Recovery requests and changes. |
+| `database` | Database Team | `infrastructure` | `database@msp.local` | Database administration: Database incidents, requests and changes. |
+| `cloud` | Cloud Services Team | `cloud` | `cloud@msp.local` | Public cloud platforms: Azure Cloud and AWS Cloud incidents, the Cloud Services requests and Public Cloud changes. Distributor portal, licensing and account operations requests go to the Service Desk as the commercial intake. |
+| `m365` | Microsoft 365 & Collaboration Team | `cloud` | `m365@msp.local` | Microsoft 365 and collaboration workloads: Microsoft 365 incidents, requests and changes. |
+| `sap` | SAP Basis Team | `infrastructure` | `sap@msp.local` | SAP Basis administration: SAP Basis requests and changes (the incident master has no SAP area; add catalogs under a root to route incidents here). |
+| `mft` | Managed File Transfer Team | `infrastructure` | `mft@msp.local` | Managed file transfer platforms: Managed File Transfer incidents and the MFT Services requests and changes. |
+| `field` | DC Facilities & Field Services | `field` | `field@msp.local` | Data centre facilities, power and hardware, and on-site engineering: DC & Colocation incidents, the DC Facilities, Power & Electrical and Hardware requests and changes, the AMC & Field Service root and preventive-maintenance visits. |
+
+### The request master's assignment groups
+
+The 25 assignment groups of the request master fold onto the 13 teams as below; the catalog commit writes the team onto every request item and keeps the original group on the item as its source group. *Cloud Licensing / Account Operations Team* goes to the Service Desk as the commercial intake (Q6, amended by the owner), not to the cloud engineers.
+
+| Assignment group | Team |
+|---|---|
+| Microsoft 365 Team | Microsoft 365 & Collaboration Team (`m365`) |
+| Network Operations Team | Network Team (`network`) |
+| Wireless Network Team | Network Team (`network`) |
+| Network / ADC Team | Network Team (`network`) |
+| Network Security / Firewall Team | Network Security & Firewall Team (`network_security`) |
+| Network Security Team | Network Security & Firewall Team (`network_security`) |
+| SOC Team | Security Operations Center (`soc`) |
+| Endpoint Security Team | Security Operations Center (`soc`) |
+| Vulnerability Management Team | Security Operations Center (`soc`) |
+| Datacenter Facilities Team | DC Facilities & Field Services (`field`) |
+| Datacenter Hardware Team | DC Facilities & Field Services (`field`) |
+| Cloud Services Team | Cloud Services Team (`cloud`) |
+| Cloud Licensing / Account Operations Team | Service Desk (`service_desk`) |
+| SAP Basis Team | SAP Basis Team (`sap`) |
+| Server Infrastructure Team | Server & Virtualization Team (`infra`) |
+| Identity / Active Directory Team | Server & Virtualization Team (`infra`) |
+| Infrastructure Services Team | Server & Virtualization Team (`infra`) |
+| Virtualization Team | Server & Virtualization Team (`infra`) |
+| Backup Operations Team | Storage, Backup & DR Team (`storage`) |
+| Storage Team | Storage, Backup & DR Team (`storage`) |
+| Disaster Recovery Team | Storage, Backup & DR Team (`storage`) |
+| MFT Services Team | Managed File Transfer Team (`mft`) |
+| ITSM Administration Team | Service Desk (`service_desk`) |
+| Database Team | Database Team (`database`) |
+| Monitoring / NOC Team | Network Operations Center (`noc`) |
+
+### The routing rules
+
+38 assignment rules are seeded **once**, under the stamp `assignment_rules_v1`, in the order below (after any rule the installation already holds), named by scope only because the team is a column on Administration → Assignment rules and a re-routed rule's name must never lie. Incidents and problems take one rule per service area with two overrides sorted before their root (Firewall and VPN incidents to Network Security & Firewall, Managed Hosting storage incidents to Storage, Backup & DR); changes take one rule per main with the Firewall / IDS & DDoS override and, first of all, the 28 commercial-first activities routed to the Service Desk through the `subcategoryIds` condition (Q24). After the first start an administrator renames, reorders, re-routes or deletes them freely and nothing comes back. Requests follow the catalog item's team (`tickets.request_routing`); what no rule, service or contract routes lands on the fallback team of `tickets.fallback_team_key` for the ticket types in `tickets.fallback_ticket_types` (incidents and requests by default).
+
+| # | Rule | Team | Ticket types | Scope |
+|---|---|---|---|---|
+| 1 | Incidents · End User Computing | Service Desk (`service_desk`) | incident, problem | 8 catalogs |
+| 2 | Incidents · Monitoring & Tooling | Network Operations Center (`noc`) | incident, problem | 5 catalogs |
+| 3 | Incidents · Network › Firewall, VPN | Network Security & Firewall Team (`network_security`) | incident, problem | 2 catalogs |
+| 4 | Incidents · Network | Network Team (`network`) | incident, problem | 11 catalogs |
+| 5 | Incidents · Security SOC | Security Operations Center (`soc`) | incident, problem | 6 catalogs |
+| 6 | Incidents · Vulnerability Management | Security Operations Center (`soc`) | incident, problem | 1 catalog |
+| 7 | Incidents · Managed Hosting › Storage | Storage, Backup & DR Team (`storage`) | incident, problem | 1 catalog |
+| 8 | Incidents · Managed Hosting | Server & Virtualization Team (`infra`) | incident, problem | 9 catalogs |
+| 9 | Incidents · Backup & Recovery | Storage, Backup & DR Team (`storage`) | incident, problem | 4 catalogs |
+| 10 | Incidents · Disaster Recovery | Storage, Backup & DR Team (`storage`) | incident, problem | 1 catalog |
+| 11 | Incidents · Database | Database Team (`database`) | incident, problem | 1 catalog |
+| 12 | Incidents · Azure Cloud | Cloud Services Team (`cloud`) | incident, problem | 8 catalogs |
+| 13 | Incidents · AWS Cloud | Cloud Services Team (`cloud`) | incident, problem | 8 catalogs |
+| 14 | Incidents · Microsoft 365 | Microsoft 365 & Collaboration Team (`m365`) | incident, problem | 5 catalogs |
+| 15 | Incidents · Managed File Transfer | Managed File Transfer Team (`mft`) | incident, problem | 7 catalogs |
+| 16 | Incidents · DC & Colocation | DC Facilities & Field Services (`field`) | incident, problem | 6 catalogs |
+| 17 | Incidents · AMC & Field Service | DC Facilities & Field Services (`field`) | incident, problem | 8 catalogs |
+| 18 | Changes · Commercial-first activities | Service Desk (`service_desk`) | change | 28 change activities |
+| 19 | Changes · Network › Firewall, IDS & DDoS | Network Security & Firewall Team (`network_security`) | change | 2 subs |
+| 20 | Changes · Network | Network Team (`network`) | change | 9 subs |
+| 21 | Changes · Monitoring & Tooling | Network Operations Center (`noc`) | change | 3 subs |
+| 22 | Changes · Server | Server & Virtualization Team (`infra`) | change | 7 subs |
+| 23 | Changes · Virtualization | Server & Virtualization Team (`infra`) | change | 5 subs |
+| 24 | Changes · Storage | Storage, Backup & DR Team (`storage`) | change | 8 subs |
+| 25 | Changes · Backup & Recovery | Storage, Backup & DR Team (`storage`) | change | 6 subs |
+| 26 | Changes · Disaster Recovery | Storage, Backup & DR Team (`storage`) | change | 4 subs |
+| 27 | Changes · Database | Database Team (`database`) | change | 6 subs |
+| 28 | Changes · Hardware | DC Facilities & Field Services (`field`) | change | 7 subs |
+| 29 | Changes · Power & Electrical | DC Facilities & Field Services (`field`) | change | 6 subs |
+| 30 | Changes · DC Facilities | DC Facilities & Field Services (`field`) | change | 4 subs |
+| 31 | Changes · Public Cloud | Cloud Services Team (`cloud`) | change | 3 subs |
+| 32 | Changes · Microsoft 365 | Microsoft 365 & Collaboration Team (`m365`) | change | 3 subs |
+| 33 | Changes · Managed File Transfer | Managed File Transfer Team (`mft`) | change | 3 subs |
+| 34 | Changes · Security SOC | Security Operations Center (`soc`) | change | 5 subs |
+| 35 | Changes · Endpoint Security | Security Operations Center (`soc`) | change | 4 subs |
+| 36 | Changes · Vulnerability Management | Security Operations Center (`soc`) | change | 2 subs |
+| 37 | Changes · ITSM Administration | Service Desk (`service_desk`) | change | 4 subs |
+| 38 | Changes · SAP Basis | SAP Basis Team (`sap`) | change | 11 subs |
+
 ## A note for reviewers on product names
 
 The data files name the owner's own products and platforms (Microsoft 365, AWS, Azure, GoAnywhere MFT, PRTG, Fortra) because the masters do. The repository rule "no model or vendor names" is the list of AI providers; the catalog data is not a violation of it.

@@ -1,5 +1,5 @@
-import { inArray } from 'drizzle-orm';
-import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TRANSITION_PROFILE_KEYS, type PendingReasonMode, type RejectedChangeMode, type RejectionNoteMode, type TransitionProfile } from '@itsm/shared';
+import { eq, inArray } from 'drizzle-orm';
+import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, REQUEST_ROUTING_MODES, TRANSITION_PROFILE_KEYS, type PendingReasonMode, type RejectedChangeMode, type RejectionNoteMode, type RequestRouting, type TransitionProfile } from '@itsm/shared';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 
@@ -85,4 +85,15 @@ export function rejectionNoteRequired(settings: Pick<LifecycleSettings, 'rejecti
     default:
       return customerUser;
   }
+}
+
+/** The two ways a request raised from a catalog item is routed (`tickets.request_routing`); the list lives in the shared package so the Settings page offers the same choices. */
+export { REQUEST_ROUTING_MODES, type RequestRouting } from '@itsm/shared';
+export const REQUEST_ROUTING_KEY = 'tickets.request_routing';
+
+/** `item_team_first` (the default): the item's fulfilment team before the assignment rules; `rules_first`: the rules first, the item's team when none matches. */
+export async function loadRequestRouting(tx: Tx): Promise<RequestRouting> {
+  const [row] = await tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, REQUEST_ROUTING_KEY)).limit(1);
+  const v = row?.value;
+  return typeof v === 'string' && (REQUEST_ROUTING_MODES as readonly string[]).includes(v) ? (v as RequestRouting) : 'item_team_first';
 }

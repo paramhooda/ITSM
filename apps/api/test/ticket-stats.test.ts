@@ -125,8 +125,9 @@ describe('ticket stats', () => {
     expect(s.byStatus[0]).toMatchObject({ category: 'new', count: 3 });
     expect(typeof s.byStatus[0]?.id).toBe('string');
 
+    // t1 was raised on the Service Desk; t3, raised with no team, service or rule, landed there through the fallback team of the settings.
     const teams = Object.fromEntries(s.byTeam.map((t) => [t.id ?? 'none', t]));
-    expect(teams[ids.serviceDesk]?.count).toBe(1);
+    expect(teams[ids.serviceDesk]?.count).toBe(2);
     expect(teams[ids.noc]?.count).toBe(1);
     expect(s.byTeam.reduce((n, t) => n + t.count, 0)).toBe(3);
     expect(s.byTeam.every((t) => typeof t.breached === 'number' && typeof t.label === 'string')).toBe(true);
@@ -241,7 +242,7 @@ describe('ticket stats', () => {
     expect(await c({ domain: 'noc' })).toBe(2);
     expect(await c({ domain: 'noc,general' })).toBe(3);
     expect(await c({ domain: 'general,amc,service_desk' })).toBe(1);
-    expect(await c({ teamId: `${ids.serviceDesk},${ids.noc}` })).toBe(2);
+    expect(await c({ teamId: `${ids.serviceDesk},${ids.noc}` })).toBe(3);
     expect(await c({ teamId: ids.noc })).toBe(1);
     expect(await c({ securitySeverityId: `${ids.p1},${ids.p4}` })).toBe(0);
   });

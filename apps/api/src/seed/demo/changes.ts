@@ -69,10 +69,10 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   };
   const scheduledStatus = state.refs.option('ticket_status', 'scheduled');
   const standard = [
-    { customerKey: 'abc', template: 'fw_patch', start: atIst(addDays(now, 3), 22, 0), minutes: 90, ciType: 'firewall', assignee: 'priya' },
-    { customerKey: 'northwind', template: 'server_patching', start: atIst(addDays(now, 5), 23, 0), minutes: 120, ciType: 'server', assignee: 'deepak' },
-    { customerKey: 'sterling', template: 'cert_renewal', start: atIst(addDays(now, 2), 21, 0), minutes: 60, ciType: 'application', assignee: 'arjun' },
-    { customerKey: 'apex', template: 'switch_port_change', start: atIst(addDays(now, 1), 19, 0), minutes: 45, ciType: 'network_switch', assignee: 'priya' },
+    { customerKey: 'abc', template: 'fw_patch', start: atIst(addDays(now, 3), 22, 0), minutes: 90, ciType: 'firewall', teamKey: 'network_security', assignee: 'priya' },
+    { customerKey: 'northwind', template: 'server_patching', start: atIst(addDays(now, 5), 23, 0), minutes: 120, ciType: 'server', teamKey: 'infra', assignee: 'deepak' },
+    { customerKey: 'sterling', template: 'cert_renewal', start: atIst(addDays(now, 2), 21, 0), minutes: 60, ciType: 'application', teamKey: 'infra', assignee: 'arjun' },
+    { customerKey: 'apex', template: 'switch_port_change', start: atIst(addDays(now, 1), 19, 0), minutes: 45, ciType: 'network_switch', teamKey: 'network', assignee: 'priya' },
   ];
   for (const s of standard) {
     const cust = customer(state, s.customerKey);
@@ -85,6 +85,8 @@ export async function seedChanges(state: DemoState, tx: Tx) {
       title: `${tpl.titleTemplate ?? tpl.name} – ${cust.name}`,
       changeTemplateId: tpl.id,
       primaryCiId: ci?.id ?? null,
+      // The implementing team as the routing rules would pick it (firewall work to Network Security & Firewall, servers to Server & Virtualization, switches to the Network team); the assignee is one of its members.
+      assignedTeamId: state.refs.team(s.teamKey),
       assigneeId: user(state, s.assignee).id,
       requesterUserId: user(state, 'rajesh').id,
       change: { scheduledStart: s.start, scheduledEnd: addMinutes(s.start, s.minutes) },

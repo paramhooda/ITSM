@@ -1,7 +1,8 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { sql, eq, type SQL } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import { DOMAINS } from '@itsm/shared';
 import type { Ctx } from '@/core/context';
+import { schema } from '@/db/client';
 import { toDay, addDays, daysBetween, isValidTimezone } from '@/modules/reports/dates';
 import { slaPredicates } from '@/modules/sla/predicates';
 import { resolutionComplianceByCustomer } from '@/modules/sla/compliance';
@@ -22,6 +23,28 @@ export const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v
 export const asDate = (v: unknown): Date | null => (v === null || v === undefined ? null : v instanceof Date ? v : new Date(String(v).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00')));
 export const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : null);
 export const isCustomerUser = (ctx: Ctx) => ctx.user.userType === 'customer';
+
+/** The team types each operations dashboard covers: settings, with the values the seed ships when the row is missing or emptied. */
+export const DASHBOARD_TEAM_TYPES = {
+  noc: { key: 'dashboards.noc_team_types', default: ['noc', 'infrastructure', 'network', 'cloud'] },
+  soc: { key: 'dashboards.soc_team_types', default: ['soc', 'security'] },
+} as const;
+
+/**
+ * The team types the NOC or SOC dashboard, its team filter, its on-call panel and
+ * the matching manager briefing cover, from `dashboards.noc_team_types` or
+ * `dashboards.soc_team_types`; the seed's list when the setting is missing or
+ * holds no type, so a dashboard never goes blank.
+ */
+export async function teamTypesFor(ctx: Ctx, kind: 'noc' | 'soc'): Promise<string[]> {
+  const def = DASHBOARD_TEAM_TYPES[kind];
+  const [row] = await ctx.tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, def.key)).limit(1);
+  const types = Array.isArray(row?.value) ? [...new Set(row.value.map((v) => String(v).trim()).filter(Boolean))] : [];
+  return types.length ? types : [...def.default];
+}
+
+/** `IN ('noc', 'network', …)` over a list of team types. */
+export const teamTypeList = (types: string[]) => sql`(${sql.join(types.map((t) => sql`${t}`), sql`, `)})`;
 
 export const OPEN_STATUS = sql`(SELECT id FROM config_options WHERE type = 'ticket_status' AND status_category IN ('new', 'open', 'pending'))`;
 export const openCond = (col: SQL = sql`t.status_id`) => sql`${col} IN ${OPEN_STATUS}`;

@@ -3,7 +3,8 @@ import { eq, and, inArray, sql, ilike, or, desc, asc, isNull, getTableColumns } 
 import { ALL_PERMISSIONS, ALL_NAV_AREAS, PERMISSION_MODULES, PERMISSIONS, type Permission } from '@itsm/shared';
 import type { Ctx } from '@/core/context';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import { schema } from '@/db/client';
+import { schema, type Tx } from '@/db/client';
+import { TEAM_SEEDS } from '@/seed/options';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
 import { hashPassword, randomToken, sha256 } from '@/lib/crypto';
 import { invalidatePrincipal } from '@/core/principal';
@@ -345,7 +346,8 @@ export async function listTeams(ctx: Ctx) {
     .select({ teamId: schema.teamMembers.teamId, userId: schema.users.id, name: schema.users.name, email: schema.users.email, isLead: schema.teamMembers.isLead, status: schema.users.status })
     .from(schema.teamMembers)
     .innerJoin(schema.users, eq(schema.users.id, schema.teamMembers.userId));
-  return teams.map((t) => ({ ...t, members: members.filter((m) => m.teamId === t.id).map(({ teamId: _t, ...m }) => m) }));
+  // `isDefault`: a team the platform ships, which Delete deactivates (the Teams page words the confirmation by it).
+  return teams.map((t) => ({ ...t, isDefault: isDefaultTeam(t.key), members: members.filter((m) => m.teamId === t.id).map(({ teamId: _t, ...m }) => m) }));
 }
 
 export async function createTeam(ctx: Ctx, input: { key: string; name: string; description?: string; teamType?: string; email?: string; managerUserId?: string | null; escalationPolicyId?: string | null }) {
@@ -372,11 +374,84 @@ export async function setTeamMembers(ctx: Ctx, teamId: string, members: { userId
   await ctx.audit({ entityType: 'team', entityId: teamId, entityLabel: team.name, action: 'members.update', changes: { members: { old: before.map((b) => b.userId), new: members.map((m) => m.userId) } } });
 }
 
-export async function deleteTeam(ctx: Ctx, id: string) {
+/**
+ * What still points at a team: the counts that turn a delete into a deactivation
+ * (and the Teams page's explanation). Every table that carries a team id is
+ * counted, the cascading ones first (`oncall_rotas`, `customer_teams`,
+ * `shift_handovers` would vanish with the team) and then the `set null` ones
+ * (CI ownership, ticket tasks, field visits, maintenance programmes, board notes),
+ * plus the integrations whose rules name the team by key (no foreign key).
+ */
+export async function teamReferences(tx: Tx, team: { id: string; key: string }) {
+  const n = sql<number>`count(*)::int`;
+  const count = async (qb: Promise<{ n: number }[]>) => Number((await qb)[0]?.n ?? 0);
+  const teamId = team.id;
+  return {
+    members: await count(tx.select({ n }).from(schema.teamMembers).where(eq(schema.teamMembers.teamId, teamId))),
+    tickets: await count(tx.select({ n }).from(schema.tickets).where(eq(schema.tickets.assignedTeamId, teamId))),
+    assignmentRules: await count(tx.select({ n }).from(schema.assignmentRules).where(eq(schema.assignmentRules.teamId, teamId))),
+    catalogItems: await count(tx.select({ n }).from(schema.catalogItems).where(eq(schema.catalogItems.teamId, teamId))),
+    services: await count(tx.select({ n }).from(schema.services).where(eq(schema.services.defaultTeamId, teamId))),
+    contractServices: await count(tx.select({ n }).from(schema.contractServices).where(eq(schema.contractServices.teamId, teamId))),
+    oncallRotas: await count(tx.select({ n }).from(schema.oncallRotas).where(eq(schema.oncallRotas.teamId, teamId))),
+    customerTeams: await count(tx.select({ n }).from(schema.customerTeams).where(eq(schema.customerTeams.teamId, teamId))),
+    shiftHandovers: await count(tx.select({ n }).from(schema.shiftHandovers).where(eq(schema.shiftHandovers.teamId, teamId))),
+    ownedCis: await count(tx.select({ n }).from(schema.cis).where(eq(schema.cis.ownerTeamId, teamId))),
+    ticketTasks: await count(tx.select({ n }).from(schema.ticketTasks).where(eq(schema.ticketTasks.teamId, teamId))),
+    fieldVisits: await count(tx.select({ n }).from(schema.fieldVisits).where(eq(schema.fieldVisits.teamId, teamId))),
+    pmPrograms: await count(tx.select({ n }).from(schema.pmPrograms).where(eq(schema.pmPrograms.assignedTeamId, teamId))),
+    boardNotes: await count(tx.select({ n }).from(schema.boardNotes).where(eq(schema.boardNotes.teamId, teamId))),
+    integrations: await count(tx.select({ n }).from(schema.integrations).where(sql`${schema.integrations.rules}->>'assignTeamKey' = ${team.key}`)),
+  };
+}
+
+const REFERENCE_LABELS: Record<keyof Awaited<ReturnType<typeof teamReferences>>, string> = {
+  members: 'member',
+  tickets: 'ticket',
+  assignmentRules: 'assignment rule',
+  catalogItems: 'catalog item',
+  services: 'service',
+  contractServices: 'contract service',
+  oncallRotas: 'on-call rota',
+  customerTeams: 'customer assignment',
+  shiftHandovers: 'shift handover',
+  ownedCis: 'owned CI',
+  ticketTasks: 'ticket task',
+  fieldVisits: 'field visit',
+  pmPrograms: 'maintenance programme',
+  boardNotes: 'board note',
+  integrations: 'integration',
+};
+
+/** Whether a team is one the platform ships (`TEAM_SEEDS`): it is deactivated rather than deleted, and the Teams page words the action accordingly. */
+export const isDefaultTeam = (key: string) => TEAM_SEEDS.some((t) => t.key === key);
+
+/**
+ * Deletes a team nothing knows about. A seeded team (`TEAM_SEEDS`), or one that
+ * any row still references (`teamReferences`: members, tickets, rules, catalog
+ * items, services, contract services, rotas, customer assignments, handovers,
+ * CIs, tasks, visits, maintenance programmes, board notes, integrations), is
+ * deactivated instead and the response says so: a deleted default would
+ * otherwise return on the next start with its members, shifts and rotas lost,
+ * and `assignment_rules.team_id` has no foreign key to catch a dangling rule.
+ * Mirrors system options, which deactivate rather than delete.
+ */
+export async function deleteTeam(ctx: Ctx, id: string): Promise<{ deactivated: boolean; reasons: string[] }> {
   const [team] = await ctx.tx.select().from(schema.teams).where(eq(schema.teams.id, id)).limit(1);
   if (!team) throw new NotFoundError('Team');
+  const refs = await teamReferences(ctx.tx, team);
+  const reasons: string[] = [];
+  if (isDefaultTeam(team.key)) reasons.push('a default team of the platform');
+  for (const [k, v] of Object.entries(refs) as [keyof typeof refs, number][]) if (v > 0) reasons.push(`${v} ${REFERENCE_LABELS[k]}${v === 1 ? '' : 's'}`);
+  if (reasons.length) {
+    if (team.isActive) await ctx.tx.update(schema.teams).set({ isActive: false, updatedAt: new Date() }).where(eq(schema.teams.id, id));
+    for (const m of await ctx.tx.select({ userId: schema.teamMembers.userId }).from(schema.teamMembers).where(eq(schema.teamMembers.teamId, id))) invalidatePrincipal(m.userId);
+    await ctx.audit({ entityType: 'team', entityId: id, entityLabel: team.name, action: 'deactivate', metadata: { reasons, ...refs } });
+    return { deactivated: true, reasons };
+  }
   await ctx.tx.delete(schema.teams).where(eq(schema.teams.id, id));
   await ctx.audit({ entityType: 'team', entityId: id, entityLabel: team.name, action: 'delete' });
+  return { deactivated: false, reasons };
 }
 
 // ---------------------------------------------------------------- API keys

@@ -8,7 +8,7 @@ import { addMinutes, isoDate } from './rng';
 /**
  * Task boards: the shift handovers the board panel shows (a NOC note by the
  * NOC manager for the shift running now, acknowledged by the incoming
- * engineer; a SOC note published and still waiting), nine personal sticky
+ * engineer; a SOC note and a Network team note published and still waiting), nine personal sticky
  * notes spread over the last six hours, and enough open tasks on open NOC
  * incidents for the task board to show every lane and the overdue state.
  * Handovers go through the real service so the audit trail and the outbox
@@ -20,13 +20,15 @@ type WatchTicket = { id: string; number: string; title: string };
 
 const TASK_TITLES = ['Confirm with the customer that service is restored', 'Collect logs for the RCA', 'Schedule the firmware upgrade', 'Verify the monitoring sensor after the fix', 'Update the runbook with the workaround', 'Raise the vendor RMA'];
 
-async function watchFirst(tx: Tx, domain: 'noc' | 'soc'): Promise<WatchTicket[]> {
+/** The two newest open P1/P2 incidents of a domain (the NOC and SOC notes) or of one team (the Network note). */
+async function watchFirst(tx: Tx, scope: { domain: 'noc' | 'soc' } | { teamId: string }): Promise<WatchTicket[]> {
+  const where = 'domain' in scope ? sql`t.domain = ${scope.domain}` : sql`t.assigned_team_id = ${scope.teamId}::uuid`;
   const res = await tx.execute(sql`
     SELECT t.id, t.number, t.title
     FROM tickets t
     JOIN config_options st ON st.id = t.status_id
     JOIN config_options pr ON pr.id = t.priority_id
-    WHERE t.domain = ${domain} AND t.type = 'incident' AND pr.key IN ('p1', 'p2') AND st.status_category IN ('new', 'open', 'pending')
+    WHERE ${where} AND t.type = 'incident' AND pr.key IN ('p1', 'p2') AND st.status_category IN ('new', 'open', 'pending')
     ORDER BY t.created_at DESC
     LIMIT 2`);
   return res.rows as WatchTicket[];
@@ -79,6 +81,29 @@ function socBody(watch: WatchTicket[]): string {
   ].join('\n');
 }
 
+function networkBody(watch: WatchTicket[]): string {
+  return [
+    '## Watch first',
+    bullets(watch, '- No open P1/P2 network incidents; the WAN carrier case on the Apex link is the one to watch.'),
+    '',
+    '## Open and at risk',
+    '- The MPLS flaps problem is with the ISP: media converter replacement promised this week, chase for the date.',
+    '- Wireless roaming at the warehouse is stable since the extra access points went in; keep the RF survey ticket open until the customer confirms.',
+    '',
+    '## Major incidents',
+    'None.',
+    '',
+    '## Scheduled next',
+    '- Core switch software upgrade tonight at 22:00 IST with the NOC; ISSU first, full reload only if it fails.',
+    '',
+    '## On call',
+    'Arvind is on call for the network this week; firewall and VPN work goes to the Network Security & Firewall team.',
+    '',
+    '## Notes',
+    'The Riverside campus VLAN change is approved for Thursday; the config is staged on the core.',
+  ].join('\n');
+}
+
 export async function seedBoards(state: DemoState, tx: Tx) {
   const { refs, rng, now } = state;
   const rajesh = principalOf(state, 'rajesh');
@@ -86,12 +111,15 @@ export async function seedBoards(state: DemoState, tx: Tx) {
   const sneha = principalOf(state, 'sneha');
 
   // ---- handovers: NOC published and acknowledged, SOC published and waiting
-  const nocWatch = await watchFirst(tx, 'noc');
+  const nocWatch = await watchFirst(tx, { domain: 'noc' });
   const noc = await handover.create(ctxFor(state, tx, rajesh), { teamId: refs.team('noc'), body: nocBody(nocWatch, user(state, 'arjun').name), publish: true }, now);
   await handover.acknowledge(ctxFor(state, tx, priya), noc.id, 'Taken over, watching the WAN tickets first.');
-  const socWatch = await watchFirst(tx, 'soc');
+  const socWatch = await watchFirst(tx, { domain: 'soc' });
   await handover.create(ctxFor(state, tx, sneha), { teamId: refs.team('soc'), body: socBody(socWatch), publish: true }, now);
-  state.counts.handovers = 2;
+  // The Network team's note, written by its lead and still waiting for the incoming engineer.
+  const networkWatch = await watchFirst(tx, { teamId: refs.team('network') });
+  await handover.create(ctxFor(state, tx, principalOf(state, 'arvind')), { teamId: refs.team('network'), body: networkBody(networkWatch), publish: true }, now);
+  state.counts.handovers = 3;
 
   // ---- sticky notes: personal, spread over the last six hours
   const shiftDate = isoDate(now);

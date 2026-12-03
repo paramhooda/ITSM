@@ -2,7 +2,7 @@
 
 Enterprise ITSM, helpdesk, asset management and CMDB platform for Managed Services Providers running mission-critical customer environments. ITIL 4 aligned, multi-customer by design, deployable on-premise with one command.
 
-**Capabilities**: customers & sites · contracts, entitlements (AMC) & scope · service catalog organised by service line and offering group · service levels (four shipped SLA policies, Gold 24x7, Silver 24x7, Gold 9x5 and Standard 9x5 as the default, with targets per priority in business or calendar minutes, request fulfilment classes F1 to F4 that set the resolution clock, mapped to contracts and editable like everything else) · SLA management with business calendars · incidents, service requests, problems, changes · NOC and SOC operating models · asset register · Configuration (CMDB) module: overview, configuration items with saved views and bulk actions, business services with live health, a layered service map, CI classes, and network discovery (sources → runs → findings → apply) · PRTG / FortiSIEM event ingestion · field service & preventive maintenance · knowledge base · customer portal · scheduled reports · role-specific dashboards (management, NOC, SOC, AMC / field service, engineer, customer) · ServiceNow-style navigator (applications → modules, filter box) and record forms (header, field form, related lists, activity stream) · role-scoped navigation (each role sees its own area; administrators see everything) · teams directory · global search · full audit trail · Grady, the chat assistant available on every page, answering only from data the user may see.
+**Capabilities**: customers & sites · contracts, entitlements (AMC) & scope · service catalog organised by service line and offering group · service levels (four shipped SLA policies, Gold 24x7, Silver 24x7, Gold 9x5 and Standard 9x5 as the default, with targets per priority in business or calendar minutes, request fulfilment classes F1 to F4 that set the resolution clock, mapped to contracts and editable like everything else) · SLA management with business calendars · incidents, service requests, problems, changes · thirteen default teams (service desk, NOC, SOC, network, firewall, server and virtualisation, storage and backup, database, cloud, Microsoft 365, SAP Basis, managed file transfer, data centre and field) with seeded assignment rules per service area and a service-desk fallback, all editable · NOC and SOC operating models · asset register · Configuration (CMDB) module: overview, configuration items with saved views and bulk actions, business services with live health, a layered service map, CI classes, and network discovery (sources → runs → findings → apply) · PRTG / FortiSIEM event ingestion · field service & preventive maintenance · knowledge base · customer portal · scheduled reports · role-specific dashboards (management, NOC, SOC, AMC / field service, engineer, customer) · ServiceNow-style navigator (applications → modules, filter box) and record forms (header, field form, related lists, activity stream) · role-scoped navigation (each role sees its own area; administrators see everything) · teams directory · global search · full audit trail · Grady, the chat assistant available on every page, answering only from data the user may see.
 
 ## Quick start
 
@@ -24,6 +24,8 @@ When the demo dataset is loaded (`SEED_DEMO_DATA=true`), these accounts exist in
 | Service manager | `ananya.krishnan@msp.local` |
 | Account manager | `vikram.mehta@msp.local` |
 | NOC manager / NOC engineer | `rajesh.kumar@msp.local` / `priya.sharma@msp.local` |
+| Network lead / Firewall lead | `arvind.menon@msp.local` / `kavya.raghavan@msp.local` |
+| Storage & backup lead / Database lead / Collaboration (Microsoft 365) lead | `tarun.bhatt@msp.local` / `nandini.chandrasekhar@msp.local` / `joseph.mathew@msp.local` |
 | SOC manager / SOC analyst | `sneha.iyer@msp.local` / `fatima.siddiqui@msp.local` |
 | Service desk | `meera.pillai@msp.local` |
 | Field engineer (scoped to assigned customers) | `suresh.reddy@msp.local` |
@@ -32,7 +34,7 @@ When the demo dataset is loaded (`SEED_DEMO_DATA=true`), these accounts exist in
 | Customer portal administrator (ABC Manufacturing) | `manish.agarwal@abc-manufacturing.example` |
 | Customer portal user (Meridian Bank) | `imran.shaikh@meridianbank.example` |
 
-The dataset contains 10 customers, 22 contracts with entitlements and scope, ~290 configuration items with relationships, ~450 tickets with 120 days of SLA history, field visits, maintenance programs, knowledge articles and monitoring/SIEM events. Set `SEED_DEMO_DATA=false` for a clean production start.
+The dataset contains 10 customers, 22 contracts with entitlements and scope, ~290 configuration items with relationships, ~450 tickets with 120 days of SLA history routed to the thirteen default teams (23 staff: every team has a lead, every team that carries tickets a lead and two engineers), on-call rotas and escalation policies for the shift teams, field visits, maintenance programs, knowledge articles and monitoring/SIEM events. Set `SEED_DEMO_DATA=false` for a clean production start.
 
 * API documentation: http://localhost:8080/api/docs
 * Health: http://localhost:8080/api/health

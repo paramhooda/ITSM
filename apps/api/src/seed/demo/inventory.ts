@@ -29,6 +29,7 @@ interface CiSpec {
   firmware?: string;
   criticality: 'critical' | 'high' | 'medium' | 'low';
   environment?: string;
+  /** The team that owns the CI (TEAM_SEEDS key), aligned with the routing rules: firewalls to Network Security & Firewall, arrays and backup to Storage, Backup & DR, databases to the Database team, UPS to the field team, servers and hypervisors to Server & Virtualization. */
   ownerTeamKey: string;
   monitored?: boolean;
   siem?: boolean;
@@ -94,7 +95,7 @@ function buildSite(cust: DemoCustomer, site: DemoSite, rng: Rng, specs: CiSpec[]
   const endpointCis = main && (cust.domains.soc || cust.domains.eus);
 
   const fwModel = large ? (rng.chance(0.7) ? 'FortiGate 200F' : 'FortiGate 100F') : 'FortiGate 60F';
-  specs.push({ key: `${site.key}:fw`, typeKey: 'firewall', name: `${site.name} Firewall`, hostname: h('fw01'), ip: ip(1), siteKey: site.key, criticality: large ? 'critical' : 'high', environment: env, ownerTeamKey: 'network', monitored: true, siem: soc, os: 'FortiOS', osVersion: rng.pick(['7.4.3', '7.4.5', '7.2.8']), firmware: 'v7.4.3 build2573', asset: large || rng.chance(0.7) ? { categoryKey: 'firewall', manufacturer: 'Fortinet', model: fwModel, cost: large ? 640000 : 145000, rack: large ? 'R1/U40' : 'Cabinet 1' } : undefined, attrs: { haMode: large ? 'active_passive' : 'standalone', licenseExpiry: isoDate(addDays(new Date(), rng.int(-20, 400))) }, tags: ['perimeter', 'utm'], serviceKeys: ['network_management', ...(soc ? ['security_monitoring'] : [])] });
+  specs.push({ key: `${site.key}:fw`, typeKey: 'firewall', name: `${site.name} Firewall`, hostname: h('fw01'), ip: ip(1), siteKey: site.key, criticality: large ? 'critical' : 'high', environment: env, ownerTeamKey: 'network_security', monitored: true, siem: soc, os: 'FortiOS', osVersion: rng.pick(['7.4.3', '7.4.5', '7.2.8']), firmware: 'v7.4.3 build2573', asset: large || rng.chance(0.7) ? { categoryKey: 'firewall', manufacturer: 'Fortinet', model: fwModel, cost: large ? 640000 : 145000, rack: large ? 'R1/U40' : 'Cabinet 1' } : undefined, attrs: { haMode: large ? 'active_passive' : 'standalone', licenseExpiry: isoDate(addDays(new Date(), rng.int(-20, 400))) }, tags: ['perimeter', 'utm'], serviceKeys: ['network_management', ...(soc ? ['security_monitoring'] : [])] });
   const rtrModel = large ? 'ISR 4331' : 'ISR 1111-8P';
   if (large) specs.push({ key: `${site.key}:rtr`, typeKey: 'router', name: `${site.name} WAN Router`, hostname: h('rtr01'), ip: ip(254), siteKey: site.key, criticality: large ? 'high' : 'medium', environment: env, ownerTeamKey: 'network', monitored: true, os: 'IOS-XE', osVersion: '17.9.4a', asset: { categoryKey: 'router', manufacturer: 'Cisco', model: rtrModel, cost: large ? 310000 : 95000, rack: large ? 'R1/U42' : 'Cabinet 1' }, attrs: { wanProvider: rng.pick(['Airtel', 'Tata Communications', 'Jio Business', 'BT Business']), circuitId: `CKT-${hashHex(h('rtr01'), 6)}`, bandwidth: large ? '200 Mbps MPLS + 500 Mbps ILL' : '50 Mbps MPLS' }, tags: ['wan'], serviceKeys: ['network_management'] });
   if (large) rels.push([`${site.key}:fw`, `${site.key}:rtr`, 'connected_to', 'WAN uplink']);
@@ -113,7 +114,7 @@ function buildSite(cust: DemoCustomer, site: DemoSite, rng: Rng, specs: CiSpec[]
       specs.push({ key: `${site.key}:ap${i}`, typeKey: 'access_point', name: `${site.name} AP ${i}`, hostname: h(`ap0${i}`), ip: ip(9 + i), siteKey: site.key, criticality: 'low', environment: env, ownerTeamKey: 'network', monitored: i === 1, firmware: apm === 'Aruba' ? '8.11.2.1' : '17.9.4.27', asset: { categoryKey: 'wireless', manufacturer: apm, model: apmodel, cost: apcost }, tags: ['wifi'], serviceKeys: ['network_management'] });
       rels.push([`${site.key}:ap${i}`, `${site.key}:acc1`, 'connected_to', 'PoE port']);
     }
-    specs.push({ key: `${site.key}:ups`, typeKey: 'ups', name: `${site.name} UPS`, hostname: h('ups01'), ip: ip(40), siteKey: site.key, criticality: 'high', environment: env, ownerTeamKey: 'infra', monitored: true, firmware: 'UPS 06.4', asset: { categoryKey: 'ups', manufacturer: 'APC', model: 'Smart-UPS SRT 10kVA RM', cost: 520000, rack: 'R3/U1' }, attrs: { capacityKva: 10, batteryReplacedOn: isoDate(addDays(new Date(), -rng.int(200, 1100))) }, tags: ['power'], serviceKeys: ['noc_monitoring'] });
+    specs.push({ key: `${site.key}:ups`, typeKey: 'ups', name: `${site.name} UPS`, hostname: h('ups01'), ip: ip(40), siteKey: site.key, criticality: 'high', environment: env, ownerTeamKey: 'field', monitored: true, firmware: 'UPS 06.4', asset: { categoryKey: 'ups', manufacturer: 'APC', model: 'Smart-UPS SRT 10kVA RM', cost: 520000, rack: 'R3/U1' }, attrs: { capacityKva: 10, batteryReplacedOn: isoDate(addDays(new Date(), -rng.int(200, 1100))) }, tags: ['power'], serviceKeys: ['noc_monitoring'] });
     rels.push([`${site.key}:core`, `${site.key}:ups`, 'depends_on', 'Powered via UPS feed A']);
     rels.push([`${site.key}:fw`, `${site.key}:ups`, 'depends_on']);
 
@@ -126,10 +127,10 @@ function buildSite(cust: DemoCustomer, site: DemoSite, rng: Rng, specs: CiSpec[]
       rels.push([`${site.key}:esx${i}`, `${site.key}:fw`, 'protected_by']);
     }
     const [stm, stmodel, stcost] = pick(STORAGE);
-    specs.push({ key: `${site.key}:san`, typeKey: 'storage_array', name: `${site.name} Storage Array`, hostname: h('san01'), ip: ip(30), siteKey: site.key, criticality: 'critical', environment: env, ownerTeamKey: 'infra', monitored: true, os: stm === 'NetApp' ? 'ONTAP' : stm === 'Dell' ? 'PowerStoreOS' : 'DSM', osVersion: stm === 'NetApp' ? '9.13.1P4' : stm === 'Dell' ? '3.6.0' : '7.2.1', asset: { categoryKey: 'storage', manufacturer: stm, model: stmodel, cost: stcost, rack: 'R1/U4' }, attrs: { capacityTb: rng.pick([24, 48, 96]), protocol: stm === 'Synology' ? 'NFS/iSCSI' : 'FC/iSCSI' }, tags: ['storage'], serviceKeys: ['storage_management'] });
+    specs.push({ key: `${site.key}:san`, typeKey: 'storage_array', name: `${site.name} Storage Array`, hostname: h('san01'), ip: ip(30), siteKey: site.key, criticality: 'critical', environment: env, ownerTeamKey: 'storage', monitored: true, os: stm === 'NetApp' ? 'ONTAP' : stm === 'Dell' ? 'PowerStoreOS' : 'DSM', osVersion: stm === 'NetApp' ? '9.13.1P4' : stm === 'Dell' ? '3.6.0' : '7.2.1', asset: { categoryKey: 'storage', manufacturer: stm, model: stmodel, cost: stcost, rack: 'R1/U4' }, attrs: { capacityTb: rng.pick([24, 48, 96]), protocol: stm === 'Synology' ? 'NFS/iSCSI' : 'FC/iSCSI' }, tags: ['storage'], serviceKeys: ['storage_management'] });
     for (let i = 1; i <= hostCount; i++) rels.push([`${site.key}:esx${i}`, `${site.key}:san`, 'depends_on', 'Datastores on SAN']);
     rels.push([`${site.key}:san`, `${site.key}:ups`, 'depends_on']);
-    specs.push({ key: `${site.key}:bkp`, typeKey: 'backup_system', name: `${site.name} Backup Server`, hostname: h('bkp01'), ip: ip(31), siteKey: site.key, criticality: 'high', environment: env, ownerTeamKey: 'infra', monitored: true, os: 'Windows Server', osVersion: '2022 Standard', asset: { categoryKey: 'backup_appliance', manufacturer: 'Dell', model: 'PowerEdge R540', cost: 780000, rack: 'R1/U8' }, attrs: { software: 'Veeam Backup & Replication 12.1', retentionDays: 30 }, tags: ['veeam', 'backup'], serviceKeys: ['backup_management'] });
+    specs.push({ key: `${site.key}:bkp`, typeKey: 'backup_system', name: `${site.name} Backup Server`, hostname: h('bkp01'), ip: ip(31), siteKey: site.key, criticality: 'high', environment: env, ownerTeamKey: 'storage', monitored: true, os: 'Windows Server', osVersion: '2022 Standard', asset: { categoryKey: 'backup_appliance', manufacturer: 'Dell', model: 'PowerEdge R540', cost: 780000, rack: 'R1/U8' }, attrs: { software: 'Veeam Backup & Replication 12.1', retentionDays: 30 }, tags: ['veeam', 'backup'], serviceKeys: ['backup_management'] });
     rels.push([`${site.key}:bkp`, `${site.key}:san`, 'depends_on', 'Backup repository on SAN']);
     rels.push([`${site.key}:bkp`, `${site.key}:core`, 'connected_to']);
 
@@ -145,7 +146,7 @@ function buildSite(cust: DemoCustomer, site: DemoSite, rng: Rng, specs: CiSpec[]
       rels.push([`${site.key}:vm-${role}`, `${site.key}:fw`, 'protected_by']);
     });
     const stack = APP_STACK[cust.key]!;
-    specs.push({ key: `${site.key}:db`, typeKey: 'database', name: env === 'dr' ? `${stack.db} (DR replica)` : stack.db, hostname: h('db01'), siteKey: site.key, criticality: 'critical', environment: env, ownerTeamKey: 'infra', attrs: { engine: stack.engine, version: stack.engine.split(' ').pop(), port: stack.port }, tags: ['database'], serviceKeys: ['server_management'] });
+    specs.push({ key: `${site.key}:db`, typeKey: 'database', name: env === 'dr' ? `${stack.db} (DR replica)` : stack.db, hostname: h('db01'), siteKey: site.key, criticality: 'critical', environment: env, ownerTeamKey: 'database', attrs: { engine: stack.engine, version: stack.engine.split(' ').pop(), port: stack.port }, tags: ['database'], serviceKeys: ['server_management'] });
     rels.push([`${site.key}:db`, `${site.key}:vm-db01`, 'runs_on']);
     specs.push({ key: `${site.key}:app`, typeKey: 'application', name: env === 'dr' ? `${stack.app} (DR)` : stack.app, hostname: h('app01'), siteKey: site.key, criticality: 'critical', environment: env, ownerTeamKey: 'infra', attrs: { vendor: stack.vendor, version: rng.pick(['2024.1', '12.4', '7.2']), url: stack.url }, tags: ['application'], serviceKeys: ['server_management'] });
     rels.push([`${site.key}:app`, `${site.key}:vm-app01`, 'runs_on']);
@@ -172,7 +173,7 @@ function buildSite(cust: DemoCustomer, site: DemoSite, rng: Rng, specs: CiSpec[]
       rels.push([`${site.key}:ap1`, `${site.key}:sw`, 'connected_to']);
     }
     if (rng.chance(0.3)) {
-      specs.push({ key: `${site.key}:ups`, typeKey: 'ups', name: `${site.name} UPS`, hostname: h('ups01'), ip: ip(40), siteKey: site.key, criticality: 'medium', environment: env, ownerTeamKey: 'infra', monitored: rng.chance(0.5), asset: { categoryKey: 'ups', manufacturer: 'APC', model: 'Smart-UPS 3000VA LCD RM', cost: 98000, rack: 'Cabinet 1' }, attrs: { capacityKva: 3, batteryReplacedOn: isoDate(addDays(new Date(), -rng.int(100, 1300))) }, tags: ['power'] });
+      specs.push({ key: `${site.key}:ups`, typeKey: 'ups', name: `${site.name} UPS`, hostname: h('ups01'), ip: ip(40), siteKey: site.key, criticality: 'medium', environment: env, ownerTeamKey: 'field', monitored: rng.chance(0.5), asset: { categoryKey: 'ups', manufacturer: 'APC', model: 'Smart-UPS 3000VA LCD RM', cost: 98000, rack: 'Cabinet 1' }, attrs: { capacityKva: 3, batteryReplacedOn: isoDate(addDays(new Date(), -rng.int(100, 1300))) }, tags: ['power'] });
       rels.push([`${site.key}:sw`, `${site.key}:ups`, 'depends_on']);
     }
   }

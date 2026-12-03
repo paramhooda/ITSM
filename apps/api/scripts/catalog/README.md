@@ -31,6 +31,7 @@ The script asserts what the plan relies on (row counts, 24 roots with the expect
 | `rules.mjs` | the normalisation rules N1 to N18 as data and small pure functions: conjunction, governance plural, UK spelling with expected counts, slug keys, synonym roots, domain per root, the Q10 inactive set, the change attribute enums, the excluded columns |
 | `forms.mjs` | the N17 generic request forms by repeated activity name (a stub until the request catalog items load) |
 | `write-report.mjs` | renders `docs/CATALOG-DEFAULTS.md` from `report.json` |
+| `sla-defaults-doc.mjs`, `teams-doc.mjs` | documentation mirrors of the SLA policy and fulfilment class seeds (`seed/catalog/sla.ts`, `seed/options.ts`) and of the teams, the assignment-group map and the routing rules (`seed/options.ts`, `seed/catalog/routing.ts`), rendered by `write-report.mjs` and pinned to the code by `test/sla-defaults.test.ts` and `test/teams-defaults.test.ts` |
 | `masters/` | the three workbooks as uploaded |
 
 ## How the data is shaped

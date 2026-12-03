@@ -17,7 +17,7 @@ import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
 import { startApproval } from './approvals';
 import { changeStatusCore, statusByKey, applicableStatuses, RESOLVE_KEY, REOPEN_KEY } from './status';
-import { loadLifecycleSettings } from './settings';
+import { loadLifecycleSettings, loadRequestRouting } from './settings';
 import { loadPauseRule } from '@/modules/sla/pause';
 import type { SlaMetricSummary } from '@/modules/sla/engine';
 import {
@@ -133,7 +133,6 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     categoryId = categoryId ?? catalog.ticketCategoryId ?? null;
     priorityId = priorityId ?? catalog.defaultPriorityId ?? null;
     serviceId = serviceId ?? catalog.serviceId ?? null;
-    teamId = teamId ?? catalog.teamId ?? null;
     slaPolicyId = slaPolicyId ?? catalog.slaPolicyId ?? null;
     approvalWorkflowId = catalog.approvalWorkflowId ?? null;
   }
@@ -197,13 +196,27 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   const contractId = (!customer && input.contractId) || contractSel?.contractId || null;
   const scope = await classifyScope(ctx.tx, { customerId, serviceId, siteId: input.siteId, ticketCategoryId: categoryId, primaryCiId: input.primaryCiId });
 
-  // Assignment rules
+  // Routing. A request raised from a catalog item follows the item's fulfilment team: before the rules under `item_team_first`
+  // (the default), after them under `rules_first`, where the item's team applies only when no rule matched (a customer-scoped
+  // rule can then beat it; the service default, the contract team and the fallback never do). Without an item, or when the
+  // item has no team, the rules decide, then the service default, the contract team and the fallback team of the settings.
   let assignmentSource: string | null = null;
+  // Structured twin of `assignmentSource` for the record page: the rule's name, or the fallback, service or contract route.
+  let routedBy: { routedBy: 'rule' | 'service' | 'contract' | 'fallback'; ruleName?: string; fallbackTeamKey?: string } | null = null;
+  const itemTeamId = catalog?.teamId ?? null;
+  const routing = await loadRequestRouting(ctx.tx);
+  if (routing === 'item_team_first') teamId = teamId ?? itemTeamId;
   if (!teamId && !assigneeId) {
-    const a = await evaluateAssignment(ctx.tx, { ticketType: type, categoryId, serviceId, customerId, priorityId, domain, sourceId, contractTeamId: contractSel?.teamId ?? null });
-    teamId = a.teamId;
-    assigneeId = a.userId;
-    assignmentSource = a.source === 'rule' ? `rule "${a.ruleName}"` : a.source === 'none' ? null : a.source;
+    const a = await evaluateAssignment(ctx.tx, { ticketType: type, categoryId, subcategoryId: input.subcategoryId ?? null, serviceId, customerId, priorityId, domain, sourceId, contractTeamId: contractSel?.teamId ?? null });
+    if (itemTeamId && a.source !== 'rule') {
+      teamId = itemTeamId;
+    } else {
+      teamId = a.teamId;
+      assigneeId = a.userId;
+      // The timeline says "service desk (fallback)" while the Service Desk is the fallback team of the settings, "fallback team" once an administrator points the setting elsewhere.
+      assignmentSource = a.source === 'rule' ? `rule "${a.ruleName}"` : a.source === 'fallback' ? (a.fallbackTeamKey === 'service_desk' ? 'service desk (fallback)' : 'fallback team') : a.source === 'none' ? null : a.source;
+      if (a.source !== 'none') routedBy = { routedBy: a.source, ...(a.source === 'rule' && a.ruleName ? { ruleName: a.ruleName } : {}), ...(a.source === 'fallback' && a.fallbackTeamKey ? { fallbackTeamKey: a.fallbackTeamKey } : {}) };
+    }
   }
   if (assigneeId) {
     const [u] = await ctx.tx.select({ id: schema.users.id, userType: schema.users.userType, status: schema.users.status }).from(schema.users).where(eq(schema.users.id, assigneeId)).limit(1);
@@ -288,7 +301,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   if (teamId || assigneeId) {
     const [team] = teamId ? await ctx.tx.select({ name: schema.teams.name }).from(schema.teams).where(eq(schema.teams.id, teamId)).limit(1) : [];
     const [user] = assigneeId ? await ctx.tx.select({ name: schema.users.name }).from(schema.users).where(eq(schema.users.id, assigneeId)).limit(1) : [];
-    await addActivity(ctx, ticket, { type: 'assignment', summary: `Assigned to ${[team?.name, user?.name].filter(Boolean).join(' / ')}${assignmentSource ? ` by ${assignmentSource}` : ''}`, data: { teamId, assigneeId, automatic: !!assignmentSource }, customerVisible: true });
+    await addActivity(ctx, ticket, { type: 'assignment', summary: `Assigned to ${[team?.name, user?.name].filter(Boolean).join(' / ')}${assignmentSource ? ` by ${assignmentSource}` : ''}`, data: { teamId, assigneeId, automatic: !!assignmentSource, ...(routedBy ?? {}) }, customerVisible: true });
   }
   await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: number, action: 'ticket.create', customerId, metadata: { type, title: ticket.title, scope: scope.status, catalogItemId: catalog?.id ?? null } });
   if (ticket.isMajor) await declareCore(ctx, ticket, { reason: 'Flagged as major at creation', notify: false });

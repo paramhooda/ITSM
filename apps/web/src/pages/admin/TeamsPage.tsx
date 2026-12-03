@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Pencil, Trash2, Star, Clock } from 'lucide-react';
+import { toast } from 'sonner';
 import { get, post, patch, put, del } from '@/api/client';
 import { Button, Badge, type Column } from '@/components/ui';
 import { useLookups, useEngineers } from '@/hooks/useLookups';
@@ -25,8 +26,19 @@ interface Team {
   managerName: string | null;
   escalationPolicyId: string | null;
   isActive: boolean;
+  /** A team the platform ships: Delete deactivates it (the API decides; the flag words the confirmation). */
+  isDefault: boolean;
   members: { userId: string; name: string; email: string; isLead: boolean; status: string }[];
 }
+
+/** `DELETE /iam/teams/:id`: a team the platform ships, or one still referenced, is deactivated instead and the reasons say why. */
+interface DeleteTeamResult {
+  ok: true;
+  deactivated: boolean;
+  reasons: string[];
+}
+
+const joinReasons = (reasons: string[]) => (reasons.length <= 1 ? reasons.join('') : `${reasons.slice(0, -1).join(', ')} and ${reasons[reasons.length - 1]}`);
 
 type Values = Record<string, unknown>;
 
@@ -41,7 +53,15 @@ export default function TeamsPage() {
   const create = useAdminMutation((body: Values) => post<Team>('/iam/teams', body), { invalidate, lookups: true });
   const update = useAdminMutation(({ id, ...body }: Values & { id: string }) => patch<Team>(`/iam/teams/${id}`, body), { invalidate, lookups: true });
   const setMembers = useAdminMutation(({ id, members }: { id: string; members: { userId: string; isLead: boolean }[] }) => put(`/iam/teams/${id}/members`, { members }), { invalidate, lookups: true });
-  const remove = useAdminMutation((id: string) => del(`/iam/teams/${id}`), { invalidate, lookups: true, success: 'Team deleted' });
+  // The API decides between delete and deactivate (a default team, or one with members, tickets, rules, catalog items, services or contract services, keeps its history); the toast repeats its reasons.
+  const remove = useAdminMutation((id: string) => del<DeleteTeamResult>(`/iam/teams/${id}`), {
+    invalidate,
+    lookups: true,
+    onSuccess: (r) => {
+      if (r.deactivated) toast.success(`Team deactivated instead of deleted: ${joinReasons(r.reasons)}.`, { description: 'It keeps its members, shifts and history and can be switched back on from Edit.' });
+      else toast.success('Team deleted');
+    },
+  });
 
   const all = useMemo(() => q.data ?? [], [q.data]);
   const teamTypes = useMemo(() => lookups.options('team_type', { includeInactive: true }).map((o) => ({ value: o.key, label: o.label })), [lookups.lookups]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -101,11 +121,12 @@ export default function TeamsPage() {
   const columns: Column<Team>[] = [
     { key: 'name', header: 'Team', render: (r) => (
       <div>
-        <div className="font-medium">{r.name}</div>
+        <div className="font-medium inline-flex items-center gap-1.5 flex-wrap">{r.name}{r.isDefault && <Badge color="slate">Default</Badge>}</div>
         <MonoCell>{r.key}</MonoCell>
       </div>
     ) },
     { key: 'teamType', header: 'Type', render: (r) => <Badge color="slate">{lookups.byKey('team_type', r.teamType)?.label ?? r.teamType}</Badge> },
+    { key: 'description', header: 'What routes here', render: (r) => <MutedCell><span className="block max-w-[28rem] truncate" title={r.description ?? undefined}>{r.description ?? '—'}</span></MutedCell> },
     { key: 'email', header: 'Mailbox', render: (r) => <MutedCell>{r.email ?? '—'}</MutedCell> },
     { key: 'manager', header: 'Manager', render: (r) => <MutedCell>{r.managerName ?? '—'}</MutedCell> },
     { key: 'members', header: 'Members', render: (r) => (
@@ -134,7 +155,24 @@ export default function TeamsPage() {
         actions={[
           { label: 'Edit', icon: <Pencil className="h-4 w-4" />, inline: true, onClick: editor.edit },
           { label: 'Shifts', icon: <Clock className="h-4 w-4" />, inline: true, onClick: (r) => setShiftsFor(r) },
-          { label: 'Delete', icon: <Trash2 className="h-4 w-4" />, danger: true, confirm: (r) => ({ title: `Delete team "${r.name}"?`, description: 'Tickets assigned to it become unassigned.', confirmLabel: 'Delete team' }), onClick: (r) => remove.mutate(r.id) },
+          // A team the platform ships, or one that members, tickets, rules, catalog items, services, rotas or other rows still reference, is deactivated rather than deleted (the API decides and says why); the confirmation reads "Deactivate" for the two cases the page can see.
+          {
+            label: 'Delete',
+            icon: <Trash2 className="h-4 w-4" />,
+            danger: true,
+            confirm: (r) => {
+              const deactivates = r.isDefault || r.members.length > 0;
+              const why = r.isDefault ? 'It is a default team of the platform' : `It has ${r.members.length} member${r.members.length === 1 ? '' : 's'}`;
+              return {
+                title: deactivates ? `Deactivate team "${r.name}"?` : `Delete team "${r.name}"?`,
+                description: deactivates
+                  ? `${why}, so it is deactivated rather than deleted: new tickets stop routing to it and it keeps its members, shifts, rotas and history. Switch it back on from Edit.`
+                  : 'A team that tickets, assignment rules, catalog items, services, contracts, rotas, customers or CIs still reference is deactivated instead and keeps its history; a team nothing refers to is removed.',
+                confirmLabel: deactivates ? 'Deactivate team' : 'Delete team',
+              };
+            },
+            onClick: (r) => remove.mutate(r.id),
+          },
         ]}
       />
       <FormDialog<Values> open={editor.open} onClose={editor.close} title={editor.row ? `Edit ${editor.row.name}` : 'New team'} fields={fields} initial={initial} onSubmit={submit} variant="drawer" width="max-w-2xl" />

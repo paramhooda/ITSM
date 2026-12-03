@@ -46,7 +46,7 @@ export function RulesEditor({ value, onChange, multiCustomer, integrationType }:
             onChange={(_v, nodes) => onChange({ ...value, defaultCategoryKey: nodes.category?.key ?? null, defaultSubcategoryKey: nodes.subcategory?.key ?? null })}
           />
         </Field>
-        <Field label="Assign to team" hint="Leave empty to let assignment rules decide.">
+        <Field label="Assign to team" hint="Leave empty to let assignment rules decide; unrouted incidents then go to the fallback team.">
           <Select value={value.assignTeamKey ?? ''} onChange={(e) => set('assignTeamKey', e.target.value || null)} placeholder="Assignment rules" options={teams.map((t) => ({ value: t.key, label: t.name }))} />
         </Field>
         <Field label="Title template" hint="Placeholders: {{host}} {{ipAddress}} {{sensor}} {{message}} {{statusText}} {{severity}} {{customer}} {{group}} {{raw.<field>}}" className="sm:col-span-2">

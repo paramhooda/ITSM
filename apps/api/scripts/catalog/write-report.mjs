@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SLA_DEFAULTS, FULFILMENT_CLASSES } from './sla-defaults-doc.mjs';
+import { TEAM_DEFAULTS, ASSIGNMENT_GROUPS, ASSIGNMENT_RULES } from './teams-doc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -156,6 +157,25 @@ export function writeReport(report) {
   out.push(`The request master's \`Fulfillment Class\` column (${Object.entries(c.request.classes).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k} ${n(v)}`).join(', ')} of the ${n(c.request.items)} activities) loads as the option list \`fulfilment_class\` (Administration → Option lists → Fulfilment classes). A class sets the **resolution** clock of a request raised on a classed item: hours × 60 plus days × the working day of the calendar the policy's request clock resolves to, so a business day is a calendar day on a 24x7 policy ("F2 · 2 days, 24x7") and a nine-hour day on the business calendar ("F2 · 2 bd"). The response clock stays the policy's. An item without a class keeps the policy's request row. The hours, days and the agreed-date flag are editable on the option; the label is free text.`);
   out.push('');
   out.push(table(['Key', 'Label', 'Metadata', 'Resolution clock'], FULFILMENT_CLASSES.map((r) => [code(r[0]), r[1], r[2], r[3]])));
+  out.push('');
+  out.push('## Teams and routing (the teams commit)');
+  out.push('');
+  out.push('Thirteen teams load on every start, inserted when missing by `teams.key` and never updated afterwards; the plan\'s per-domain operating model (Q5, Q17, Q25). Seven keys existed before this release (`service_desk`, `noc`, `network`, `soc`, `infra`, `cloud`, `field`; the last three renamed once by the stamp `team_names_v1` while they still carry the old seed name) and six are new. Type, mailbox and description are editable on Administration → Teams; a default team, or one that members, tickets, rules, catalog items, services or contract services reference, is deactivated instead of deleted, so it never resurrects with its members, shifts and rotas lost. The Network Security & Firewall team is typed `network`, not `security`, so it sits with the other network engineers on the NOC dashboard (`dashboards.noc_team_types`) and never on the SOC one.');
+  out.push('');
+  out.push(table(['Key', 'Team', 'Type', 'Mailbox', 'What routes there'], TEAM_DEFAULTS.map(([key, name, type, email, description]) => [code(key), name, code(type), code(email), description])));
+  out.push('');
+  out.push('### The request master\'s assignment groups');
+  out.push('');
+  out.push(`The ${n(ASSIGNMENT_GROUPS.length)} assignment groups of the request master fold onto the ${n(TEAM_DEFAULTS.length)} teams as below; the catalog commit writes the team onto every request item and keeps the original group on the item as its source group. *Cloud Licensing / Account Operations Team* goes to the Service Desk as the commercial intake (Q6, amended by the owner), not to the cloud engineers.`);
+  out.push('');
+  const teamName = Object.fromEntries(TEAM_DEFAULTS.map(([key, name]) => [key, name]));
+  out.push(table(['Assignment group', 'Team'], ASSIGNMENT_GROUPS.map(([group, key]) => [group, `${teamName[key]} (${code(key)})`])));
+  out.push('');
+  out.push('### The routing rules');
+  out.push('');
+  out.push(`${n(ASSIGNMENT_RULES.length)} assignment rules are seeded **once**, under the stamp \`assignment_rules_v1\`, in the order below (after any rule the installation already holds), named by scope only because the team is a column on Administration → Assignment rules and a re-routed rule\'s name must never lie. Incidents and problems take one rule per service area with two overrides sorted before their root (Firewall and VPN incidents to Network Security & Firewall, Managed Hosting storage incidents to Storage, Backup & DR); changes take one rule per main with the Firewall / IDS & DDoS override and, first of all, the ${n(ASSIGNMENT_RULES.find((r) => r[4])?.[4] ?? 0)} commercial-first activities routed to the Service Desk through the \`subcategoryIds\` condition (Q24). After the first start an administrator renames, reorders, re-routes or deletes them freely and nothing comes back. Requests follow the catalog item\'s team (\`tickets.request_routing\`); what no rule, service or contract routes lands on the fallback team of \`tickets.fallback_team_key\` for the ticket types in \`tickets.fallback_ticket_types\` (incidents and requests by default).`);
+  out.push('');
+  out.push(table(['#', 'Rule', 'Team', 'Ticket types', 'Scope'], ASSIGNMENT_RULES.map(([name, key, types, categories, leaves], i) => [String(i + 1), name, `${teamName[key]} (${code(key)})`, types, leaves ? `${n(leaves)} change activities` : `${n(categories)} ${types === 'change' ? (categories === 1 ? 'sub' : 'subs') : categories === 1 ? 'catalog' : 'catalogs'}`])));
   out.push('');
   out.push('## A note for reviewers on product names');
   out.push('');

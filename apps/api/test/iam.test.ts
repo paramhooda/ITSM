@@ -98,3 +98,51 @@ describe('team directory', () => {
     expect(typeof a.load.open).toBe('number');
   });
 });
+
+describe('team delete', () => {
+  it('a team with members is deactivated with the reason; a seeded team too; a team nothing references is deleted', async () => {
+    const withMembers = await asAdmin((ctx) => iam.deleteTeam(ctx, ids.teamB));
+    expect(withMembers.deactivated).toBe(true);
+    expect(withMembers.reasons).toEqual(['1 member']);
+    const [b] = await withSystem((tx) => tx.select({ isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.id, ids.teamB)));
+    expect(b!.isActive).toBe(false);
+    // Deactivated, the team drops out of the member's principal but keeps its rows.
+    invalidatePrincipal(ids.user);
+    expect((await withSystem((tx) => tx.select().from(schema.teamMembers).where(eq(schema.teamMembers.teamId, ids.teamB)))).length).toBe(1);
+    const [seeded] = await withSystem((tx) => tx.select({ id: schema.teams.id, isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.key, 'database')));
+    try {
+      const r = await asAdmin((ctx) => iam.deleteTeam(ctx, seeded!.id));
+      expect(r.deactivated).toBe(true);
+      expect(r.reasons[0]).toBe('a default team of the platform');
+    } finally {
+      await withSystem((tx) => tx.update(schema.teams).set({ isActive: seeded!.isActive }).where(eq(schema.teams.id, seeded!.id)));
+    }
+    const [bare] = await withSystem((tx) => tx.insert(schema.teams).values({ key: `iam_c_${S}`, name: `IAM Team C ${S}`, teamType: 'general' }).returning());
+    expect(await asAdmin((ctx) => iam.deleteTeam(ctx, bare!.id))).toEqual({ deactivated: false, reasons: [] });
+    expect(await withSystem((tx) => tx.select().from(schema.teams).where(eq(schema.teams.id, bare!.id)))).toEqual([]);
+  });
+
+  it('a team referenced only by an on-call rota and a customer is deactivated with those reasons, and the rota survives', async () => {
+    const { team, rota, customer } = await withSystem(async (tx) => {
+      const [team] = await tx.insert(schema.teams).values({ key: `iam_d_${S}`, name: `IAM Team D ${S}`, teamType: 'general' }).returning();
+      const [customer] = await tx.insert(schema.customers).values({ code: `IAM${S.toUpperCase()}`, name: `IAM Customer ${S}` }).returning();
+      const [rota] = await tx.insert(schema.oncallRotas).values({ teamId: team!.id, name: `Rota ${S}`, startDate: '2026-01-05' }).returning();
+      await tx.insert(schema.customerTeams).values({ customerId: customer!.id, teamId: team!.id });
+      return { team: team!, rota: rota!, customer: customer! };
+    });
+    try {
+      const r = await asAdmin((ctx) => iam.deleteTeam(ctx, team.id));
+      expect(r).toEqual({ deactivated: true, reasons: ['1 on-call rota', '1 customer assignment'] });
+      const [after] = await withSystem((tx) => tx.select({ isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.id, team.id)));
+      expect(after!.isActive).toBe(false);
+      expect((await withSystem((tx) => tx.select().from(schema.oncallRotas).where(eq(schema.oncallRotas.id, rota.id)))).length).toBe(1);
+      expect((await asAdmin((ctx) => iam.listTeams(ctx))).find((t) => t.id === team.id)).toMatchObject({ isDefault: false, isActive: false });
+      expect((await asAdmin((ctx) => iam.listTeams(ctx))).find((t) => t.key === 'database')!.isDefault).toBe(true);
+    } finally {
+      await withSystem(async (tx) => {
+        await tx.delete(schema.customers).where(eq(schema.customers.id, customer.id));
+        await tx.delete(schema.teams).where(eq(schema.teams.id, team.id));
+      });
+    }
+  });
+});
