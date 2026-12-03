@@ -5,7 +5,7 @@ import type { Ctx } from '@/core/context';
 import { enqueue } from '@/jobs/queues';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
-import { applySlas, markAcknowledged, slaSummary, worstSla } from '@/modules/sla/engine';
+import { applySlas, markAcknowledged, slaSummary, worstSla, fulfilmentView } from '@/modules/sla/engine';
 import type { RiskLevel } from '@/modules/sla/risk';
 import type { Sentiment } from '@/modules/ai/sentiment';
 import { nextTicketNumber } from './numbers';
@@ -335,6 +335,8 @@ export async function getTicket(ctx: Ctx, id: string) {
   const slaPolicyId = slas[0]?.policyId ?? t.slaPolicyId ?? contract?.slaPolicyId ?? null;
   // Staff only: the clock rule of the ticket's policy (the defaults when it has none), so the dialogs and the SLA card read the policy, not a constant.
   const pauseRule = customer ? null : await loadPauseRule(ctx.tx, slaPolicyId);
+  // A request raised from a classed catalog item: the class and the resolution clock it set, for the header line and the SLA card.
+  const fulfilment = t.type === 'request' && t.catalogItemId ? await fulfilmentView(ctx.tx, t.catalogItemId, slas) : null;
 
   const watchers = await ctx.tx.select({ userId: schema.ticketWatchers.userId, name: schema.users.name, email: schema.users.email }).from(schema.ticketWatchers).innerJoin(schema.users, eq(schema.users.id, schema.ticketWatchers.userId)).where(eq(schema.ticketWatchers.ticketId, t.id));
   const cis = await ctx.tx.select({ id: schema.cis.id, name: schema.cis.name, hostname: schema.cis.hostname, ipAddress: schema.cis.ipAddress, status: schema.cis.status, role: schema.ticketCis.role, typeId: schema.cis.typeId }).from(schema.ticketCis).innerJoin(schema.cis, eq(schema.cis.id, schema.ticketCis.ciId)).where(eq(schema.ticketCis.ticketId, t.id));
@@ -386,6 +388,7 @@ export async function getTicket(ctx: Ctx, id: string) {
     ...(customer ? {} : { pauseRule }),
     slas,
     sla: worstSla(slas),
+    fulfilment,
     // Staff only: the breach forecast and the customer's mood are internal signals.
     breachRisk: !customer && t.breachRisk ? { level: t.breachRisk as RiskLevel, score: t.breachRiskScore ?? 0, reason: t.breachRiskReason ?? '', at: t.breachRiskAt } : null,
     lastSentiment: !customer && t.lastSentiment && t.lastSentiment !== 'n/a' ? { sentiment: t.lastSentiment as Sentiment, at: t.lastSentimentAt } : null,

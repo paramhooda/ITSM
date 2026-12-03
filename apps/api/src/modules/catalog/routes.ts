@@ -30,6 +30,9 @@ const itemBody = z.object({
   defaultPriorityId: z.string().uuid().nullable().optional(),
   serviceId: z.string().uuid().nullable().optional(),
   fulfilmentInstructions: z.string().max(10000).nullable().optional(),
+  fulfilmentClassId: z.string().uuid().nullable().optional(),
+  /** Provenance notes; `system` is ignored and the size is checked by the service (4 KB). */
+  metadata: z.record(z.string(), z.unknown()).optional(),
   customerIds: z.array(z.string().uuid()).optional(),
   portalVisible: z.boolean().optional(),
   isActive: z.boolean().optional(),

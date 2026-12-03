@@ -25,12 +25,16 @@ export interface SlaPolicyUsage {
 
 export interface SlaPolicy {
   id: string;
+  /** The seed's stable key on a shipped default (`gold_24x7`, `standard_9x5`); null on an administrator's own policy. */
+  key?: string | null;
   name: string;
   description: string | null;
   calendarId: string | null;
   calendarName: string | null;
   calendarIs24x7: boolean | null;
   calendarTimezone?: string | null;
+  /** The working day of the policy's calendar (the default calendar's when it has none): the unit its figures print in. */
+  dayMinutes?: number;
   holidayCalendarId: string | null;
   holidayCalendarName: string | null;
   isDefault: boolean;
@@ -43,8 +47,8 @@ export interface SlaPolicy {
   /** The parties whose wait stops them (values of `WAITING_ON`; `internal` absent means an internal hold keeps them running). */
   pauseWaitingOn: string[];
   usage: SlaPolicyUsage;
-  /** Incident targets per priority (response / resolution minutes), provided by the list endpoint. */
-  targetSummary?: { priorityLabel: string; priorityLevel: number | null; response: number | null; resolution: number | null }[];
+  /** Incident targets per priority (response / resolution minutes, and the same through `formatTarget`), provided by the list endpoint. */
+  targetSummary?: { priorityLabel: string; priorityLevel: number | null; response: number | null; resolution: number | null; responseText?: string | null; resolutionText?: string | null }[];
   updatedAt?: string;
 }
 
@@ -100,6 +104,12 @@ export function usageSummary(u: SlaPolicyUsage) {
 }
 
 export const METRIC_LABEL: Record<string, string> = { acknowledgement: 'Acknowledge', response: 'Respond', restoration: 'Restore', resolution: 'Resolve' };
+
+/** The request row of a policy: its response target and its resolution target when no catalog item class applies (any-priority rows). */
+export function requestTargets(p: Pick<SlaPolicy, 'targets'>) {
+  const row = (metric: string) => p.targets.find((t) => t.ticketType === 'request' && t.priorityId === null && t.metric === metric) ?? p.targets.find((t) => t.ticketType === 'request' && t.metric === metric) ?? null;
+  return { response: row('response'), resolution: row('resolution') };
+}
 
 export const useSlaPolicies = () => useQuery({ queryKey: ['sla', 'policies'], queryFn: () => get<{ items: SlaPolicy[] }>('/sla/policies') });
 export const useSlaPolicy = (id: string | null) => useQuery({ queryKey: ['sla', 'policy', id], queryFn: () => get<SlaPolicy>(`/sla/policies/${id}`), enabled: !!id });

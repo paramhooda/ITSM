@@ -1,4 +1,4 @@
-import { eq, and, lt, isNull } from 'drizzle-orm';
+import { eq, and, lt, isNull, sql } from 'drizzle-orm';
 import { registerProcessor, registerSchedule } from '../workers';
 import { withSystem, schema } from '@/db/client';
 import { logger } from '@/core/logger';
@@ -9,7 +9,23 @@ import { applyEscalationRules } from '@/modules/tickets/escalation';
 import { autoCloseResolved } from './tickets';
 
 const BATCH = 200;
-const WARN_HORIZON_MS = 2 * 24 * 60 * 60_000;
+/** The least a running row is looked at ahead of its due time for the warning check: 48 hours. */
+const WARN_HORIZON_MINUTES = 2 * 24 * 60;
+/**
+ * A working-time row's remaining minutes stretch in elapsed time (nights,
+ * weekends, holidays): on a 9-hour, 5-day calendar a working minute is at most
+ * about 3.7 elapsed minutes (1440/540 × 7/5), so the horizon of such a row is
+ * widened fourfold. The percentage check below is what decides; the horizon only
+ * keeps the candidate set small.
+ */
+const WORKING_TIME_STRETCH = 4;
+/**
+ * The warning horizon of a row: the greater of 48 hours and the time its clock
+ * still has to run once the warning threshold is reached (`target × (1 − warn %)`,
+ * stretched for working time). A fixed 48-hour window would warn a 30-business-day
+ * problem clock two days before due, not at 75 %.
+ */
+export const warnHorizon = sql`GREATEST(${sql.raw(String(WARN_HORIZON_MINUTES))} * interval '1 minute', ((${schema.ticketSlas.targetMinutes} * (100 - ${schema.ticketSlas.warnPct}) / 100.0) * (CASE WHEN ${schema.ticketSlas.calendarTime} THEN 1 ELSE ${sql.raw(String(WORKING_TIME_STRETCH))} END))::double precision * interval '1 minute')`;
 
 /**
  * SLA tick (every minute):
@@ -47,7 +63,7 @@ export async function slaTick(now = new Date()) {
     tx
       .select()
       .from(schema.ticketSlas)
-      .where(and(eq(schema.ticketSlas.state, 'running'), isNull(schema.ticketSlas.warnedAt), lt(schema.ticketSlas.dueAt, new Date(now.getTime() + WARN_HORIZON_MS))))
+      .where(and(eq(schema.ticketSlas.state, 'running'), isNull(schema.ticketSlas.warnedAt), sql`${schema.ticketSlas.dueAt} < ${now.toISOString()}::timestamptz + ${warnHorizon}`))
       .orderBy(schema.ticketSlas.dueAt)
       .limit(BATCH * 2),
   );

@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2, ChevronUp, ChevronDown, Ban, Star } from 'lucide-react';
-import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, TICKET_TYPES, DOMAINS, STATUS_CATEGORIES } from '@itsm/shared';
+import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, TICKET_TYPES, DOMAINS, STATUS_CATEGORIES, fulfilmentWords } from '@itsm/shared';
 import { get, post, patch, del } from '@/api/client';
 import { Button, Select, Badge, type Column } from '@/components/ui';
 import { useLookups, clearOptionCache, type ConfigOption } from '@/hooks/useLookups';
@@ -43,6 +43,14 @@ const APPLIES_TYPES = ['ticket_status', 'ticket_priority', 'ticket_service_area'
 const DOMAIN_TYPES = ['ticket_service_area', 'ticket_category', 'ticket_subcategory', 'service_category', 'service_subcategory', 'scope_header', 'scope_category'];
 /** The leaf level of the classification tree: 1,467 rows, so the Parent pill goes root → category and the parent field is the tree picker. */
 const LEAF_TYPE = 'ticket_subcategory';
+/** The request fulfilment classes (F1 to F4): hours and days in `metadata`, read by the SLA engine as the request's resolution clock. */
+const CLASS_TYPE = 'fulfilment_class';
+const metaNumber = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+/** The class in words for the list ("2 business days", "4 business hours · or agreed date"). */
+const classWords = (meta: Record<string, unknown> | undefined) => {
+  const shape = { hours: metaNumber(meta?.hours), days: metaNumber(meta?.days) };
+  return `${fulfilmentWords(shape, false)}${meta?.agreedDate === true ? ' · or agreed date' : ''}`;
+};
 
 type OptionValues = Record<string, unknown>;
 
@@ -90,6 +98,7 @@ export default function OptionsPage() {
   const hasApplies = APPLIES_TYPES.includes(type);
   const hasDomain = DOMAIN_TYPES.includes(type);
   const isStatus = type === 'ticket_status';
+  const isClass = type === CLASS_TYPE;
   const isSub = !!parentType;
 
   const listLabel = optionTypeLabel(type);
@@ -117,6 +126,13 @@ export default function OptionsPage() {
     ...(hasDomain ? [{ key: 'domain', label: 'Domain', type: 'select', options: DOMAINS.map((d) => ({ value: d, label: d === 'general' ? 'General (all)' : d.toUpperCase().replace('_', ' ') })) } as FieldSpec<OptionValues>] : []),
     ...(isStatus ? [{ key: 'statusCategory', label: 'Status category', type: 'select', required: true, options: STATUS_CATEGORIES.map((s) => ({ value: s, label: titleCase(s) })), hint: 'Drives SLA clocks and reports for any custom status' } as FieldSpec<OptionValues>, { key: 'pausesSla', label: 'Pauses SLA clocks', type: 'boolean', placeholder: 'Clock stops while tickets are in this status' } as FieldSpec<OptionValues>] : []),
     ...(hasLevel ? [{ key: 'level', label: 'Level', type: 'number', min: 1, hint: '1 = highest' } as FieldSpec<OptionValues>] : []),
+    ...(isClass
+      ? [
+          { key: 'hours', label: 'Hours', type: 'number', min: 0, section: 'Resolution target', hint: 'Business hours (60 working minutes each)' } as FieldSpec<OptionValues>,
+          { key: 'days', label: 'Days', type: 'number', min: 0, hint: 'Business days: a working day of the clock\'s calendar (9 hours on the seeded business calendar); a calendar day on a 24x7 policy' } as FieldSpec<OptionValues>,
+          { key: 'agreedDate', label: 'Agreed date', type: 'boolean', span: 2, placeholder: 'Label the clock "or agreed date" on the ticket (the F4 class)' } as FieldSpec<OptionValues>,
+        ]
+      : []),
     { key: 'icon', label: 'Icon', type: 'text', placeholder: 'lucide icon name, e.g. server', mono: true },
     { key: 'color', label: 'Colour', type: 'color' },
     ...(hasApplies ? [{ key: 'appliesTo', label: 'Applies to ticket types', type: 'custom', hint: 'Leave all unticked to apply to every type', render: ({ value, onChange }) => <AppliesTo value={(value as string[]) ?? []} onChange={onChange} /> } as FieldSpec<OptionValues>] : []),
@@ -139,6 +155,7 @@ export default function OptionsPage() {
     ...(hasDomain ? [{ key: 'domain', header: 'Domain', render: (r: ConfigOption) => <span className="text-muted">{r.domain === 'general' ? 'General' : r.domain.toUpperCase().replace('_', ' ')}</span> }] : []),
     ...(isStatus ? [{ key: 'statusCategory', header: 'Category', render: (r: ConfigOption) => <span className="inline-flex items-center gap-2"><Badge color={r.color ?? undefined}>{titleCase(r.statusCategory ?? '')}</Badge>{r.pausesSla && <span className="text-[11.5px] text-subtle">pauses SLA</span>}</span> }] : []),
     ...(hasLevel ? [{ key: 'level', header: 'Level', render: (r: ConfigOption) => r.level ?? '—' }] : []),
+    ...(isClass ? [{ key: 'target', header: 'Resolution target', render: (r: ConfigOption) => <span className="text-muted whitespace-nowrap">{classWords(r.metadata)}</span> }] : []),
     ...(!isStatus ? [{ key: 'color', header: 'Colour', render: (r: ConfigOption) => <ColorSwatch color={r.color} /> }] : []),
     ...(hasApplies ? [{ key: 'appliesTo', header: 'Applies to', render: (r: ConfigOption) => <span className="text-muted text-[12.5px]">{r.appliesTo.length ? r.appliesTo.map(titleCase).join(', ') : 'All'}</span> }] : []),
     { key: 'isActive', header: 'Status', render: (r) => <ActiveDot active={r.isActive} /> },
@@ -162,8 +179,8 @@ export default function OptionsPage() {
   const reorderBlocked = f.applied.some((a) => !['inactive', 'root', 'parent'].includes(a.key));
 
   const initial: OptionValues = editor.row
-    ? { ...editor.row }
-    : { type, key: '', label: '', description: '', domain: 'general', statusCategory: isStatus ? 'open' : null, pausesSla: false, level: null, color: null, icon: '', appliesTo: [], isDefault: false, isActive: true, parentId: null };
+    ? { ...editor.row, ...(isClass ? { hours: metaNumber(editor.row.metadata?.hours) || '', days: metaNumber(editor.row.metadata?.days) || '', agreedDate: editor.row.metadata?.agreedDate === true } : {}) }
+    : { type, key: '', label: '', description: '', domain: 'general', statusCategory: isStatus ? 'open' : null, pausesSla: false, level: null, color: null, icon: '', appliesTo: [], isDefault: false, isActive: true, parentId: null, hours: '', days: '', agreedDate: false };
 
   async function submit(values: OptionValues) {
     const body: OptionValues = {
@@ -173,6 +190,8 @@ export default function OptionsPage() {
       ...(isStatus ? { statusCategory: values.statusCategory ?? null, pausesSla: !!values.pausesSla } : {}),
       ...(hasLevel ? { level: values.level === '' || values.level === undefined ? null : values.level } : {}),
       ...(hasApplies ? { appliesTo: values.appliesTo ?? [] } : {}),
+      // The class keeps whatever else its metadata carries; hours, days and the agreed-date flag are what the engine reads.
+      ...(isClass ? { metadata: { ...(editor.row?.metadata ?? {}), hours: metaNumber(values.hours), days: metaNumber(values.days), agreedDate: !!values.agreedDate } } : {}),
     };
     if (editor.row) {
       const { key: _k, ...rest } = body;

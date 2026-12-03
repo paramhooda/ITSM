@@ -3,9 +3,13 @@ export interface SlaCompact {
   state: string;
   dueAt: string;
   pctConsumed: number;
+  /** Minutes on the row's clock: working minutes unless `calendarTime`, so print through `targetText(remainingMinutes, dayMinutes, calendarTime)`. */
   remainingMinutes: number;
   breached: boolean;
   paused: boolean;
+  /** The working day of the row's calendar (1,440 on calendar time). */
+  dayMinutes?: number;
+  calendarTime?: boolean;
 }
 
 export interface TicketRow {

@@ -12,7 +12,7 @@ import { toneToKpi } from '@/components/dashboards/OutcomeDonut';
 import { BreakdownBar } from '@/components/dashboards/BreakdownBar';
 import { useAuthStore } from '@/stores/auth';
 import { useListState } from '@/hooks/useListState';
-import { formatDuration } from '@/components/admin/DurationInput';
+import { targetText } from '@/components/sla/TargetText';
 import { fmtNumber, fmtPct, titleCase } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useSlaPolicies, usageSummary, slaAdminPath, METRIC_LABEL, type SlaPolicy, type Compliance } from '@/components/sla/api';
@@ -200,8 +200,8 @@ function PolicyCard({ policy: p, canEdit, initiallyOpen, className }: { policy: 
                 {rows.map((r) => (
                   <tr key={r.priorityLabel} className="border-t border-default">
                     <td className="py-1.5"><Badge color={PRIORITY_LEVEL_COLORS[r.priorityLevel ?? 0] ?? 'slate'}>{r.priorityLabel}</Badge></td>
-                    <td className="py-1.5 text-right tnum text-secondary">{r.response !== null ? formatDuration(r.response) : '—'}</td>
-                    <td className="py-1.5 text-right tnum text-secondary">{r.resolution !== null ? formatDuration(r.resolution) : '—'}</td>
+                    <td className="py-1.5 text-right tnum text-secondary">{r.responseText ?? targetText(r.response, p.dayMinutes, false)}</td>
+                    <td className="py-1.5 text-right tnum text-secondary">{r.resolutionText ?? targetText(r.resolution, p.dayMinutes, false)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -231,7 +231,7 @@ function PolicyCard({ policy: p, canEdit, initiallyOpen, className }: { policy: 
                             const t = cell(pr.id, m);
                             return (
                               <td key={m} className="py-1 text-right tnum text-secondary whitespace-nowrap">
-                                {t ? <span title={`warn at ${t.warnPct}%${t.calendarTime ? ' · 24x7 clock' : ''}`}>{formatDuration(t.minutes)}{t.calendarTime && <span className="text-subtle text-[11px]"> 24x7</span>}</span> : '—'}
+                                {t ? <span title={`warn at ${t.warnPct}%${t.calendarTime ? ' · 24x7 clock' : ` · ${t.minutes} working minutes`}`}>{targetText(t.minutes, p.dayMinutes, t.calendarTime)}{t.calendarTime && <span className="text-subtle text-[11px]"> 24x7</span>}</span> : '—'}
                               </td>
                             );
                           })}

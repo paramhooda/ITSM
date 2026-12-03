@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addWorkingMinutes, workingMinutesBetween, isWorkingTime, type CalendarDef, CALENDAR_24X7 } from '../src/lib/calendar';
+import { addWorkingMinutes, workingMinutesBetween, isWorkingTime, workingDayMinutes, formatTarget, type CalendarDef, CALENDAR_24X7 } from '../src/lib/calendar';
 import { ukBankHolidays, easterSunday, holidaysFor, INDIA_MOVABLE } from '../src/seed/holidays';
 
 const biz: CalendarDef = {
@@ -48,6 +48,38 @@ describe('business calendar', () => {
   it('falls back to elapsed time when the calendar has no hours', () => {
     const empty: CalendarDef = { timezone: 'UTC', is24x7: false, hours: {}, holidays: [] };
     expect(addWorkingMinutes(thu0900, 30, empty).getTime()).toBe(thu0900.getTime() + 30 * 60_000);
+  });
+
+  it('measures the working day: 540 on the 9-hour calendar, 720 on Extended Hours, 1440 on 24x7 and on a calendar without hours, split shifts summed', () => {
+    expect(workingDayMinutes(biz)).toBe(540);
+    expect(workingDayMinutes({ is24x7: false, hours: { mon: [['08:00', '20:00']], sat: [['08:00', '20:00']] } })).toBe(720);
+    expect(workingDayMinutes(CALENDAR_24X7)).toBe(1440);
+    expect(workingDayMinutes({ is24x7: false, hours: {} })).toBe(1440);
+    expect(workingDayMinutes({ is24x7: false, hours: { mon: [['09:00', '13:00'], ['14:00', '18:00']], tue: [['09:00', '12:00']] } })).toBe(480);
+    expect(workingDayMinutes({ is24x7: false, hours: { mon: [['22:00', '24:00']], tue: [['20:00', '00:00']] } })).toBe(240);
+  });
+
+  it('prints a target in the units of its calendar: business hours and days for working time, hours and days for calendar time', () => {
+    // working time on the 540-minute day
+    expect(formatTarget(90, 540, false)).toBe('90 min');
+    expect(formatTarget(150, 540, false)).toBe('150 min');
+    expect(formatTarget(200, 540, false)).toBe('3 bh 20 min');
+    expect(formatTarget(240, 540, false)).toBe('4 bh');
+    expect(formatTarget(540, 540, false)).toBe('1 bd');
+    expect(formatTarget(1080, 540, false)).toBe('2 bd');
+    expect(formatTarget(1620, 540, false)).toBe('3 bd');
+    expect(formatTarget(600, 540, false)).toBe('1 bd 1 bh');
+    expect(formatTarget(2700, 540, false)).toBe('5 bd');
+    expect(formatTarget(1440, 720, false)).toBe('2 bd');
+    // calendar time, whatever the day length
+    expect(formatTarget(90, 540, true)).toBe('90 min');
+    expect(formatTarget(200, 540, true)).toBe('3h 20m');
+    expect(formatTarget(240, 540, true)).toBe('4h');
+    expect(formatTarget(1620, 540, true)).toBe('1d 3h');
+    expect(formatTarget(2880, 1440, true)).toBe('2 days');
+    expect(formatTarget(1440, 1440, false)).toBe('1 day');
+    expect(formatTarget(43200, 1440, true)).toBe('30 days');
+    expect(formatTarget(0, 540, false)).toBe('0 min');
   });
 });
 

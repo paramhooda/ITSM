@@ -2,6 +2,7 @@ import { resetWhatsAppSettingsCache, assertWebhookUrl } from '@/modules/notifica
 import { resetNotificationCategoryCache } from '@/modules/notifications/preferences';
 import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ilike, getTableName } from 'drizzle-orm';
 import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
+import { workingDayMinutes } from '@/lib/calendar';
 import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ForbiddenError } from '@/core/errors';
@@ -24,7 +25,7 @@ export async function lookups(ctx: Ctx) {
     ctx.tx.select({ id: schema.ciTypes.id, key: schema.ciTypes.key, name: schema.ciTypes.name, icon: schema.ciTypes.icon, color: schema.ciTypes.color, attributeSchema: schema.ciTypes.attributeSchema, parentKey: schema.ciTypes.parentKey }).from(schema.ciTypes).where(eq(schema.ciTypes.isActive, true)).orderBy(asc(schema.ciTypes.sortOrder)),
     ctx.tx.select({ id: schema.ciRelationshipTypes.id, key: schema.ciRelationshipTypes.key, name: schema.ciRelationshipTypes.name, inverseName: schema.ciRelationshipTypes.inverseName, impactDirection: schema.ciRelationshipTypes.impactDirection }).from(schema.ciRelationshipTypes).where(eq(schema.ciRelationshipTypes.isActive, true)).orderBy(asc(schema.ciRelationshipTypes.name)),
     ctx.tx.select({ id: schema.slaPolicies.id, name: schema.slaPolicies.name, isDefault: schema.slaPolicies.isDefault }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isActive, true)).orderBy(asc(schema.slaPolicies.name)),
-    ctx.tx.select({ id: schema.businessCalendars.id, name: schema.businessCalendars.name, timezone: schema.businessCalendars.timezone, is24x7: schema.businessCalendars.is24x7 }).from(schema.businessCalendars).orderBy(asc(schema.businessCalendars.name)),
+    ctx.tx.select({ id: schema.businessCalendars.id, name: schema.businessCalendars.name, timezone: schema.businessCalendars.timezone, is24x7: schema.businessCalendars.is24x7, hours: schema.businessCalendars.hours }).from(schema.businessCalendars).orderBy(asc(schema.businessCalendars.name)),
     ctx.tx.select({ id: schema.services.id, key: schema.services.key, name: schema.services.name, domain: schema.services.domain, categoryId: schema.services.categoryId, subcategoryId: schema.services.subcategoryId, isActive: schema.services.isActive }).from(schema.services).where(eq(schema.services.isActive, true)).orderBy(asc(schema.services.name)),
     ctx.tx.select().from(schema.systemSettings),
   ]);
@@ -32,7 +33,17 @@ export async function lookups(ctx: Ctx) {
   for (const o of options) (grouped[o.type] ??= []).push(o);
   const publicSettings: Record<string, unknown> = {};
   for (const s of settings) if (!s.key.startsWith('security.') && !s.key.startsWith('smtp.')) publicSettings[s.key] = s.value;
-  return { options: grouped, teams, ciTypes, relationshipTypes, slaPolicies, calendars, services, settings: publicSettings };
+  return {
+    options: grouped,
+    teams,
+    ciTypes,
+    relationshipTypes,
+    slaPolicies,
+    // The day length each calendar converts "business day" with (1,440 on 24x7), so the policy drawer reads 2bd in that calendar's minutes.
+    calendars: calendars.map(({ hours, ...c }) => ({ ...c, dayMinutes: workingDayMinutes({ is24x7: c.is24x7, hours: hours ?? {} }) })),
+    services,
+    settings: publicSettings,
+  };
 }
 
 // ---------------------------------------------------------------- option lists
@@ -384,6 +395,33 @@ export interface AttentionItem {
  * integrations, expiring access, findings to review and configuration gaps.
  * Only items with a count above zero are returned.
  */
+/**
+ * Active, non-default SLA policies nothing points at: no contract, no contract
+ * service, no service default and no catalog item. Suppressed (0) while the
+ * installation has no contract at all, so a database that has only the shipped
+ * defaults (Gold 24x7, Silver 24x7, Gold 9x5 beside the default Standard 9x5)
+ * does not report them as a problem on day one; once the first contract exists,
+ * the item lists the policies still waiting to be sold or retired.
+ */
+export async function unusedSlaPolicyCount(tx: Ctx['tx']): Promise<number> {
+  const [anyContract] = await tx.select({ id: schema.contracts.id }).from(schema.contracts).limit(1);
+  if (!anyContract) return 0;
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.slaPolicies)
+    .where(
+      and(
+        eq(schema.slaPolicies.isActive, true),
+        eq(schema.slaPolicies.isDefault, false),
+        sql`not exists (select 1 from ${schema.contracts} where ${schema.contracts.slaPolicyId} = ${schema.slaPolicies.id})`,
+        sql`not exists (select 1 from ${schema.contractServices} where ${schema.contractServices.slaPolicyId} = ${schema.slaPolicies.id})`,
+        sql`not exists (select 1 from ${schema.services} where ${schema.services.defaultSlaPolicyId} = ${schema.slaPolicies.id})`,
+        sql`not exists (select 1 from ${schema.catalogItems} where ${schema.catalogItems.slaPolicyId} = ${schema.slaPolicies.id})`,
+      ),
+    );
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   if (!ctx.can('admin:config') && !ctx.can('admin:system')) throw new ForbiddenError('Missing permission: admin:config or admin:system');
   const now = Date.now();
@@ -396,19 +434,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
     count(ctx.tx.select({ n }).from(schema.discoveryFindings).where(eq(schema.discoveryFindings.status, 'pending'))),
-    count(
-      ctx.tx
-        .select({ n })
-        .from(schema.slaPolicies)
-        .where(
-          and(
-            eq(schema.slaPolicies.isActive, true),
-            eq(schema.slaPolicies.isDefault, false),
-            sql`not exists (select 1 from ${schema.contracts} where ${schema.contracts.slaPolicyId} = ${schema.slaPolicies.id})`,
-            sql`not exists (select 1 from ${schema.contractServices} where ${schema.contractServices.slaPolicyId} = ${schema.slaPolicies.id})`,
-          ),
-        ),
-    ),
+    unusedSlaPolicyCount(ctx.tx),
     count(ctx.tx.select({ n }).from(schema.users).where(eq(schema.users.status, 'invited'))),
     count(ctx.tx.select({ n }).from(schema.users).where(eq(schema.users.status, 'locked'))),
     count(ctx.tx.select({ n }).from(schema.assignmentRules).where(eq(schema.assignmentRules.isActive, false))),
@@ -419,7 +445,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     { key: 'integrations_silent', label: 'Active integrations with no events in the last 24 hours', count: integrationsSilent, tone: 'warn', to: '/admin/integrations?tab=integrations' },
     { key: 'api_keys_expiring', label: 'API keys expired or expiring within 14 days', count: keysExpiring, tone: 'warn', to: '/admin/api-keys' },
     { key: 'discovery_findings_pending', label: 'Discovery findings waiting for review', count: findingsPending, tone: 'info', to: '/cmdb/discovery/findings?status=pending' },
-    { key: 'sla_policies_unused', label: 'SLA policies with no contracts assigned', count: policiesUnused, tone: 'info', to: '/admin/sla' },
+    { key: 'sla_policies_unused', label: 'SLA policies no contract, service or catalog item uses', count: policiesUnused, tone: 'info', to: '/admin/sla' },
     { key: 'users_invited', label: 'Invited users who have not signed in yet', count: usersInvited, tone: 'info', to: '/admin/users?status=invited' },
     { key: 'users_locked', label: 'Locked user accounts', count: usersLocked, tone: 'warn', to: '/admin/users?status=locked' },
     { key: 'assignment_rules_disabled', label: 'Assignment rules disabled', count: assignmentOff, tone: 'info', to: '/admin/assignment-rules' },

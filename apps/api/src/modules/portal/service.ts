@@ -15,7 +15,10 @@ import { visibleAnnouncements, majorIncidentBanners } from '@/modules/status/ann
 import { listItems as listCatalogItems } from '@/modules/catalog/service';
 import { listAttachments } from '@/modules/attachments/service';
 import { customerEntitlements } from '@/modules/contracts/entitlements';
-import { customerScope } from '@/modules/contracts/scope';
+import { customerScope, selectContractForTicket } from '@/modules/contracts/scope';
+import { selectPolicy, resolveCalendar } from '@/modules/sla/select';
+import { fulfilmentClassColumns, fulfilmentClassOf, fulfilmentMinutes, type FulfilmentClass } from '@/modules/sla/engine';
+import { workingDayMinutes, formatTarget, fulfilmentWords } from '@/lib/calendar';
 import { daysToExpiry, optionLabels, todayStr, addDays } from '@/modules/contracts/common';
 import { COVERING_STATUSES } from '@/modules/contracts/schemas';
 import { listAssetsFull } from '@/modules/assets/service';
@@ -24,7 +27,7 @@ import { listCisFull } from '@/modules/cmdb/service';
 import { complianceFor, licenceStatus, licenceStatusCond, loadSoftwareSettings } from '@/modules/software/service';
 import { searchFts } from '@/core/query';
 import { todayStr as civilToday, addDays as addCivilDays, daysBetween } from '@/core/overview';
-import { slaCompliance } from '@/modules/sla/policies';
+import { slaCompliance, resolveTargets } from '@/modules/sla/policies';
 import { resolutionCompliance } from '@/modules/sla/compliance';
 import { custCond, socCond } from '@/modules/dashboards/common';
 import * as iam from '@/modules/iam/service';
@@ -421,6 +424,8 @@ export async function getPortalTicket(ctx: Ctx, id: string, requested?: string |
     isMajor: t.isMajor,
     slas: t.slas,
     sla: t.sla,
+    // A request from a classed catalog item: the class and the resolution clock it set, for the header line and the SLA card.
+    fulfilment: t.fulfilment,
     resolutionNotes: cat === 'resolved' || cat === 'closed' ? t.resolutionNotes : null,
     resolutionCode: t.resolutionCode,
     closureCode: t.closureCode,
@@ -645,7 +650,9 @@ export async function portalServices(ctx: Ctx, requested?: string | null) {
     const p = policyId ? policies.find((x) => x.id === policyId) : undefined;
     if (!p) return null;
     const cal = p.calendarId ? calendars.get(p.calendarId) : undefined;
-    return { id: p.id, name: p.name, calendarName: cal?.name ?? null, targets: targets.filter((t) => t.policyId === p.id).map(({ policyId: _p, ...t }) => t) };
+    // The working day the policy's own calendar converts "business day" with; the table prefers the contract's support hours when it has them.
+    const dayMinutes = cal ? workingDayMinutes({ is24x7: cal.is24x7, hours: cal.hours ?? {} }) : defaultCalendar ? workingDayMinutes({ is24x7: defaultCalendar.is24x7, hours: defaultCalendar.hours ?? {} }) : 1440;
+    return { id: p.id, name: p.name, calendarName: cal?.name ?? null, dayMinutes, targets: targets.filter((t) => t.policyId === p.id).map(({ policyId: _p, ...t }) => t) };
   };
 
   const defaultCalendar = [...calendars.values()].find((c) => c.isDefault) ?? null;
@@ -677,7 +684,7 @@ export async function portalServices(ctx: Ctx, requested?: string | null) {
       renewalDate: row?.renewalDate ?? null,
       autoRenew: row?.autoRenew ?? false,
       daysToExpiry: daysToExpiry(c.contract.endDate),
-      supportHours: cal ? { name: cal.name, timezone: cal.timezone, is24x7: cal.is24x7, hours: cal.hours } : null,
+      supportHours: cal ? { name: cal.name, timezone: cal.timezone, is24x7: cal.is24x7, hours: cal.hours, dayMinutes: workingDayMinutes({ is24x7: cal.is24x7, hours: cal.hours ?? {} }) } : null,
       slaPolicyName: policies.find((p) => p.id === effectivePolicyId)?.name ?? null,
       description: row?.description ?? null,
       responseCommitment: row?.responseCommitment ?? null,
@@ -1038,9 +1045,75 @@ export async function portalReports(ctx: Ctx, requested?: string | null) {
 export async function portalCatalog(ctx: Ctx, requested?: string | null) {
   const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const res = await listCatalogItems(ctx, scope.preview ? { portal: true, customerId: scope.customerId } : {});
+  const targets = await fulfilmentTargetsFor(ctx, scope.customerId, res.items);
   return {
-    items: res.items.map((i) => ({ id: i.id, key: i.key, name: i.name, description: i.description, icon: i.icon, categoryId: i.categoryId, categoryLabel: i.categoryLabel, serviceId: i.serviceId, serviceName: i.serviceName, formSchema: i.formSchema, ticketCategoryId: i.ticketCategoryId, defaultPriorityId: i.defaultPriorityId, defaultPriorityLabel: i.defaultPriorityLabel, requiresApproval: !!i.approvalWorkflowId, slaPolicyName: i.slaPolicyName, sortOrder: i.sortOrder })),
+    items: res.items.map((i) => ({ id: i.id, key: i.key, name: i.name, description: i.description, icon: i.icon, categoryId: i.categoryId, categoryLabel: i.categoryLabel, serviceId: i.serviceId, serviceName: i.serviceName, formSchema: i.formSchema, ticketCategoryId: i.ticketCategoryId, defaultPriorityId: i.defaultPriorityId, defaultPriorityLabel: i.defaultPriorityLabel, requiresApproval: !!i.approvalWorkflowId, slaPolicyName: i.slaPolicyName, fulfilmentClassLabel: i.fulfilmentClassLabel, fulfilmentTarget: targets.get(i.id) ?? null, sortOrder: i.sortOrder })),
   };
+}
+
+/** What a requester reads under a catalog item: the class and the clock it would start for their organisation. */
+export interface PortalFulfilmentTarget {
+  classKey: string;
+  classLabel: string;
+  minutes: number;
+  calendarTime: boolean;
+  dayMinutes: number;
+  /** The target through `formatTarget` ("2 bd", "2 days"). */
+  label: string;
+  /** The class in words ("2 business days", "2 days, 24x7"). */
+  words: string;
+  agreedDate: boolean;
+}
+
+/**
+ * The resolution clock a request from each classed item would start for the
+ * organisation, computed the way `applySlas` would: the contract the request
+ * would fall under (`selectContractForTicket`), the policy that contract, the
+ * item or the platform default gives, the 24x7 flag of that policy's request
+ * resolution row, and the working day of the calendar that flag resolves to
+ * (the contract's support hours or the policy calendar; 1,440 on calendar
+ * time). One policy resolution per distinct service and item policy, so the
+ * whole catalog costs a handful of queries.
+ */
+async function fulfilmentTargetsFor(ctx: Ctx, customerId: string, items: { id: string; serviceId: string | null; slaPolicyId: string | null; defaultPriorityId: string | null; fulfilmentClassId: string | null }[]) {
+  const out = new Map<string, PortalFulfilmentTarget>();
+  const classIds = [...new Set(items.map((i) => i.fulfilmentClassId).filter((x): x is string => !!x))];
+  if (!classIds.length) return out;
+  const classRows = await ctx.tx.select(fulfilmentClassColumns()).from(schema.configOptions).where(inArray(schema.configOptions.id, classIds));
+  const classes = new Map<string, FulfilmentClass>();
+  for (const row of classRows) {
+    const cls = fulfilmentClassOf(row);
+    if (cls) classes.set(cls.id, cls);
+  }
+  const contexts = new Map<string, Promise<{ calendarTime: boolean; dayMinutes: number } | null>>();
+  const contextFor = (item: (typeof items)[number]) => {
+    const key = `${item.serviceId ?? ''}|${item.slaPolicyId ?? ''}|${item.defaultPriorityId ?? ''}`;
+    let p = contexts.get(key);
+    if (!p) {
+      p = (async () => {
+        const contract = await selectContractForTicket(ctx.tx, { customerId, serviceId: item.serviceId });
+        const sel = await selectPolicy(ctx.tx, { ticketType: 'request', customerId, serviceId: item.serviceId, contractId: contract?.contractId ?? null, explicitPolicyId: item.slaPolicyId });
+        if (!sel) return null;
+        const [policy] = await ctx.tx.select({ id: schema.slaPolicies.id, calendarId: schema.slaPolicies.calendarId, holidayCalendarId: schema.slaPolicies.holidayCalendarId }).from(schema.slaPolicies).where(eq(schema.slaPolicies.id, sel.policyId)).limit(1);
+        if (!policy) return null;
+        const rows = await ctx.tx.select({ ticketType: schema.slaTargets.ticketType, priorityId: schema.slaTargets.priorityId, metric: schema.slaTargets.metric, calendarTime: schema.slaTargets.calendarTime }).from(schema.slaTargets).where(eq(schema.slaTargets.policyId, policy.id));
+        const calendarTime = resolveTargets(rows, 'request', item.defaultPriorityId).find((t) => t.metric === 'resolution')?.calendarTime ?? false;
+        const cal = await resolveCalendar(ctx.tx, { policy, contractId: contract?.contractId ?? null, serviceId: item.serviceId, calendarTime });
+        return { calendarTime, dayMinutes: workingDayMinutes(cal) };
+      })();
+      contexts.set(key, p);
+    }
+    return p;
+  };
+  for (const item of items) {
+    const cls = item.fulfilmentClassId ? classes.get(item.fulfilmentClassId) : undefined;
+    if (!cls) continue;
+    const c = await contextFor(item);
+    if (!c) continue;
+    const minutes = fulfilmentMinutes(cls, c.dayMinutes);
+    out.set(item.id, { classKey: cls.key, classLabel: cls.label, minutes, calendarTime: c.calendarTime, dayMinutes: c.dayMinutes, label: formatTarget(minutes, c.dayMinutes, c.calendarTime), words: fulfilmentWords(cls, c.calendarTime), agreedDate: cls.agreedDate });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- users

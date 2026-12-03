@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 import { TicketStatusBadge, TypeBadge } from '@/components/tickets/TicketStatusBadge';
 import { PriorityBadge } from '@/components/tickets/PriorityBadge';
 import { SlaCard } from '@/components/tickets/SlaCard';
+import { FulfilmentLine } from '@/components/tickets/FulfilmentLine';
 import { AttachmentsSection } from '@/components/tickets/AttachmentsSection';
 import { attachmentsQueryKey, commentWithAttachments } from '@/components/attachments/upload';
 import { portalApi, pk, type PortalTicket } from '@/components/portal/api';
@@ -247,7 +248,7 @@ export default function PortalTicketDetailPage() {
   const pending = a.approve ? ticket.pendingForMe[0] : undefined;
   const details = (
     <>
-      <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name ?? null} />
+      <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name ?? null} fulfilment={ticket.fulfilment} />
       <ScopeCard ticket={ticket} />
       {ticket.approvals.length > 0 && (
         <RailCard title={<><ClipboardCheck className="h-3.5 w-3.5 text-subtle" /> Approval</>}>
@@ -305,6 +306,7 @@ export default function PortalTicketDetailPage() {
             updatedAt={ticket.updatedAt}
           >
             <RecordRibbon items={glance(ticket)} columns={4} />
+            {ticket.type === 'request' && <FulfilmentLine fulfilment={ticket.fulfilment} />}
           </RecordHeader>
         }
         main={

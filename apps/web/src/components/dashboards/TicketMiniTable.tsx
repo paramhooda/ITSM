@@ -3,6 +3,7 @@ import { AlertTriangle, PauseCircle } from 'lucide-react';
 import { Badge } from '@/components/ui';
 import { useAuthStore } from '@/stores/auth';
 import { fmtDuration, relativeTime } from '@/lib/format';
+import { targetText } from '@/components/sla/TargetText';
 import { cn } from '@/lib/utils';
 import type { TicketRow, SlaCompact } from './types';
 import { TICKET_CATEGORY_COLORS } from '@/lib/statusColors';
@@ -19,7 +20,7 @@ export function SlaCell({ sla }: { sla?: SlaCompact | null }) {
   return (
     <span className={cn('inline-flex items-center gap-1 tabular-nums', breached ? 'text-red-600 font-medium' : warn ? 'text-amber-600' : 'text-muted')} title={`${sla.metric}: ${Math.round(sla.pctConsumed)}% consumed`}>
       {breached && <AlertTriangle className="h-3.5 w-3.5" />}
-      {breached ? `${fmtDuration(Math.abs(sla.remainingMinutes))} over` : `${fmtDuration(sla.remainingMinutes)} left`}
+      {breached ? `${targetText(Math.abs(sla.remainingMinutes), sla.dayMinutes, sla.calendarTime)} over` : `${targetText(sla.remainingMinutes, sla.dayMinutes, sla.calendarTime)} left`}
     </span>
   );
 }

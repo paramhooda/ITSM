@@ -1,5 +1,5 @@
 import { get, post, patch } from '@/api/client';
-import type { OptionLabel, SlaCompact, SlaMetricSummary, TimelineEntry, CatalogField, TicketPending } from '@/components/tickets/types';
+import type { OptionLabel, SlaCompact, SlaMetricSummary, TimelineEntry, CatalogField, TicketPending, TicketFulfilment } from '@/components/tickets/types';
 import type { PortalAssetsOverview } from '@/components/overview/types';
 import type { Announcement } from '@/components/announcements/api';
 import type { PortalKnownError, PortalKnownErrorList } from '@/components/known-errors/api';
@@ -161,6 +161,8 @@ export interface PortalTicket {
   slaPolicy: { id: string; name: string | null } | null;
   slas: SlaMetricSummary[];
   sla: SlaCompact | null;
+  /** A request from a classed catalog item: the class and the resolution clock it set. */
+  fulfilment?: TicketFulfilment | null;
   resolutionNotes: string | null;
   resolutionCode: OptionLabel | null;
   closureCode: OptionLabel | null;
@@ -230,6 +232,9 @@ export interface PortalCatalogItem {
   defaultPriorityLabel: string | null;
   requiresApproval: boolean;
   slaPolicyName: string | null;
+  fulfilmentClassLabel?: string | null;
+  /** The resolution clock a request from this item starts for the organisation, in the units of its calendar. */
+  fulfilmentTarget?: { classKey: string; classLabel: string; minutes: number; calendarTime: boolean; dayMinutes: number; label: string; words: string; agreedDate: boolean } | null;
   sortOrder: number;
 }
 
@@ -296,12 +301,12 @@ export interface PortalContract {
   renewalDate: string | null;
   autoRenew: boolean;
   daysToExpiry: number;
-  supportHours: { name: string; timezone: string; is24x7: boolean; hours: Record<string, [string, string][]> } | null;
+  supportHours: { name: string; timezone: string; is24x7: boolean; hours: Record<string, [string, string][]>; dayMinutes?: number } | null;
   description: string | null;
   responseCommitment: string | null;
   resolutionCommitment: string | null;
   exclusions: string | null;
-  slaPolicy: { id: string; name: string; calendarName: string | null; targets: SlaTarget[] } | null;
+  slaPolicy: { id: string; name: string; calendarName: string | null; dayMinutes?: number; targets: SlaTarget[] } | null;
   slaPolicyName: string | null;
   services: { id: string; name: string; domain: string; teamName: string | null; slaPolicyName: string | null; supportHoursCalendarName: string | null }[];
   sites: { id: string; name: string; code: string }[];

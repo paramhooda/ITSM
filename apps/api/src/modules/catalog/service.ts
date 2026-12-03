@@ -39,10 +39,32 @@ export interface CatalogItemInput {
   defaultPriorityId?: string | null;
   serviceId?: string | null;
   fulfilmentInstructions?: string | null;
+  /** A `fulfilment_class` option (F1 to F4): the request's resolution clock inside the customer's policy. Null leaves the policy's request row. */
+  fulfilmentClassId?: string | null;
+  /** Provenance and administration notes (`sourceId`, `assignmentGroup`, `fulfilmentClass` of a loaded default); `system` is the seed's and never written by a client. */
+  metadata?: Record<string, unknown>;
   customerIds?: string[];
   portalVisible?: boolean;
   isActive?: boolean;
   sortOrder?: number;
+}
+
+/** The most a client may store in `metadata` (a handful of provenance keys; the loaded defaults are well under 1 KB). */
+export const METADATA_MAX_BYTES = 4096;
+
+/**
+ * The metadata a write stores: the client's record with `system` taken from the
+ * row as it was (true on a loaded default, absent on an administrator's own
+ * row), so a client can neither lock a row it made nor unlock a seeded key.
+ */
+export function mergeMetadata(input: Record<string, unknown> | undefined, before: Record<string, unknown> | null | undefined): Record<string, unknown> | undefined {
+  if (input === undefined) return undefined;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ValidationError('metadata must be an object');
+  const { system: _client, ...rest } = input;
+  const size = Buffer.byteLength(JSON.stringify(rest), 'utf8');
+  if (size > METADATA_MAX_BYTES) throw new ValidationError(`metadata is ${size} bytes; at most ${METADATA_MAX_BYTES} are stored`);
+  const system = (before as { system?: unknown } | null | undefined)?.system === true;
+  return system ? { ...rest, system: true } : rest;
 }
 
 export interface ListFilters {
@@ -96,6 +118,7 @@ async function assertRefs(ctx: Ctx, input: Partial<CatalogItemInput>) {
   await assertOption(ctx, input.categoryId, 'service_category', 'Catalog category');
   await assertOption(ctx, input.ticketCategoryId, 'ticket_category', 'Ticket category');
   await assertOption(ctx, input.defaultPriorityId, 'ticket_priority', 'Default priority');
+  await assertOption(ctx, input.fulfilmentClassId, 'fulfilment_class', 'Fulfilment class');
   if (input.slaPolicyId) {
     const [p] = await ctx.tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.id, input.slaPolicyId)).limit(1);
     if (!p) throw new ValidationError('SLA policy not found');
@@ -142,11 +165,23 @@ function baseQuery(ctx: Ctx) {
 
 const offeredTo = (customerId: string) => sql`(cardinality(${schema.catalogItems.customerIds}) = 0 OR ${customerId}::uuid = ANY(${schema.catalogItems.customerIds}))`;
 
-async function loadTicketCategoryLabels(ctx: Ctx, rows: { ticketCategoryId: string | null; defaultPriorityId: string | null }[]) {
-  const ids = [...new Set(rows.flatMap((r) => [r.ticketCategoryId, r.defaultPriorityId]).filter((x): x is string => !!x))];
+type LabelledRow = { ticketCategoryId: string | null; defaultPriorityId: string | null; fulfilmentClassId: string | null };
+
+async function loadOptionLabels(ctx: Ctx, rows: LabelledRow[]) {
+  const ids = [...new Set(rows.flatMap((r) => [r.ticketCategoryId, r.defaultPriorityId, r.fulfilmentClassId]).filter((x): x is string => !!x))];
   if (!ids.length) return new Map<string, string>();
   const opts = await ctx.tx.select({ id: schema.configOptions.id, label: schema.configOptions.label }).from(schema.configOptions).where(inArray(schema.configOptions.id, ids));
   return new Map(opts.map((o) => [o.id, o.label]));
+}
+
+/** The option labels a row carries by id: the ticket category, the default priority and the fulfilment class. */
+function withLabels<T extends LabelledRow>(r: T, labels: Map<string, string>) {
+  return {
+    ...r,
+    ticketCategoryLabel: r.ticketCategoryId ? labels.get(r.ticketCategoryId) ?? null : null,
+    defaultPriorityLabel: r.defaultPriorityId ? labels.get(r.defaultPriorityId) ?? null : null,
+    fulfilmentClassLabel: r.fulfilmentClassId ? labels.get(r.fulfilmentClassId) ?? null : null,
+  };
 }
 
 export async function listItems(ctx: Ctx, f: ListFilters = {}) {
@@ -171,10 +206,10 @@ export async function listItems(ctx: Ctx, f: ListFilters = {}) {
   const rows = await baseQuery(ctx)
     .where(conds.length ? and(...conds) : undefined)
     .orderBy(asc(schema.catalogItems.sortOrder), asc(schema.catalogItems.name));
-  const labels = await loadTicketCategoryLabels(ctx, rows);
-  const items = rows.map((r) => ({ ...r, ticketCategoryLabel: r.ticketCategoryId ? labels.get(r.ticketCategoryId) ?? null : null, defaultPriorityLabel: r.defaultPriorityId ? labels.get(r.defaultPriorityId) ?? null : null }));
-  // Customer users never see internal fulfilment details.
-  return { items: customerUser ? items.map(({ fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, ...rest }) => rest) : items };
+  const labels = await loadOptionLabels(ctx, rows);
+  const items = rows.map((r) => withLabels(r, labels));
+  // Customer users never see internal fulfilment details, nor the provenance notes in `metadata`.
+  return { items: customerUser ? items.map(({ fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, metadata: _m, ...rest }) => rest) : items };
 }
 
 export async function getItem(ctx: Ctx, id: string) {
@@ -183,12 +218,10 @@ export async function getItem(ctx: Ctx, id: string) {
   if (isCustomerUser(ctx.user)) {
     const visible = row.isActive && row.portalVisible && (!row.customerIds.length || (ctx.user.customerId ? row.customerIds.includes(ctx.user.customerId) : false));
     if (!visible) throw new NotFoundError('Catalog item');
-    const { fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, ...rest } = row;
-    const labels = await loadTicketCategoryLabels(ctx, [row]);
-    return { ...rest, ticketCategoryLabel: row.ticketCategoryId ? labels.get(row.ticketCategoryId) ?? null : null, defaultPriorityLabel: row.defaultPriorityId ? labels.get(row.defaultPriorityId) ?? null : null };
+    const { fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, metadata: _m, ...rest } = row;
+    return withLabels(rest, await loadOptionLabels(ctx, [row]));
   }
-  const labels = await loadTicketCategoryLabels(ctx, [row]);
-  return { ...row, ticketCategoryLabel: row.ticketCategoryId ? labels.get(row.ticketCategoryId) ?? null : null, defaultPriorityLabel: row.defaultPriorityId ? labels.get(row.defaultPriorityId) ?? null : null };
+  return withLabels(row, await loadOptionLabels(ctx, [row]));
 }
 
 const KEY_FORMAT = /^[a-z0-9_]+$/;
@@ -218,6 +251,9 @@ export async function createItem(ctx: Ctx, input: CatalogItemInput) {
       defaultPriorityId: input.defaultPriorityId ?? null,
       serviceId: input.serviceId ?? null,
       fulfilmentInstructions: input.fulfilmentInstructions ?? null,
+      fulfilmentClassId: input.fulfilmentClassId ?? null,
+      // An administrator's own row: whatever provenance it carries, never the seed's `system` lock.
+      metadata: mergeMetadata(input.metadata, null) ?? {},
       customerIds: [...new Set(input.customerIds ?? [])],
       portalVisible: input.portalVisible ?? true,
       isActive: input.isActive ?? true,
@@ -246,9 +282,12 @@ export async function updateItem(ctx: Ctx, id: string, patch: Partial<CatalogIte
   if (patch.name !== undefined) values.name = patch.name.trim();
   if (patch.formSchema !== undefined) values.formSchema = validateFormSchema(patch.formSchema) as unknown as Record<string, unknown>[];
   await assertRefs(ctx, patch);
-  for (const k of ['description', 'categoryId', 'icon', 'slaPolicyId', 'teamId', 'approvalWorkflowId', 'ticketCategoryId', 'defaultPriorityId', 'serviceId', 'fulfilmentInstructions', 'portalVisible', 'isActive', 'sortOrder'] as const) {
+  for (const k of ['description', 'categoryId', 'icon', 'slaPolicyId', 'teamId', 'approvalWorkflowId', 'ticketCategoryId', 'defaultPriorityId', 'serviceId', 'fulfilmentInstructions', 'fulfilmentClassId', 'portalVisible', 'isActive', 'sortOrder'] as const) {
     if (patch[k] !== undefined) (values as Record<string, unknown>)[k] = patch[k];
   }
+  // `system` stays what the row had: a loaded default keeps its lock, an administrator's row never gains one.
+  const metadata = mergeMetadata(patch.metadata, before.metadata as Record<string, unknown> | null);
+  if (metadata !== undefined) values.metadata = metadata;
   if (patch.customerIds !== undefined) values.customerIds = [...new Set(patch.customerIds)];
   const [after] = await ctx.tx.update(schema.catalogItems).set(values).where(eq(schema.catalogItems.id, id)).returning();
   await ctx.audit({ entityType: 'catalog_item', entityId: id, entityLabel: after.name, action: 'update', changes: diffChanges(before as Record<string, unknown>, values as Record<string, unknown>) });

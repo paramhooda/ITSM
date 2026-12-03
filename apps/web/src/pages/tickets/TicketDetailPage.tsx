@@ -11,6 +11,7 @@ import { useUiStore } from '@/stores/ui';
 import { useAuthStore } from '@/stores/auth';
 import { useLookups, useEngineers, useLifecycleSettings } from '@/hooks/useLookups';
 import { fmtDuration, relativeTime, fmtDateTime } from '@/lib/format';
+import { targetText } from '@/components/sla/TargetText';
 import { transitionsFor } from '@itsm/shared';
 import { ticketsApi, qk, type StatusBody } from '@/components/tickets/api';
 import { TicketStatusBadge, TypeBadge } from '@/components/tickets/TicketStatusBadge';
@@ -34,6 +35,7 @@ import { TicketDetailsRail, TicketAssistRail } from '@/components/tickets/detail
 import { ResolveDialog, CommentDialog, ScopeDialog } from '@/components/tickets/detail/ActionDialogs';
 import { PendingDialog, type PendingTarget } from '@/components/tickets/detail/PendingDialog';
 import { SlaCard } from '@/components/tickets/SlaCard';
+import { FulfilmentLine } from '@/components/tickets/FulfilmentLine';
 import { PageDialog } from '@/components/oncall/PageDialog';
 import { TriageChips } from '@/components/ai/TriageChips';
 import { HandoverSummaryDialog } from '@/components/ai/HandoverSummaryDialog';
@@ -398,7 +400,7 @@ export default function TicketDetailPage() {
     { key: 'approvals', label: 'Approvals', count: ticket.approvals.length, hidden: !(ticket.approvals.length > 0 || (!isCustomer && (ticket.type === 'change' || ticket.type === 'request'))), content: <ApprovalsPanel ticket={ticket} approvals={ticket.approvals} canApprove={p.approve} canRequest={!isCustomer && (p.change || p.update)} /> },
     { key: 'tasks', label: 'Tasks', count: ticket.tasks.length, hidden: isCustomer, content: <TasksPanel ticketId={ticket.id} tasks={ticket.tasks} canEdit={p.tasks && !isClosed} /> },
     { key: 'items', label: 'Affected CIs & assets', count: ticket.cis.length + ticket.assets.length, content: <CisAssetsPanel ticket={ticket} canEdit={p.update} /> },
-    { key: 'sla', label: 'SLA targets', count: ticket.slas.length, content: <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name} /> },
+    { key: 'sla', label: 'SLA targets', count: ticket.slas.length, content: <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name} fulfilment={ticket.fulfilment} /> },
     { key: 'time', label: 'Time worked', hidden: isCustomer, content: <TimeEntriesPanel ticketId={ticket.id} contractId={ticket.contractId} canEdit={p.time} /> },
     { key: 'related', label: 'Linked tickets', count: ticket.links.length + (ticket.parent ? 1 : 0), hidden: isCustomer, content: <LinksPanel ticket={ticket} links={ticket.links} canEdit={p.links} /> },
     { key: 'pages', label: 'Paging', count: (pagesQ.data?.items ?? []).filter((x) => x.status === 'pending').length, hidden: isCustomer || !(pagesQ.data?.items.length), content: <div className="card"><PagesPanel ticketId={ticket.id} canAct={p.escalate} /></div> },
@@ -430,6 +432,7 @@ export default function TicketDetailPage() {
             updatedAt={ticket.updatedAt}
           >
             <RecordRibbon items={glance(ticket, !isCustomer)} columns={isCustomer ? 5 : 6} />
+            {ticket.type === 'request' && <FulfilmentLine fulfilment={ticket.fulfilment} />}
           </RecordHeader>
         }
         main={
@@ -488,7 +491,7 @@ function glance(ticket: TicketDetail, staff: boolean): { label: string; value: s
     { label: ended ? 'Time to resolve' : 'Age', value: fmtDuration(age) },
     { label: 'First response', value: firstResponse === null ? (ended ? '—' : 'pending') : fmtDuration(firstResponse), tone: firstResponse === null && !ended ? 'warn' : undefined },
     next
-      ? { label: `Next target · ${next.label.toLowerCase()}`, value: next.state === 'paused' ? 'paused' : next.remainingMinutes < 0 ? `${fmtDuration(-next.remainingMinutes)} over` : `${fmtDuration(next.remainingMinutes)} left`, tone: next.remainingMinutes < 0 ? 'bad' : next.remainingMinutes < next.targetMinutes * (1 - next.warnPct / 100) ? 'warn' : 'good' }
+      ? { label: `Next target · ${next.label.toLowerCase()}`, value: next.state === 'paused' ? 'paused' : next.remainingMinutes < 0 ? `${targetText(-next.remainingMinutes, next.dayMinutes, next.calendarTime)} over` : `${targetText(next.remainingMinutes, next.dayMinutes, next.calendarTime)} left`, tone: next.remainingMinutes < 0 ? 'bad' : next.remainingMinutes < next.targetMinutes * (1 - next.warnPct / 100) ? 'warn' : 'good', hint: next.calendarTime || next.dayMinutes >= 1440 ? undefined : 'Business hours on the policy calendar' }
       : { label: 'SLA targets', value: ticket.slas.length ? `${met} met · ${breached} breached` : 'none', tone: breached > 0 ? 'bad' : met > 0 ? 'good' : undefined },
     { label: 'Due', value: ticket.dueAt ? relativeTime(ticket.dueAt) : '—', tone: ticket.dueAt && new Date(ticket.dueAt) < new Date() && !ended ? 'bad' : undefined },
     { label: 'Reopened', value: ticket.reopenCount ? `${ticket.reopenCount}×` : 'never', tone: ticket.reopenCount > 1 ? 'warn' : undefined },

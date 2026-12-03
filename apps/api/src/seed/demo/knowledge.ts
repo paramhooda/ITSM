@@ -285,13 +285,17 @@ Priority is calculated from **impact** (how much of the organisation is affected
 | Medium (department) | P2 | P3 | P4 |
 | Low (single user) | P3 | P4 | P4 |
 
-## What the priorities mean (Standard SLA)
-- **P1** - complete outage of a critical service: response 30 min, restore 4 h, resolve 8 h, 24x7.
-- **P2** - major degradation: response 1 h, resolve 24 h, 24x7.
-- **P3** - limited impact, workaround available: response 4 business hours, resolve 1 business day.
-- **P4** - minor: response 8 business hours, resolve 2 business days.
+## What the priorities mean (Standard 9x5)
+Standard 9x5 is the policy most contracts run on. Every clock, P1 included, runs only in business hours on the policy's calendar (Mon-Fri 09:00-18:00 IST, Indian public holidays excluded), so a P1 logged on Friday at 17:55 is due to be acknowledged on Monday at 09:25. A customer who needs out-of-hours response is on one of the 24x7 policies.
 
-Premium contracts run every priority on a 24x7 clock with tighter targets. Your contract page in the portal shows the policy that applies to you.`,
+- **P1** - complete outage of a critical service: acknowledged in 30 minutes, responded to within 1 business hour, restored within 4 business hours, resolved within 8.
+- **P2** - major degradation: acknowledged within 1 business hour, responded to within 2, restored within 1 business day, resolved within 2.
+- **P3** - limited impact, workaround available: response 4 business hours, resolve 5 business days.
+- **P4** - minor: response 1 business day, resolve 10 business days.
+
+A business day is the 9 hours of the calendar, so "2 business days" on a Friday afternoon runs into the following Tuesday. Service requests are answered within 1 business hour and fulfilled by the catalog item's class (F1 in 4 business hours, F2 in 2 business days, F3 in 5, F4 in 10 or by an agreed date); an item without a class is fulfilled within 5 business days.
+
+Gold 24x7 and Silver 24x7 contracts run every priority round the clock (Gold restores a P1 in 2 hours and resolves it in 4; Silver in 4 and 8), and Gold 9x5 keeps the Gold targets in business hours. Your contract page in the portal shows the policy that applies to you.`,
   },
   {
     key: 'vpn_tunnel_down', title: 'Troubleshooting: FortiGate IPsec tunnel down', summary: 'Phase 1 / phase 2 diagnostics for site-to-site tunnels after firmware upgrades or ISP changes.', categoryKey: 'troubleshooting', type: 'troubleshooting', domain: 'noc', visibility: 'internal', serviceKey: 'network_management', ciTypeKey: 'firewall', authorKey: 'priya', reviewerKey: 'rajesh', tags: ['fortigate', 'ipsec', 'vpn'], relatedCategories: ['network'], ageDays: 110,

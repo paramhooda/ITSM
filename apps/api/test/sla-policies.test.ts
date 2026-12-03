@@ -8,6 +8,7 @@ import * as policies from '../src/modules/sla/policies';
 import * as catalog from '../src/modules/catalog/service';
 import * as contracts from '../src/modules/contracts/service';
 import * as services from '../src/modules/services/service';
+import { toolByName } from '../src/modules/ai/tools';
 import { addDays, todayStr } from '../src/modules/contracts/common';
 
 /**
@@ -40,9 +41,10 @@ beforeAll(async () => {
   await withSystem(async (tx) => {
     const [adminUser] = await tx.select().from(schema.users).where(eq(schema.users.email, 'admin@msp.local')).limit(1);
     if (!adminUser) throw new Error('Seed admin user missing; run the seed first');
+    // The seeded calendars by key (seed/catalog/sla.ts): the 9-hour business calendar with India Public Holidays, and 24x7.
     const cals = await tx.select().from(schema.businessCalendars);
-    bizCalendarId = cals.find((c) => !c.is24x7)!.id;
-    c247CalendarId = cals.find((c) => c.is24x7)!.id;
+    bizCalendarId = cals.find((c) => c.key === 'cal_business_9x5')!.id;
+    c247CalendarId = cals.find((c) => c.key === 'cal_24x7')!.id;
     const prios = await tx.select().from(schema.configOptions).where(eq(schema.configOptions.type, 'ticket_priority'));
     p1 = prios.find((p) => p.key === 'p1')!.id;
     p3 = prios.find((p) => p.key === 'p3')!.id;
@@ -83,6 +85,19 @@ afterAll(async () => {
 });
 
 describe('SLA policies', () => {
+  it("the assistant's sla_policy tool quotes targets in the units of the policy calendar, so Gold 9x5's P3 resolution reads 3 bd beside its 1,620 working minutes", async () => {
+    const tool = toolByName('sla_policy')!;
+    const res = (await asAdmin((ctx) => tool.run(ctx, { name: 'Gold 9x5' }))) as { items: { name: string; clock: string; targets: { priority: string | null; response: string | null; resolution: string | null; responseMinutes: number | null; resolutionMinutes: number | null }[] }[] };
+    const gold = res.items.find((i) => i.name === 'Gold 9x5');
+    expect(gold).toBeDefined();
+    expect(gold!.clock).toMatch(/^business hours, 9-hour working day/);
+    const p3 = gold!.targets.find((t) => t.priority?.startsWith('P3'));
+    expect(p3).toMatchObject({ response: '1 bh', resolution: '3 bd', responseMinutes: 60, resolutionMinutes: 1620 });
+    const silver = ((await asAdmin((ctx) => tool.run(ctx, { name: 'Silver 24x7' }))) as typeof res).items.find((i) => i.name === 'Silver 24x7');
+    expect(silver!.clock).toBe('24x7 calendar time');
+    expect(silver!.targets.find((t) => t.priority?.startsWith('P3'))).toMatchObject({ response: '2h', resolution: '2 days', resolutionMinutes: 2880 });
+  });
+
   it('creates a policy with targets and reads it back with labels and usage', async () => {
     const created = await asAdmin((ctx) =>
       policies.createPolicy(ctx, {
@@ -102,10 +117,11 @@ describe('SLA policies', () => {
     expect(created.targets.find((t) => t.priorityId === p1 && t.metric === 'response')?.priorityLabel).toContain('P1');
     expect(created.usage).toEqual({ contracts: 0, contractServices: 0, catalogItems: 0, services: 0, tickets: 0 });
     expect(created.calendarName).toBeTruthy();
-    // incident response/resolution per priority, "any priority" last
+    // incident response/resolution per priority, "any priority" last, each figure also printed in the units of the policy's calendar
+    expect(created.dayMinutes).toBe(540);
     expect(created.targetSummary).toEqual([
-      { priorityId: p1, priorityLabel: expect.stringContaining('P1'), priorityLevel: 1, response: 30, resolution: 240 },
-      { priorityId: null, priorityLabel: 'Any priority', priorityLevel: null, response: null, resolution: 480 },
+      { priorityId: p1, priorityLabel: expect.stringContaining('P1'), priorityLevel: 1, response: 30, resolution: 240, responseText: '30 min', resolutionText: '4h' },
+      { priorityId: null, priorityLabel: 'Any priority', priorityLevel: null, response: null, resolution: 480, responseText: null, resolutionText: '8 bh' },
     ]);
 
     const listed = await asAdmin((ctx) => policies.listPolicies(ctx));
@@ -330,7 +346,7 @@ describe('SLA policy contract mapping', () => {
   it('summarises incident targets per priority and reports compliance per policy', async () => {
     const listed = await asAdmin((ctx) => policies.listPolicies(ctx));
     const p = listed.items.find((x) => x.id === policyId)!;
-    expect(p.targetSummary).toEqual([{ priorityId: p1, priorityLabel: expect.stringContaining('P1'), priorityLevel: 1, response: 30, resolution: null }]);
+    expect(p.targetSummary).toEqual([{ priorityId: p1, priorityLabel: expect.stringContaining('P1'), priorityLevel: 1, response: 30, resolution: null, responseText: '30 min', resolutionText: null }]);
     const c = await asAdmin((ctx) => policies.policyCompliance(ctx, policyId, 30));
     expect(c).toMatchObject({ groupBy: 'metric', policyId, days: 30 });
     expect(c.totals.completed).toBe(0);

@@ -274,7 +274,7 @@ describe('demo dataset', () => {
       expect(await india(y)).toBe(4 + (INDIA_MOVABLE[y]?.length ?? 0));
       expect(await uk(y)).toBe(8);
     }
-    expect(await count('business_calendars b join holiday_calendars h on h.id = b.holiday_calendar_id', `where b.name = '${CAL_UK}' and h.name = '${UK_HOLIDAY_CALENDAR}'`)).toBe(1);
+    expect(await count('business_calendars b join holiday_calendars h on h.id = b.holiday_calendar_id', `where b.key = '${CAL_UK}' and h.name = '${UK_HOLIDAY_CALENDAR}'`)).toBe(1);
     expect(await count('contracts c join holiday_calendars h on h.id = c.holiday_calendar_id', `where c.number like 'CTR-%' and c.name = 'Managed IT Services (UK)' and h.name = '${UK_HOLIDAY_CALENDAR}'`)).toBe(1);
     expect(await count('contracts c join holiday_calendars h on h.id = c.holiday_calendar_id', `where c.number like 'CTR-%' and c.name <> 'Managed IT Services (UK)' and h.name <> '${INDIA_HOLIDAY_CALENDAR}'`)).toBe(0);
     // Software: the renewed Microsoft 365 licence carries the year it started.

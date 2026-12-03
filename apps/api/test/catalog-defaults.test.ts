@@ -177,7 +177,7 @@ describe('classification defaults from the masters', () => {
     const before = await withSystem((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(schema.configOptions));
     // Tombstones are written by the delete paths other suites exercise on a shared database; the upgrade stamps are the fixed set.
     const stampsBefore = (await withSystem((tx) => tx.select().from(schema.seedStamps))).filter((s) => !s.name.startsWith('tombstone:'));
-    expect(stampsBefore.map((s) => s.name).sort()).toEqual(['integration_defaults_v1', 'legacy_categories_v1', 'legacy_templates_v1']);
+    expect(stampsBefore.map((s) => s.name).sort()).toEqual(['catalog_keys_v1', 'integration_defaults_v1', 'legacy_categories_v1', 'legacy_policies_v1', 'legacy_templates_v1']);
     const network = byKey(roots).get('network')!;
     await withSystem((tx) => tx.update(schema.configOptions).set({ label: 'Network (edited)', updatedAt: new Date('2020-01-01T00:00:00Z') }).where(eq(schema.configOptions.id, network.id)));
     try {

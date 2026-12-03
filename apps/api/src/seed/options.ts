@@ -345,6 +345,16 @@ export const OPTION_SEEDS: Record<string, OptionSeed[]> = {
     { key: 'management', label: 'Management' },
     { key: 'general', label: 'General' },
   ],
+  // The request fulfilment classes of the catalog master (F1 to F4). `metadata.hours` and `metadata.days` set the request's resolution target
+  // inside the customer's policy: hours are hours; a day is a working day of the calendar the policy's request clock runs on, so on a 24x7
+  // policy a business day is a calendar day (1,440 minutes) and on a 9x5 policy it is the business calendar's day (540 on the seeded one).
+  // `agreedDate` only labels the clock "or agreed date". Editable on Option lists like every other type; deactivated, never deleted.
+  fulfilment_class: [
+    { key: 'f1', label: 'F1 · 4 business hours', description: 'Resolved within four working hours of the request clock; on a 24x7 policy, four hours.', metadata: { hours: 4 } },
+    { key: 'f2', label: 'F2 · 2 business days', description: 'Resolved within two working days of the request clock; on a 24x7 policy a business day is a calendar day.', metadata: { days: 2 } },
+    { key: 'f3', label: 'F3 · 5 business days', description: 'Resolved within five working days of the request clock; on a 24x7 policy a business day is a calendar day.', metadata: { days: 5 } },
+    { key: 'f4', label: 'F4 · 10 business days / agreed date', description: 'Resolved within ten working days of the request clock, or by the date agreed with the customer; on a 24x7 policy a business day is a calendar day.', metadata: { days: 10, agreedDate: true } },
+  ],
 };
 
 export const PRIORITY_MATRIX: [string, string, string][] = [

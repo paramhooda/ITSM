@@ -7,3 +7,4 @@ export * from './ticketLinks.js';
 export * from './palette.js';
 export * from './sla.js';
 export * from './listQuery.js';
+export * from './duration.js';

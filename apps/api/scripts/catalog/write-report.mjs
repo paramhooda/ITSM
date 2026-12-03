@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SLA_DEFAULTS, FULFILMENT_CLASSES } from './sla-defaults-doc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,6 +48,7 @@ const QUESTIONS = [
   ['Q24', 'Which team owns the 28 commercial-first change activities?', 'The Service Desk, through one assignment rule.'],
   ['Q25', 'Per-domain teams or a tiered NOC?', 'Per-domain, as the request master routes; the NOC owns monitoring and event management.'],
 ];
+
 
 export function writeReport(report) {
   const c = report.counts;
@@ -136,6 +138,24 @@ export function writeReport(report) {
   out.push(`- Change attributes as guidance on the leaf (N13), never enforced: ${Object.entries(report.changeAttributes.distributions).map(([f, d]) => `${f} ${Object.entries(d).map(([k, v]) => `${k} ${v}`).join(' / ')}`).join('; ')}.`);
   out.push(`- ${n(c.change.standardCandidates)} standard-change candidates (${n(c.change.lowRiskCandidates)} Low-risk, ${n(c.change.mediumRiskCandidates)} Medium-risk; ${n(c.change.destructiveLowRisk)} destructive Low-risk ones flagged, appendix C) and ${n(c.change.commercialFirst)} commercial-first activities (appendix D) are classification leaves now and become templates and a routing rule in later commits.`);
   out.push('- Finding and alert leaves (vulnerability detections, RPO/RTO breach, temperature alerts), vendor-specific leaf names, slashes in labels, the Issue/Failure suffix drift and the approval anomalies of the request master are the owner\'s content and load as supplied (Q13, Q19).');
+  out.push('');
+  out.push('## SLA policies and fulfilment classes (the SLA commit)');
+  out.push('');
+  out.push('Four SLA policies load by key as editable system defaults (`sla_policies.key`), inserted only when missing, so an administrator\'s edit, rename or deletion survives a restart. The 24x7 pair marks every target *24x7* so a contract\'s support-hours calendar cannot slow it down; the 9x5 pair runs every clock, P1 included, in working minutes on the policy\'s calendar (the contract\'s support-hours calendar when it has one), so a P1 logged Friday 17:55 is due to be acknowledged Monday 09:05 on Gold 9x5 and 09:25 on Standard 9x5. Standard 9x5 is the platform default only when no active default exists. On an upgraded installation the three legacy policies are keyed by name (stamp `catalog_keys_v1`), kept, and deactivated once when unused (stamp `legacy_policies_v1`); nothing is deleted. Every policy pauses the resolution and restoration clocks for the customer, a supplier, a scheduled change and an agreed hold; no change targets (changes are scheduled). Columns are minutes: working minutes of the calendar on the 9x5 pair (1 bh = 60, 1 bd = 540 on the seeded nine-hour calendar), calendar minutes on the 24x7 pair.');
+  out.push('');
+  for (const p of SLA_DEFAULTS) {
+    out.push(`### ${p.name} (${code(p.key)})${p.isDefault ? ' — platform default' : ''}`);
+    out.push('');
+    out.push(`Calendar ${p.calendar}; ${p.clock}; warning at ${p.warn}.`);
+    out.push('');
+    out.push(table(['Row', 'Acknowledge', 'Respond', 'Restore', 'Resolve'], p.rows));
+    out.push('');
+  }
+  out.push('### Fulfilment classes');
+  out.push('');
+  out.push(`The request master's \`Fulfillment Class\` column (${Object.entries(c.request.classes).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k} ${n(v)}`).join(', ')} of the ${n(c.request.items)} activities) loads as the option list \`fulfilment_class\` (Administration → Option lists → Fulfilment classes). A class sets the **resolution** clock of a request raised on a classed item: hours × 60 plus days × the working day of the calendar the policy's request clock resolves to, so a business day is a calendar day on a 24x7 policy ("F2 · 2 days, 24x7") and a nine-hour day on the business calendar ("F2 · 2 bd"). The response clock stays the policy's. An item without a class keeps the policy's request row. The hours, days and the agreed-date flag are editable on the option; the label is free text.`);
+  out.push('');
+  out.push(table(['Key', 'Label', 'Metadata', 'Resolution clock'], FULFILMENT_CLASSES.map((r) => [code(r[0]), r[1], r[2], r[3]])));
   out.push('');
   out.push('## A note for reviewers on product names');
   out.push('');

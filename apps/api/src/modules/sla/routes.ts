@@ -63,8 +63,8 @@ export default async function routes(app: FastifyInstance) {
 
   r.get('/sla/preview', {
     preHandler: app.auth(),
-    schema: { tags: ['sla'], querystring: z.object({ policyId: z.string().uuid(), ticketType: z.enum(TICKET_TYPES).default('incident'), priorityId: z.string().uuid().optional(), start: z.string().optional() }) },
-  }, h((ctx, req) => policies.preview(ctx, req.query as { policyId: string; ticketType: 'incident'; priorityId?: string; start?: string })));
+    schema: { tags: ['sla'], querystring: z.object({ policyId: z.string().uuid(), ticketType: z.enum(TICKET_TYPES).default('incident'), priorityId: z.string().uuid().optional(), start: z.string().optional(), catalogItemId: z.string().uuid().optional() }) },
+  }, h((ctx, req) => policies.preview(ctx, req.query as { policyId: string; ticketType: 'incident'; priorityId?: string; start?: string; catalogItemId?: string })));
 
   r.get('/sla/compliance', {
     preHandler: app.auth('tickets:read', 'dashboards:management', 'dashboards:noc', 'dashboards:soc', 'reports:run', 'admin:config', 'portal:contracts'),

@@ -73,9 +73,13 @@ export interface SlaCompact {
   state: SlaState;
   dueAt: string;
   pctConsumed: number;
+  /** Minutes on the row's clock: working minutes unless `calendarTime`, so print through `targetText(remainingMinutes, dayMinutes, calendarTime)`, never `fmtDuration`. */
   remainingMinutes: number;
   breached: boolean;
   paused: boolean;
+  /** The working day of the row's calendar (1,440 on calendar time). Older API responses may omit it; `targetText` falls back to the seeded day. */
+  dayMinutes?: number;
+  calendarTime?: boolean;
 }
 
 export interface SlaMetricSummary {
@@ -98,6 +102,30 @@ export interface SlaMetricSummary {
   warned: boolean;
   completedAt: string | null;
   breachedAt: string | null;
+  /** The working day of the calendar the clock runs on (1,440 on calendar time): the unit the row's figures print in. */
+  dayMinutes: number;
+  /** The target through `formatTarget` ("4 bh", "2 bd", "4h", "2 days"). */
+  targetText: string;
+}
+
+/** A request's fulfilment class and the resolution clock it set (null on an item without a class). */
+export interface TicketFulfilment {
+  classId: string;
+  classKey: string;
+  classLabel: string;
+  hours: number;
+  days: number;
+  /** F4: the clock is labelled "or agreed date". */
+  agreedDate: boolean;
+  targetMinutes: number;
+  calendarTime: boolean;
+  dayMinutes: number;
+  /** "2 bd" / "2 days". */
+  targetText: string;
+  /** "2 business days" / "2 days, 24x7". */
+  words: string;
+  dueAt: string | null;
+  state: SlaState | null;
 }
 
 export type RiskLevel = 'low' | 'medium' | 'high';
@@ -529,6 +557,7 @@ export interface TicketDetail {
   slaPolicy: { id: string; name: string | null } | null;
   slas: SlaMetricSummary[];
   sla: SlaCompact | null;
+  fulfilment?: TicketFulfilment | null;
   breachRisk?: BreachRisk | null;
   lastSentiment?: SentimentFlag | null;
   watchers: UserLite[];
@@ -614,6 +643,8 @@ export interface CatalogItem {
   key?: string;
   name: string;
   description?: string | null;
+  fulfilmentClassId?: string | null;
+  fulfilmentClassLabel?: string | null;
   formSchema: CatalogField[];
   categoryId?: string | null;
   ticketCategoryId?: string | null;

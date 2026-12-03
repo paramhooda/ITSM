@@ -6,15 +6,16 @@ import { loadPrincipal, type Principal } from '../src/core/principal';
 import { createTicket, changeStatus, resolveTicket, getTicket } from '../src/modules/tickets/service';
 import { listTickets } from '../src/modules/tickets/list';
 import { addComment, timeline } from '../src/modules/tickets/activity';
-import { slaSummary } from '../src/modules/sla/engine';
+import { slaSummary, calendarOf } from '../src/modules/sla/engine';
 import { listQuery } from '../src/modules/ai/helpers';
+import { addWorkingMinutes } from '../src/lib/calendar';
 
 /**
  * DB-backed tests for the ticket + SLA engine. Requires the dev environment
  * (DATABASE_URL etc.) with migrations and the default seed applied.
  */
 const suffix = Math.random().toString(36).slice(2, 8);
-const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', m365Root: '' };
+const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', m365Root: '', defaultPolicy: '', gold24x7: '' };
 let admin: Principal;
 const createdTicketIds: string[] = [];
 
@@ -38,7 +39,13 @@ beforeAll(async () => {
     ids.firewall = await optionId(tx, 'ticket_category', 'network__firewall_incident');
     ids.firewallDown = await optionId(tx, 'ticket_subcategory', 'inc_0072');
     ids.m365Root = await optionId(tx, 'ticket_service_area', 'microsoft_365');
-    const [policy] = await tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isDefault, true)).limit(1);
+    const [policy] = await tx.select({ id: schema.slaPolicies.id, key: schema.slaPolicies.key }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isDefault, true)).limit(1);
+    if (!policy) throw new Error('default SLA policy missing (seed not applied?)');
+    expect(policy.key).toBe('standard_9x5');
+    ids.defaultPolicy = policy.id;
+    const [gold] = await tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.key, 'gold_24x7')).limit(1);
+    if (!gold) throw new Error('gold_24x7 policy missing (seed not applied?)');
+    ids.gold24x7 = gold.id;
     const [customer] = await tx.insert(schema.customers).values({ code: `TST${suffix.toUpperCase()}`, name: `Test Customer ${suffix}`, timezone: 'Asia/Kolkata' }).returning();
     ids.customerId = customer.id;
     const [site] = await tx.insert(schema.sites).values({ customerId: customer.id, code: 'HQ', name: 'HQ', isPrimary: true }).returning();
@@ -69,25 +76,61 @@ afterAll(async () => {
 describe('tickets + SLA engine', () => {
   let ticketId = '';
 
-  it('creates a P1 incident with a formatted number, in-scope classification and 24x7 SLA clocks', async () => {
-    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down ${suffix}`, description: 'Outage', priorityId: ids.p1, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
+  it('creates a P1 incident on the default policy (Standard 9x5): clocks in working minutes of the business calendar, P1 included', async () => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down (9x5) ${suffix}`, description: 'Outage', priorityId: ids.p1, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
     createdTicketIds.push(t.id);
-    ticketId = t.id;
     expect(t.number).toMatch(/^INC-\d{6}$/);
     expect(t.scopeStatus).toBe('in_scope');
     expect(t.contractId).toBe(ids.contractId);
     expect(t.scopeContractId).toBe(ids.contractId);
 
     const slas = await withSystem((tx) => slaSummary(tx, t.id));
-    const metrics = slas.map((s) => s.metric).sort();
-    expect(metrics).toEqual(['acknowledgement', 'resolution', 'response', 'restoration']);
+    expect(slas.map((s) => s.metric).sort()).toEqual(['acknowledgement', 'resolution', 'response', 'restoration']);
+    const rows = await withSystem((tx) => tx.select().from(schema.ticketSlas).where(eq(schema.ticketSlas.ticketId, t.id)));
+    const cal = calendarOf(rows.find((r) => r.metric === 'response')!);
+    expect(cal.is24x7).toBe(false);
+    expect(cal.hours.mon).toEqual([['09:00', '18:00']]);
+    const response = slas.find((s) => s.metric === 'response')!;
+    expect(response.state).toBe('running');
+    expect(response.calendarTime).toBe(false);
+    expect(response.policyId).toBe(ids.defaultPolicy);
+    // Standard 9x5 P1: acknowledged in 30, responded in 60, restored in 240 and resolved in 480 working minutes of the business calendar.
+    expect(response.targetMinutes).toBe(60);
+    expect(response.dueAt.getTime()).toBe(addWorkingMinutes(t.createdAt, 60, cal).getTime());
+    expect(slas.find((s) => s.metric === 'acknowledgement')!.targetMinutes).toBe(30);
+    const restoration = slas.find((s) => s.metric === 'restoration')!;
+    expect(restoration.targetMinutes).toBe(240);
+    expect(restoration.calendarTime).toBe(false);
+    expect(restoration.dueAt.getTime()).toBe(addWorkingMinutes(t.createdAt, 240, cal).getTime());
+    expect(slas.find((s) => s.metric === 'resolution')!.targetMinutes).toBe(480);
+    // ticket.due_at mirrors the earliest open resolution/restoration clock
+    expect(t.dueAt?.getTime()).toBe(restoration.dueAt.getTime());
+  });
+
+  it('creates a P1 incident on Gold 24x7 (contract policy): exact calendar minutes, in-scope classification and the detail path', async () => {
+    // The chained cases below (pause, comment, resolve) credit a wall-clock pause, so they run on a calendar-time policy.
+    await withSystem((tx) => tx.update(schema.contracts).set({ slaPolicyId: ids.gold24x7 }).where(eq(schema.contracts.id, ids.contractId)));
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down ${suffix}`, description: 'Outage', priorityId: ids.p1, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
+    createdTicketIds.push(t.id);
+    ticketId = t.id;
+    expect(t.number).toMatch(/^INC-\d{6}$/);
+    expect(t.scopeStatus).toBe('in_scope');
+    expect(t.contractId).toBe(ids.contractId);
+
+    const slas = await withSystem((tx) => slaSummary(tx, t.id));
+    expect(slas.map((s) => s.metric).sort()).toEqual(['acknowledgement', 'resolution', 'response', 'restoration']);
     const response = slas.find((s) => s.metric === 'response')!;
     expect(response.state).toBe('running');
     expect(response.calendarTime).toBe(true);
-    // P1 response = 30 minutes on a 24x7 clock
-    expect(response.dueAt.getTime() - t.createdAt.getTime()).toBe(30 * 60_000);
+    expect(response.policyId).toBe(ids.gold24x7);
+    // Gold 24x7 P1: acknowledged in 10, responded in 15, restored in 120 and resolved in 240 minutes round the clock, warn at 60 % on resolution.
+    expect(slas.find((s) => s.metric === 'acknowledgement')!.dueAt.getTime() - t.createdAt.getTime()).toBe(10 * 60_000);
+    expect(response.dueAt.getTime() - t.createdAt.getTime()).toBe(15 * 60_000);
     const restoration = slas.find((s) => s.metric === 'restoration')!;
-    expect(restoration.dueAt.getTime() - t.createdAt.getTime()).toBe(240 * 60_000);
+    expect(restoration.dueAt.getTime() - t.createdAt.getTime()).toBe(120 * 60_000);
+    const resolution = slas.find((s) => s.metric === 'resolution')!;
+    expect(resolution.dueAt.getTime() - t.createdAt.getTime()).toBe(240 * 60_000);
+    expect(resolution.warnPct).toBe(60);
     // ticket.due_at mirrors the earliest open resolution/restoration clock
     expect(t.dueAt?.getTime()).toBe(restoration.dueAt.getTime());
 
@@ -197,18 +240,22 @@ describe('tickets + SLA engine', () => {
     expect(actions).toContain('ticket.resolve');
   });
 
-  it('measures a P4 ticket on the business-hours calendar (due later than elapsed time)', async () => {
+  it('measures a P4 ticket on the default policy in business hours: 10 business days (5,400 working minutes), due later than elapsed time', async () => {
+    // Back on the platform default (the contract no longer names a policy).
+    await withSystem((tx) => tx.update(schema.contracts).set({ slaPolicyId: null }).where(eq(schema.contracts.id, ids.contractId)));
     const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Printer slow ${suffix}`, priorityId: ids.p4 }));
     createdTicketIds.push(t.id);
     const slas = await withSystem((tx) => slaSummary(tx, t.id));
     const resolution = slas.find((s) => s.metric === 'resolution')!;
+    expect(resolution.policyId).toBe(ids.defaultPolicy);
     expect(resolution.calendarTime).toBe(false);
-    expect(resolution.targetMinutes).toBe(2880);
-    // 48 business hours span more than 48 elapsed hours (nights, weekends, holidays).
-    expect(resolution.dueAt.getTime()).toBeGreaterThan(t.createdAt.getTime() + 2880 * 60_000);
+    expect(resolution.targetMinutes).toBe(5400);
+    // 5,400 working minutes span more than 5,400 elapsed minutes (nights, weekends, holidays).
+    expect(resolution.dueAt.getTime()).toBeGreaterThan(t.createdAt.getTime() + 5400 * 60_000);
     const response = slas.find((s) => s.metric === 'response')!;
-    expect(response.dueAt.getTime()).toBeGreaterThanOrEqual(t.createdAt.getTime() + 480 * 60_000);
-    // No acknowledgement / restoration targets for P4 in the standard policy
+    expect(response.targetMinutes).toBe(540);
+    expect(response.dueAt.getTime()).toBeGreaterThanOrEqual(t.createdAt.getTime() + 540 * 60_000);
+    // No acknowledgement / restoration targets for P4 on Standard 9x5
     expect(slas.map((s) => s.metric).sort()).toEqual(['resolution', 'response']);
   });
 });

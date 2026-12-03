@@ -41,7 +41,7 @@ async function roleId(tx: Tx, key: string) {
 }
 const slas = (id: string) => withSystem((tx) => tx.select().from(schema.ticketSlas).where(eq(schema.ticketSlas.ticketId, id)));
 const stateOf = async (id: string) => Object.fromEntries((await slas(id)).map((r) => [r.metric, r.state]));
-/** The clocks the default policy pauses: read from its `pause_metrics` (the shipped rule seeded as the column default), never a constant here. */
+/** The clocks the contract's policy pauses: read from its `pause_metrics` (the shipped rule every seeded policy carries), never a constant here. */
 let PAUSABLE: string[] = [];
 let FIRST_ANSWER: string[] = [];
 const expectPaused = async (id: string, why: string) => {
@@ -55,12 +55,12 @@ const expectRunning = async (id: string, why: string) => {
 };
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 
-/** A P1 runs on calendar time (24x7), so a credited pause is wall-clock minutes whatever the hour the test runs at. */
+/** The contract is on Gold 24x7, whose clocks run on calendar time, so a credited pause is wall-clock minutes whatever the hour the test runs at (the default Standard 9x5 runs P1 in business hours). */
 async function incident(title: string, opts: { p1?: boolean } = {}) {
   const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customer, siteId: ids.site, serviceId: ids.service, title: `${title} ${S}`, description: 'sla pause', ...(opts.p1 ? { priorityId: ids.p1 } : {}) }));
   tickets.push(t.id);
   const rows = await slas(t.id);
-  expect(rows.length, 'the default policy gives the ticket clocks').toBeGreaterThan(0);
+  expect(rows.length, 'the contract policy gives the ticket clocks').toBeGreaterThan(0);
   return t;
 }
 
@@ -70,12 +70,14 @@ beforeAll(async () => {
     if (!adm) throw new Error('admin user missing (seed not applied?)');
     ids.adminUser = adm.id;
     for (const k of ['new', 'in_progress', 'pending_customer', 'pending_vendor', 'pending_change', 'on_hold', 'awaiting_approval', 'resolved', 'in_fulfilment']) st[k] = await optionId(tx, k);
-    const [policy] = await tx.select({ id: schema.slaPolicies.id, pauseMetrics: schema.slaPolicies.pauseMetrics, pauseWaitingOn: schema.slaPolicies.pauseWaitingOn }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isDefault, true)).limit(1);
-    ids.policy = policy!.id;
-    PAUSABLE = policy!.pauseMetrics;
+    // The seeded Gold 24x7 policy (every target on calendar time); its pause rule is the shipped one, like every seeded policy's.
+    const [policy] = await tx.select({ id: schema.slaPolicies.id, pauseMetrics: schema.slaPolicies.pauseMetrics, pauseWaitingOn: schema.slaPolicies.pauseWaitingOn }).from(schema.slaPolicies).where(eq(schema.slaPolicies.key, 'gold_24x7')).limit(1);
+    if (!policy) throw new Error('gold_24x7 policy missing (seed not applied?)');
+    ids.policy = policy.id;
+    PAUSABLE = policy.pauseMetrics;
     FIRST_ANSWER = ['acknowledgement', 'response', 'restoration', 'resolution'].filter((m) => !PAUSABLE.includes(m));
     expect(PAUSABLE).toEqual(['resolution', 'restoration']);
-    expect(policy!.pauseWaitingOn).toEqual(['customer', 'vendor', 'change', 'agreement']);
+    expect(policy.pauseWaitingOn).toEqual(['customer', 'vendor', 'change', 'agreement']);
     const [p1] = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_priority'), eq(schema.configOptions.key, 'p1'))).limit(1);
     ids.p1 = p1!.id;
     const [c] = await tx.insert(schema.customers).values({ code: `SP${S}`.toUpperCase(), name: `Pause Customer ${S}` }).returning();
@@ -84,7 +86,7 @@ beforeAll(async () => {
     ids.site = site.id;
     const [svc] = await tx.insert(schema.services).values({ key: `sp_svc_${S}`, name: `Pause Service ${S}`, domain: 'noc' }).returning();
     ids.service = svc.id;
-    const [contract] = await tx.insert(schema.contracts).values({ customerId: c.id, number: `SP-${S}`, name: `Pause AMC ${S}`, status: 'active', startDate: day(-10), endDate: day(355), slaPolicyId: policy!.id }).returning();
+    const [contract] = await tx.insert(schema.contracts).values({ customerId: c.id, number: `SP-${S}`, name: `Pause AMC ${S}`, status: 'active', startDate: day(-10), endDate: day(355), slaPolicyId: policy.id }).returning();
     ids.contract = contract.id;
     await tx.insert(schema.contractServices).values({ contractId: contract.id, customerId: c.id, serviceId: svc.id });
     const [pa] = await tx.insert(schema.users).values({ email: `sp.admin.${S}@example.test`, name: 'Nisha Approver', userType: 'customer', customerId: c.id, status: 'active' }).returning();

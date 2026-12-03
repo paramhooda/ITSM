@@ -202,6 +202,77 @@ On an upgraded installation one more root may appear, `legacy` "Legacy classific
 - 107 standard-change candidates (41 Low-risk, 66 Medium-risk; 8 destructive Low-risk ones flagged, appendix C) and 28 commercial-first activities (appendix D) are classification leaves now and become templates and a routing rule in later commits.
 - Finding and alert leaves (vulnerability detections, RPO/RTO breach, temperature alerts), vendor-specific leaf names, slashes in labels, the Issue/Failure suffix drift and the approval anomalies of the request master are the owner's content and load as supplied (Q13, Q19).
 
+## SLA policies and fulfilment classes (the SLA commit)
+
+Four SLA policies load by key as editable system defaults (`sla_policies.key`), inserted only when missing, so an administrator's edit, rename or deletion survives a restart. The 24x7 pair marks every target *24x7* so a contract's support-hours calendar cannot slow it down; the 9x5 pair runs every clock, P1 included, in working minutes on the policy's calendar (the contract's support-hours calendar when it has one), so a P1 logged Friday 17:55 is due to be acknowledged Monday 09:05 on Gold 9x5 and 09:25 on Standard 9x5. Standard 9x5 is the platform default only when no active default exists. On an upgraded installation the three legacy policies are keyed by name (stamp `catalog_keys_v1`), kept, and deactivated once when unused (stamp `legacy_policies_v1`); nothing is deleted. Every policy pauses the resolution and restoration clocks for the customer, a supplier, a scheduled change and an agreed hold; no change targets (changes are scheduled). Columns are minutes: working minutes of the calendar on the 9x5 pair (1 bh = 60, 1 bd = 540 on the seeded nine-hour calendar), calendar minutes on the 24x7 pair.
+
+### Gold 24x7 (`gold_24x7`)
+
+Calendar 24x7; calendar time on every target; warning at 60 % on P1/P2 resolution, 75 % elsewhere.
+
+| Row | Acknowledge | Respond | Restore | Resolve |
+|---|---|---|---|---|
+| P1 | 10 | 15 | 120 (2h) | 240 (4h) |
+| P2 | 15 | 30 | 240 (4h) | 480 (8h) |
+| P3 | — | 60 | — | 1,440 (1 day) |
+| P4 | — | 240 | — | 2,880 (2 days) |
+| P5 | — | 480 | — | 7,200 (5 days) |
+| request · any | — | 60 | — | 1,440 (class overrides) |
+| problem · any | — | 1,440 | — | 43,200 (30 days) |
+
+### Silver 24x7 (`silver_24x7`)
+
+Calendar 24x7; calendar time on every target; warning at 70 % on P1/P2 resolution, 75 % elsewhere.
+
+| Row | Acknowledge | Respond | Restore | Resolve |
+|---|---|---|---|---|
+| P1 | 15 | 30 | 240 (4h) | 480 (8h) |
+| P2 | 30 | 60 | 480 (8h) | 960 (16h) |
+| P3 | — | 120 | — | 2,880 (2 days) |
+| P4 | — | 480 | — | 4,320 (3 days) |
+| P5 | — | 1,440 | — | 10,080 (7 days) |
+| request · any | — | 240 | — | 2,880 (class overrides) |
+| problem · any | — | 1,440 | — | 43,200 (30 days) |
+
+### Gold 9x5 (`gold_9x5`)
+
+Calendar Business Hours (Mon-Fri 09:00-18:00 IST), India Public Holidays; working minutes; warning at 60 % on P1/P2 resolution, 75 % elsewhere.
+
+| Row | Acknowledge | Respond | Restore | Resolve |
+|---|---|---|---|---|
+| P1 | 10 | 15 | 120 (2 bh) | 240 (4 bh) |
+| P2 | 15 | 30 | 240 (4 bh) | 540 (1 bd) |
+| P3 | — | 60 (1 bh) | — | 1,620 (3 bd) |
+| P4 | — | 240 (4 bh) | — | 2,700 (5 bd) |
+| P5 | — | 540 (1 bd) | — | 5,400 (10 bd) |
+| request · any | — | 60 (1 bh) | — | 1,080 (2 bd; class overrides) |
+| problem · any | — | 540 (1 bd) | — | 16,200 (30 bd) |
+
+### Standard 9x5 (`standard_9x5`) — platform default
+
+Calendar Business Hours (Mon-Fri 09:00-18:00 IST), India Public Holidays; working minutes; warning at 75 %.
+
+| Row | Acknowledge | Respond | Restore | Resolve |
+|---|---|---|---|---|
+| P1 | 30 | 60 (1 bh) | 240 (4 bh) | 480 (8 bh) |
+| P2 | 60 (1 bh) | 120 (2 bh) | 540 (1 bd) | 1,080 (2 bd) |
+| P3 | — | 240 (4 bh) | — | 2,700 (5 bd) |
+| P4 | — | 540 (1 bd) | — | 5,400 (10 bd) |
+| P5 | — | 1,080 (2 bd) | — | 10,800 (20 bd) |
+| request · any | — | 60 (1 bh) | — | 2,700 (5 bd = F3; class overrides) |
+| problem · any | — | 540 (1 bd) | — | 16,200 (30 bd) |
+
+### Fulfilment classes
+
+The request master's `Fulfillment Class` column (F1 80, F2 232, F3 185, F4 1 of the 498 activities) loads as the option list `fulfilment_class` (Administration → Option lists → Fulfilment classes). A class sets the **resolution** clock of a request raised on a classed item: hours × 60 plus days × the working day of the calendar the policy's request clock resolves to, so a business day is a calendar day on a 24x7 policy ("F2 · 2 days, 24x7") and a nine-hour day on the business calendar ("F2 · 2 bd"). The response clock stays the policy's. An item without a class keeps the policy's request row. The hours, days and the agreed-date flag are editable on the option; the label is free text.
+
+| Key | Label | Metadata | Resolution clock |
+|---|---|---|---|
+| `f1` | F1 · 4 business hours | `{ hours: 4 }` | 240 working minutes on a 9x5 policy; 4 hours on a 24x7 policy |
+| `f2` | F2 · 2 business days | `{ days: 2 }` | 1,080 working minutes on the seeded business calendar (two 9-hour days), 1,440 on Extended Hours; 2 calendar days (2,880) on a 24x7 policy |
+| `f3` | F3 · 5 business days | `{ days: 5 }` | 2,700 working minutes on the business calendar; 5 calendar days on a 24x7 policy |
+| `f4` | F4 · 10 business days / agreed date | `{ days: 10, agreedDate: true }` | 5,400 working minutes on the business calendar; the ticket says "or agreed date" wherever the target is shown |
+
 ## A note for reviewers on product names
 
 The data files name the owner's own products and platforms (Microsoft 365, AWS, Azure, GoAnywhere MFT, PRTG, Fortra) because the masters do. The repository rule "no model or vendor names" is the list of AI providers; the catalog data is not a violation of it.

@@ -4,7 +4,9 @@ import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
-import { addWorkingMinutes, CALENDAR_24X7, type CalendarDef } from '@/lib/calendar';
+import { addWorkingMinutes, workingDayMinutes, formatTarget, CALENDAR_24X7, type CalendarDef } from '@/lib/calendar';
+import { tombstone } from '@/seed/catalog/tombstones';
+import { loadFulfilmentClass, fulfilmentMinutes } from './engine';
 import { contractStatusOptions, statusDisplay, sequential } from '@/modules/contracts/common';
 import { resolutionCompliance } from './compliance';
 import { toDay, addDays, daysBetween } from '@/modules/reports/dates';
@@ -86,8 +88,8 @@ async function assertPriorityIds(ctx: Ctx, targets: TargetInput[]) {
 // ---------------------------------------------------------------- read
 
 async function loadExtras(ctx: Ctx, policyIds: string[]) {
-  if (!policyIds.length) return { targets: [], pauses: [], usage: new Map<string, PolicyUsage>() };
-  const [targets, pauses, contracts, contractServices, catalogItems, services, tickets] = await Promise.all([
+  if (!policyIds.length) return { targets: [], pauses: [], usage: new Map<string, PolicyUsage>(), defaultDayMinutes: 1440 };
+  const [targets, pauses, contracts, contractServices, catalogItems, services, tickets, defaultCalendar] = await Promise.all([
     ctx.tx
       .select({
         id: schema.slaTargets.id,
@@ -115,7 +117,10 @@ async function loadExtras(ctx: Ctx, policyIds: string[]) {
     ctx.tx.select({ policyId: schema.catalogItems.slaPolicyId, count: sql<number>`count(*)::int` }).from(schema.catalogItems).where(inArray(schema.catalogItems.slaPolicyId, policyIds)).groupBy(schema.catalogItems.slaPolicyId),
     ctx.tx.select({ policyId: schema.services.defaultSlaPolicyId, count: sql<number>`count(*)::int` }).from(schema.services).where(inArray(schema.services.defaultSlaPolicyId, policyIds)).groupBy(schema.services.defaultSlaPolicyId),
     ctx.tx.select({ policyId: schema.tickets.slaPolicyId, count: sql<number>`count(*)::int` }).from(schema.tickets).where(inArray(schema.tickets.slaPolicyId, policyIds)).groupBy(schema.tickets.slaPolicyId),
+    ctx.tx.select({ is24x7: schema.businessCalendars.is24x7, hours: schema.businessCalendars.hours }).from(schema.businessCalendars).where(eq(schema.businessCalendars.isDefault, true)).limit(1),
   ]);
+  // A policy without a calendar runs on the default calendar (`resolveCalendar`), so its figures print in that calendar's day length.
+  const defaultDayMinutes = defaultCalendar[0] ? workingDayMinutes(defaultCalendar[0]) : 1440;
   const usage = new Map<string, PolicyUsage>();
   for (const id of policyIds) {
     usage.set(id, {
@@ -126,17 +131,19 @@ async function loadExtras(ctx: Ctx, policyIds: string[]) {
       tickets: tickets.find((c) => c.policyId === id)?.count ?? 0,
     });
   }
-  return { targets, pauses, usage };
+  return { targets, pauses, usage, defaultDayMinutes };
 }
 
 function policySelect() {
   return {
     id: schema.slaPolicies.id,
+    key: schema.slaPolicies.key,
     name: schema.slaPolicies.name,
     description: schema.slaPolicies.description,
     calendarId: schema.slaPolicies.calendarId,
     calendarName: schema.businessCalendars.name,
     calendarIs24x7: schema.businessCalendars.is24x7,
+    calendarHours: schema.businessCalendars.hours,
     calendarTimezone: schema.businessCalendars.timezone,
     holidayCalendarId: schema.slaPolicies.holidayCalendarId,
     holidayCalendarName: schema.holidayCalendars.name,
@@ -155,29 +162,47 @@ export interface TargetSummaryRow {
   priorityLevel: number | null;
   response: number | null;
   resolution: number | null;
+  /** The same figures printed in the units of the policy's calendar ("4 bh", "3 bd", "4h", "2 days"), through `formatTarget`. */
+  responseText: string | null;
+  resolutionText: string | null;
 }
 
-/** Incident response/resolution minutes per priority, the figures a contract manager compares policies by. */
-export function targetSummary(targets: { ticketType: string; priorityId: string | null; priorityLabel: string | null; priorityLevel: number | null; metric: string; minutes: number }[]): TargetSummaryRow[] {
+/**
+ * Incident response/resolution minutes per priority, the figures a contract
+ * manager compares policies by. `dayMinutes` is the working day of the policy's
+ * calendar (`workingDayMinutes`), so "1620 working minutes" reads "3 bd" on the
+ * 9-hour calendar and a calendar-time target reads "1d 3h" whatever the calendar.
+ */
+export function targetSummary(targets: { ticketType: string; priorityId: string | null; priorityLabel: string | null; priorityLevel: number | null; metric: string; minutes: number; calendarTime?: boolean }[], dayMinutes = 1440): TargetSummaryRow[] {
   const rows = new Map<string, TargetSummaryRow>();
   for (const t of targets) {
     if (t.ticketType !== 'incident') continue;
     const key = t.priorityId ?? 'any';
-    const row = rows.get(key) ?? { priorityId: t.priorityId, priorityLabel: t.priorityLabel ?? 'Any priority', priorityLevel: t.priorityId ? t.priorityLevel : null, response: null, resolution: null };
-    if (t.metric === 'response') row.response = t.minutes;
-    if (t.metric === 'resolution') row.resolution = t.minutes;
+    const row = rows.get(key) ?? { priorityId: t.priorityId, priorityLabel: t.priorityLabel ?? 'Any priority', priorityLevel: t.priorityId ? t.priorityLevel : null, response: null, resolution: null, responseText: null, resolutionText: null };
+    const text = formatTarget(t.minutes, dayMinutes, t.calendarTime ?? false);
+    if (t.metric === 'response') {
+      row.response = t.minutes;
+      row.responseText = text;
+    }
+    if (t.metric === 'resolution') {
+      row.resolution = t.minutes;
+      row.resolutionText = text;
+    }
     rows.set(key, row);
   }
   // priority-specific rows by level, the "any priority" fallback last
   return [...rows.values()].sort((a, b) => (a.priorityLevel ?? Number.MAX_SAFE_INTEGER) - (b.priorityLevel ?? Number.MAX_SAFE_INTEGER) || a.priorityLabel.localeCompare(b.priorityLabel));
 }
 
-function decorate<T extends { id: string }>(row: T, extras: Awaited<ReturnType<typeof loadExtras>>) {
+function decorate<T extends { id: string; calendarId: string | null; calendarIs24x7: boolean | null; calendarHours: Record<string, [string, string][]> | null }>(row: T, extras: Awaited<ReturnType<typeof loadExtras>>) {
   const targets = extras.targets.filter((t) => t.policyId === row.id);
+  // The working day the policy's figures are printed in: its own calendar's, else the default calendar's (where the clocks fall back to).
+  const dayMinutes = row.calendarId && row.calendarIs24x7 !== null ? workingDayMinutes({ is24x7: row.calendarIs24x7, hours: row.calendarHours ?? {} }) : extras.defaultDayMinutes;
   return {
     ...row,
+    dayMinutes,
     targets: targets.map(({ policyId: _p, ...t }) => t),
-    targetSummary: targetSummary(targets),
+    targetSummary: targetSummary(targets, dayMinutes),
     pauseStatusIds: extras.pauses.filter((p) => p.policyId === row.id).map((p) => p.statusId),
     pauseStatuses: extras.pauses.filter((p) => p.policyId === row.id).map((p) => ({ id: p.statusId, label: p.label })),
     usage: extras.usage.get(row.id) ?? { contracts: 0, contractServices: 0, catalogItems: 0, services: 0, tickets: 0 },
@@ -308,7 +333,9 @@ export async function deletePolicy(ctx: Ctx, id: string) {
   if (u.tickets) refs.push(`${u.tickets} ticket(s)`);
   if (refs.length) throw new ConflictError(`This policy is referenced by ${refs.join(', ')}. Deactivate it instead.`);
   await ctx.tx.delete(schema.slaPolicies).where(eq(schema.slaPolicies.id, id));
-  await ctx.audit({ entityType: 'sla_policy', entityId: id, entityLabel: policy.name, action: 'delete' });
+  // A seeded policy stays deleted: the tombstone makes the keyed insert-if-missing skip it on the next start.
+  if (policy.key) await tombstone(ctx.tx, 'sla_policies', policy.key, { deletedBy: ctx.user.id, name: policy.name });
+  await ctx.audit({ entityType: 'sla_policy', entityId: id, entityLabel: policy.name, action: 'delete', metadata: { key: policy.key, tombstoned: !!policy.key } });
   return { deleted: true };
 }
 
@@ -352,26 +379,52 @@ export function resolveTargets<T extends { ticketType: string; priorityId: strin
   return out;
 }
 
-export async function preview(ctx: Ctx, params: { policyId: string; ticketType: TicketType; priorityId?: string | null; start?: string }) {
+/**
+ * Due and warning times of a policy for a ticket type and priority from a start
+ * instant, on the policy's own calendar (a contract's support-hours calendar is
+ * not known here). With `catalogItemId` on a request, the item's fulfilment
+ * class sets the resolution target the way the engine does: hours plus days ×
+ * the working day of the calendar the policy's request resolution row runs on.
+ */
+export async function preview(ctx: Ctx, params: { policyId: string; ticketType: TicketType; priorityId?: string | null; start?: string; catalogItemId?: string | null }) {
   const [policy] = await ctx.tx.select().from(schema.slaPolicies).where(eq(schema.slaPolicies.id, params.policyId)).limit(1);
   if (!policy) throw new NotFoundError('SLA policy');
   const start = params.start ? new Date(params.start) : new Date();
   if (isNaN(start.getTime())) throw new ValidationError('Invalid start date');
   const targets = await ctx.tx.select().from(schema.slaTargets).where(eq(schema.slaTargets.policyId, policy.id));
-  const applicable = resolveTargets(targets, params.ticketType, params.priorityId ?? null);
+  type Applicable = Pick<(typeof targets)[number], 'metric' | 'minutes' | 'warnPct' | 'calendarTime' | 'priorityId'> & { fulfilment?: { classKey: string; classLabel: string; dayMinutes: number; agreedDate: boolean } };
+  const applicable: Applicable[] = resolveTargets(targets, params.ticketType, params.priorityId ?? null);
   const cal = await policyCalendar(ctx, policy);
+  if (params.catalogItemId && params.ticketType === 'request') {
+    const cls = await loadFulfilmentClass(ctx.tx, params.catalogItemId);
+    if (cls) {
+      const base = applicable.find((t) => t.metric === 'resolution');
+      const calendarTime = base?.calendarTime ?? false;
+      const dayMinutes = workingDayMinutes(calendarTime ? CALENDAR_24X7 : cal.def);
+      const row: Applicable = { metric: 'resolution', minutes: fulfilmentMinutes(cls, dayMinutes), warnPct: base?.warnPct ?? 75, calendarTime, priorityId: base?.priorityId ?? null, fulfilment: { classKey: cls.key, classLabel: cls.label, dayMinutes, agreedDate: cls.agreedDate } };
+      const at = applicable.findIndex((t) => t.metric === 'resolution');
+      if (at >= 0) applicable[at] = row;
+      else applicable.push(row);
+    }
+  }
   const metrics = applicable.map((t) => {
     const def = t.calendarTime ? CALENDAR_24X7 : cal.def;
+    const dayMinutes = workingDayMinutes(def);
     const dueAt = addWorkingMinutes(start, t.minutes, def);
     const warnAt = addWorkingMinutes(start, Math.round((t.minutes * t.warnPct) / 100), def);
     return {
       metric: t.metric,
       minutes: t.minutes,
+      /** The target in the units of its calendar ("4 bh", "2 bd", "2 days"). */
+      label: formatTarget(t.minutes, dayMinutes, t.calendarTime || def.is24x7),
+      dayMinutes,
       warnPct: t.warnPct,
       calendarTime: t.calendarTime,
       calendar: t.calendarTime || def.is24x7 ? '24x7' : cal.name,
       timezone: def.timezone,
       appliesTo: t.priorityId ? 'priority' : 'any',
+      source: t.fulfilment ? 'fulfilment_class' : 'policy',
+      ...(t.fulfilment ? { fulfilment: t.fulfilment } : {}),
       dueAt: dueAt.toISOString(),
       warnAt: warnAt.toISOString(),
       elapsedHours: Math.round(((dueAt.getTime() - start.getTime()) / 3_600_000) * 10) / 10,
@@ -379,9 +432,10 @@ export async function preview(ctx: Ctx, params: { policyId: string; ticketType: 
   });
   return {
     policy: { id: policy.id, name: policy.name },
-    calendar: { id: cal.id, name: cal.name, timezone: cal.def.timezone, is24x7: cal.def.is24x7, holidays: cal.def.holidays.length },
+    calendar: { id: cal.id, name: cal.name, timezone: cal.def.timezone, is24x7: cal.def.is24x7, holidays: cal.def.holidays.length, dayMinutes: workingDayMinutes(cal.def) },
     ticketType: params.ticketType,
     priorityId: params.priorityId ?? null,
+    catalogItemId: params.catalogItemId ?? null,
     start: start.toISOString(),
     metrics,
   };

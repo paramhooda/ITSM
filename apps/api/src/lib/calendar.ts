@@ -102,3 +102,8 @@ export const DEFAULT_BUSINESS_HOURS: Record<string, [string, string][]> = {
   thu: [['09:00', '18:00']],
   fri: [['09:00', '18:00']],
 };
+
+// The working-day length and the calendar-aware formatter live in `@itsm/shared` (`duration.ts`) because the web prints
+// and parses the same units; they are re-exported here so the engine, the processor and the tests read them beside the
+// calendar arithmetic they belong to.
+export { workingDayMinutes, formatTarget, fulfilmentClassMinutes, fulfilmentWords, DEFAULT_WORKING_DAY_MINUTES } from '@itsm/shared';

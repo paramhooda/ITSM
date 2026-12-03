@@ -236,7 +236,9 @@ export const CONTRACTS: ReturnType<typeof define>[] = [
           isActive: p.isActive,
           calendar: p.calendarName ?? (p.calendarIs24x7 ? '24x7' : null),
           timezone: p.calendarTimezone ?? null,
-          targets: p.targetSummary.map((t) => ({ priority: t.priorityLabel, responseMinutes: t.response, resolutionMinutes: t.resolution })),
+          // The clock the minutes count on: "bh"/"bd" are business hours and days of the policy calendar, so a 1,620-minute P3 on a 9x5 policy is "3 bd", not 27 hours.
+          clock: p.calendarIs24x7 || p.dayMinutes >= 1440 ? '24x7 calendar time' : `business hours, ${Math.round((p.dayMinutes / 60) * 10) / 10}-hour working day (bh = business hours, bd = business days)`,
+          targets: p.targetSummary.map((t) => ({ priority: t.priorityLabel, response: t.responseText, resolution: t.resolutionText, responseMinutes: t.response, resolutionMinutes: t.resolution })),
           pauseStatuses: p.pauseStatuses.map((s) => s.label),
           ...(isCustomerUser(ctx) ? {} : { usage: p.usage, link: `/admin/sla/${p.id}` }),
         })),

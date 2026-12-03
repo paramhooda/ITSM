@@ -36,6 +36,10 @@ interface CatalogItem {
   defaultPriorityId: string | null;
   serviceId: string | null;
   fulfilmentInstructions: string | null;
+  /** The `fulfilment_class` option (F1 to F4) that sets the request's resolution clock inside the customer's policy. */
+  fulfilmentClassId: string | null;
+  fulfilmentClassLabel: string | null;
+  metadata: Record<string, unknown> | null;
   customerIds: string[];
   portalVisible: boolean;
   isActive: boolean;
@@ -69,7 +73,7 @@ export default function CatalogPage() {
     return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   };
   const f = useConfigFilter(all, {
-    search: [(i) => i.name, (i) => i.key, (i) => i.description, (i) => i.categoryLabel, (i) => pathLabelOf(i.ticketCategoryId, lookups.byId, i.ticketCategoryLabel ?? ''), (i) => i.teamName, (i) => i.slaPolicyName, (i) => i.approvalWorkflowName],
+    search: [(i) => i.name, (i) => i.key, (i) => i.description, (i) => i.categoryLabel, (i) => pathLabelOf(i.ticketCategoryId, lookups.byId, i.ticketCategoryLabel ?? ''), (i) => i.teamName, (i) => i.slaPolicyName, (i) => i.fulfilmentClassLabel, (i) => i.approvalWorkflowName],
     selects: [
       { key: 'category', label: 'Category', options: distinct((i) => [i.categoryId, i.categoryLabel]), predicate: (i, v) => i.categoryId === v },
       { key: 'team', label: 'Team', options: distinct((i) => [i.teamId, i.teamName]), predicate: (i, v) => i.teamId === v },
@@ -88,6 +92,7 @@ export default function CatalogPage() {
     { key: 'icon', label: 'Icon', type: 'text', placeholder: 'lucide icon name', mono: true },
     { key: 'ticketCategoryId', label: 'Ticket category', type: 'custom', span: 2, section: 'Resulting ticket', hint: 'Service area › category the request is classified under', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} ticketType="request" levels="category" disabled={disabled} placeholder="Not classified" /> },
     { key: 'defaultPriorityId', label: 'Default priority', type: 'select', options: lookups.options('ticket_priority').map((o) => ({ value: o.id, label: o.label })) },
+    { key: 'fulfilmentClassId', label: 'Fulfilment class', type: 'select', options: lookups.options('fulfilment_class').map((o) => ({ value: o.id, label: o.label })), hint: 'Sets the resolution clock inside the customer\'s SLA policy (business days follow that policy\'s calendar: a calendar day on a 24x7 policy). Empty keeps the policy\'s request target.' },
     { key: 'serviceId', label: 'Service', type: 'select', options: (lookups.lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name })) },
     { key: 'teamId', label: 'Fulfilment team', type: 'select', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
     { key: 'slaPolicyId', label: 'SLA policy', type: 'select', options: (policies.data?.items ?? []).map((p) => ({ value: p.id, label: p.name })), hint: 'Overrides contract and service policies' },
@@ -101,11 +106,11 @@ export default function CatalogPage() {
 
   const initial: Values = editor.row
     ? { ...editor.row, formSchema: editor.row.formSchema ?? [] }
-    : { key: '', name: '', description: '', categoryId: null, icon: '', ticketCategoryId: null, defaultPriorityId: null, serviceId: null, teamId: null, slaPolicyId: null, approvalWorkflowId: null, fulfilmentInstructions: '', customerIds: [], portalVisible: true, isActive: true, sortOrder: ((q.data?.items.length ?? 0) + 1) * 10, formSchema: [] };
+    : { key: '', name: '', description: '', categoryId: null, icon: '', ticketCategoryId: null, defaultPriorityId: null, fulfilmentClassId: null, serviceId: null, teamId: null, slaPolicyId: null, approvalWorkflowId: null, fulfilmentInstructions: '', customerIds: [], portalVisible: true, isActive: true, sortOrder: ((q.data?.items.length ?? 0) + 1) * 10, formSchema: [] };
 
   async function submit(v: Values) {
     const body = {
-      key: v.key, name: v.name, description: v.description || null, categoryId: v.categoryId || null, icon: v.icon || null, ticketCategoryId: v.ticketCategoryId || null, defaultPriorityId: v.defaultPriorityId || null, serviceId: v.serviceId || null, teamId: v.teamId || null, slaPolicyId: v.slaPolicyId || null, approvalWorkflowId: v.approvalWorkflowId || null, fulfilmentInstructions: v.fulfilmentInstructions || null, customerIds: (v.customerIds as string[]) ?? [], portalVisible: !!v.portalVisible, isActive: !!v.isActive, sortOrder: Number(v.sortOrder ?? 0),
+      key: v.key, name: v.name, description: v.description || null, categoryId: v.categoryId || null, icon: v.icon || null, ticketCategoryId: v.ticketCategoryId || null, defaultPriorityId: v.defaultPriorityId || null, fulfilmentClassId: v.fulfilmentClassId || null, serviceId: v.serviceId || null, teamId: v.teamId || null, slaPolicyId: v.slaPolicyId || null, approvalWorkflowId: v.approvalWorkflowId || null, fulfilmentInstructions: v.fulfilmentInstructions || null, customerIds: (v.customerIds as string[]) ?? [], portalVisible: !!v.portalVisible, isActive: !!v.isActive, sortOrder: Number(v.sortOrder ?? 0),
       formSchema: ((v.formSchema as FormFieldDef[]) ?? []).map((f) => ({ key: f.key, label: f.label, type: f.type, required: !!f.required, ...(f.type === 'select' ? { options: (f.options ?? []).map((o) => o.trim()).filter(Boolean) } : {}), ...(f.helpText ? { helpText: f.helpText } : {}) })),
     };
     if (editor.row) await update.mutateAsync({ id: editor.row.id, ...body });
@@ -121,6 +126,8 @@ export default function CatalogPage() {
     ) },
     { key: 'category', header: 'Category', render: (r) => <MutedCell>{r.categoryLabel ?? (r.ticketCategoryId ? pathLabelOf(r.ticketCategoryId, lookups.byId, r.ticketCategoryLabel ?? '…') : '—')}</MutedCell> },
     { key: 'sla', header: 'SLA', render: (r) => <MutedCell>{r.slaPolicyName ?? 'Inherited'}</MutedCell> },
+    // The class that sets the request's resolution clock; "Policy default" reads the policy's own request row.
+    { key: 'fulfilment', header: 'Fulfilment', render: (r) => (r.fulfilmentClassLabel ? <span className="text-[12.5px] whitespace-nowrap">{r.fulfilmentClassLabel}</span> : <MutedCell>Policy default</MutedCell>) },
     { key: 'team', header: 'Team', render: (r) => <MutedCell>{r.teamName ?? '—'}</MutedCell> },
     { key: 'approval', header: 'Approval', render: (r) => (r.approvalWorkflowName ? <Badge color="purple">{r.approvalWorkflowName}</Badge> : <MutedCell>None</MutedCell>) },
     { key: 'form', header: 'Form', render: (r) => <MutedCell>{r.formSchema.length} field{r.formSchema.length === 1 ? '' : 's'}</MutedCell> },

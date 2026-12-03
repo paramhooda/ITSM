@@ -188,7 +188,7 @@ function SlaSection({ data, contract, onContract }: { data: PortalServices; cont
           {(contract.responseCommitment || contract.resolutionCommitment) && (
             <KeyValue columns={2} items={[...(contract.responseCommitment ? [{ label: 'Response commitment', value: contract.responseCommitment }] : []), ...(contract.resolutionCommitment ? [{ label: 'Resolution commitment', value: contract.resolutionCommitment }] : [])]} />
           )}
-          <SlaTargetsTable targets={contract.slaPolicy?.targets ?? []} calendarName={contract.slaPolicy?.calendarName ?? contract.supportHours?.name} />
+          <SlaTargetsTable targets={contract.slaPolicy?.targets ?? []} calendarName={contract.supportHours?.name ?? contract.slaPolicy?.calendarName} dayMinutes={contract.supportHours?.dayMinutes ?? contract.slaPolicy?.dayMinutes} />
         </div>
       </Card>
       <Card title="How we did" actions={<Segmented size="sm" value={days} onChange={setDays} options={[{ value: 30, label: 'Last 30 days' }, { value: 90, label: 'Last 90 days' }]} />}>

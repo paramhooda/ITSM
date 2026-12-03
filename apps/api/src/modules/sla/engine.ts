@@ -2,7 +2,7 @@ import { eq, and, inArray, or, isNull, sql } from 'drizzle-orm';
 import { waitingOnLabels, type SlaMetric, type WaitingOn } from '@itsm/shared';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
-import { addWorkingMinutes, workingMinutesBetween, type CalendarDef } from '@/lib/calendar';
+import { addWorkingMinutes, workingMinutesBetween, workingDayMinutes, formatTarget, fulfilmentWords, DEFAULT_WORKING_DAY_MINUTES, type CalendarDef } from '@/lib/calendar';
 import { selectPolicy, resolveCalendar } from './select';
 import { slaPredicates } from './predicates';
 import { loadPauseRule, metricPauses, pauseRuleOf, waitPauses } from './pause';
@@ -29,6 +29,9 @@ export const SYSTEM_ACTOR: SlaActor = { id: null, name: 'System' };
 
 const METRIC_LABEL: Record<SlaMetric, string> = { acknowledgement: 'Acknowledgement', response: 'Response', restoration: 'Restoration', resolution: 'Resolution' };
 export const metricLabel = (m: string) => METRIC_LABEL[m as SlaMetric] ?? m;
+/** The clock as an instruction, for the "SLA applied" line ("Respond 1 bh, Resolve 2 bd"), the words the drawer's columns use. */
+const METRIC_VERB: Record<SlaMetric, string> = { acknowledgement: 'Acknowledge', response: 'Respond', restoration: 'Restore', resolution: 'Resolve' };
+export const metricVerb = (m: string) => METRIC_VERB[m as SlaMetric] ?? m;
 
 /**
  * The clocks a reopen restarts. A reopen clears `resolvedAt` and `restoredAt`
@@ -119,6 +122,86 @@ async function completeRow(tx: Tx, row: SlaRow, at: Date, actor: SlaActor, ticke
   return updated;
 }
 
+// ---------------------------------------------------------------- request fulfilment class
+
+/** A `fulfilment_class` option (F1 to F4) as the engine reads it: hours and days from `metadata`, the key for the event payload and the "or agreed date" label. */
+export interface FulfilmentClass {
+  id: string;
+  key: string;
+  label: string;
+  hours: number;
+  days: number;
+  agreedDate: boolean;
+}
+
+const nonNegative = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+
+/**
+ * The active fulfilment class of a catalog item, or null when the item carries
+ * none, the class is inactive or its metadata sets neither hours nor days (an
+ * administrator cleared it: the policy's request row applies again).
+ */
+export async function loadFulfilmentClass(tx: Tx, catalogItemId: string): Promise<FulfilmentClass | null> {
+  const [row] = await tx
+    .select(fulfilmentClassColumns())
+    .from(schema.catalogItems)
+    .innerJoin(schema.configOptions, eq(schema.configOptions.id, schema.catalogItems.fulfilmentClassId))
+    .where(eq(schema.catalogItems.id, catalogItemId))
+    .limit(1);
+  return row ? fulfilmentClassOf(row) : null;
+}
+
+/** The option columns `fulfilmentClassOf` reads, for a caller that joins or lists `config_options` itself. */
+export const fulfilmentClassColumns = () => ({ id: schema.configOptions.id, key: schema.configOptions.key, label: schema.configOptions.label, metadata: schema.configOptions.metadata, isActive: schema.configOptions.isActive, type: schema.configOptions.type });
+
+/** A `fulfilment_class` option row as the engine reads it, or null when it is inactive, not a class, or sets neither hours nor days. */
+export function fulfilmentClassOf(row: { id: string; key: string; label: string; metadata: unknown; isActive: boolean; type: string }): FulfilmentClass | null {
+  if (!row.isActive || row.type !== 'fulfilment_class') return null;
+  const meta = (row.metadata ?? {}) as Record<string, unknown>;
+  const hours = nonNegative(meta.hours);
+  const days = nonNegative(meta.days);
+  if (!hours && !days) return null;
+  return { id: row.id, key: row.key, label: row.label, hours, days, agreedDate: meta.agreedDate === true };
+}
+
+/**
+ * The fulfilment block of a request ticket's detail: the class the catalog item
+ * carries and the resolution clock it set, in the units of the calendar that
+ * clock runs on ("2 bd" on a business calendar, "2 days" on a 24x7 policy), with
+ * the words a requester reads ("2 business days", "2 days, 24x7") and the "or
+ * agreed date" flag of F4. Null when the item has no usable class.
+ */
+export async function fulfilmentView(tx: Tx, catalogItemId: string, slas: SlaMetricSummary[]) {
+  const cls = await loadFulfilmentClass(tx, catalogItemId);
+  if (!cls) return null;
+  const resolution = slas.find((s) => s.metric === 'resolution') ?? null;
+  const calendarTime = resolution?.calendarTime ?? false;
+  const dayMinutes = resolution?.dayMinutes ?? (calendarTime ? 1440 : DEFAULT_WORKING_DAY_MINUTES);
+  const targetMinutes = resolution?.targetMinutes ?? fulfilmentMinutes(cls, dayMinutes);
+  return {
+    classId: cls.id,
+    classKey: cls.key,
+    classLabel: cls.label,
+    hours: cls.hours,
+    days: cls.days,
+    agreedDate: cls.agreedDate,
+    targetMinutes,
+    calendarTime,
+    dayMinutes,
+    targetText: formatTarget(targetMinutes, dayMinutes, calendarTime),
+    words: fulfilmentWords(cls, calendarTime),
+    dueAt: resolution?.dueAt ?? null,
+    state: resolution?.state ?? null,
+  };
+}
+
+/**
+ * The resolution target of a class in working minutes of the calendar the
+ * request clock runs on: hours are hours, a day is `workingDayMinutes` of that
+ * calendar (1,440 on a 24x7 clock, 540 on the seeded business calendar).
+ */
+export const fulfilmentMinutes = (cls: Pick<FulfilmentClass, 'hours' | 'days'>, dayMinutes: number) => Math.round(cls.hours * 60 + cls.days * dayMinutes);
+
 export function formatMinutes(min: number) {
   const m = Math.round(min);
   if (m < 60) return `${m}m`;
@@ -170,10 +253,26 @@ export async function applySlas(tx: Tx, ticket: TicketRow, actor: SlaActor, opts
     .from(schema.slaTargets)
     .where(and(eq(schema.slaTargets.policyId, policy.id), eq(schema.slaTargets.ticketType, ticket.type), ticket.priorityId ? or(eq(schema.slaTargets.priorityId, ticket.priorityId), isNull(schema.slaTargets.priorityId)) : isNull(schema.slaTargets.priorityId)));
   // Priority-specific targets win over the NULL-priority fallback.
-  const chosen = new Map<SlaMetric, (typeof targets)[number]>();
+  type Target = Pick<(typeof targets)[number], 'priorityId' | 'metric' | 'minutes' | 'warnPct' | 'calendarTime'>;
+  const chosen = new Map<SlaMetric, Target>();
   for (const t of targets) {
     const cur = chosen.get(t.metric);
     if (!cur || (cur.priorityId === null && t.priorityId !== null)) chosen.set(t.metric, t);
+  }
+  // A request raised from a catalog item with a fulfilment class: the class sets the resolution target inside the policy. It inherits the
+  // 24x7 flag of the policy's request resolution row, so on a 24x7 policy a business day is a calendar day and on a 9x5 policy it is a
+  // working day of the contract's or policy's business calendar. Response and acknowledgement stay with the policy, as does the warning threshold.
+  let fulfilment: { classKey: string; dayMinutes: number } | null = null;
+  if (ticket.type === 'request' && ticket.catalogItemId) {
+    const cls = await loadFulfilmentClass(tx, ticket.catalogItemId);
+    if (cls) {
+      const base = chosen.get('resolution');
+      const calendarTime = base?.calendarTime ?? false;
+      const cal = await resolveCalendar(tx, { policy, contractId: ticket.contractId, serviceId: ticket.serviceId, calendarTime });
+      const dayMinutes = workingDayMinutes(cal);
+      chosen.set('resolution', { priorityId: base?.priorityId ?? null, metric: 'resolution', minutes: fulfilmentMinutes(cls, dayMinutes), warnPct: base?.warnPct ?? 75, calendarTime });
+      fulfilment = { classKey: cls.key, dayMinutes };
+    }
   }
   // The policy's rule says which clocks start paused and for which parties (by default resolution and restoration, never for an internal hold).
   const rule = pauseRuleOf(policy);
@@ -221,20 +320,23 @@ export async function applySlas(tx: Tx, ticket: TicketRow, actor: SlaActor, opts
       // Recalculated into the past (e.g. priority raised late): the processor would breach it on the next tick; do it now for consistency.
       Object.assign(values, { state: 'breached', breachedAt: now });
     }
+    // The resolution row of a classed request records the class as its source; every other row records how the policy was chosen.
+    const origin = metric === 'resolution' && fulfilment ? { source: 'fulfilment_class', classKey: fulfilment.classKey, dayMinutes: fulfilment.dayMinutes } : { source: sel.source };
     let row: SlaRow;
     if (prev) {
       [row] = await tx.update(schema.ticketSlas).set(values).where(eq(schema.ticketSlas.id, prev.id)).returning();
-      await addEvent(tx, row, 'recalculated', { targetMinutes: t.minutes, dueAt, source: sel.source, reason: opts.reason ?? 'recalculated' }, now);
+      await addEvent(tx, row, 'recalculated', { targetMinutes: t.minutes, dueAt, ...origin, reason: opts.reason ?? 'recalculated' }, now);
     } else {
       [row] = await tx.insert(schema.ticketSlas).values(values).returning();
-      await addEvent(tx, row, 'started', { targetMinutes: t.minutes, dueAt, source: sel.source, state: row.state }, now);
+      await addEvent(tx, row, 'started', { targetMinutes: t.minutes, dueAt, ...origin, state: row.state }, now);
     }
-    applied.push(`${metricLabel(metric)} ${formatMinutes(t.minutes)}`);
+    // Working minutes print in the units of the calendar the clock runs on: "4 bh" and "2 bd" on a business calendar, "4h" and "2 days" on calendar time.
+    applied.push(`${metricVerb(metric)} ${formatTarget(t.minutes, workingDayMinutes(cal), t.calendarTime || cal.is24x7)}`);
     result.push(row);
   }
   await cancelOrphans(new Set(chosen.keys()));
   await refreshTicketDue(tx, ticket.id);
-  if (applied.length) await addActivity(tx, ticket, actor, `SLA ${opts.reason === 'recalculated' || existing.length ? 'recalculated' : 'applied'} (${policy.name}): ${applied.join(', ')}`, { policyId: policy.id, policyName: policy.name, source: sel.source, metrics: result.map((r) => ({ metric: r.metric, dueAt: r.dueAt, state: r.state })) });
+  if (applied.length) await addActivity(tx, ticket, actor, `SLA ${opts.reason === 'recalculated' || existing.length ? 'recalculated' : 'applied'} (${policy.name}): ${applied.join(', ')}`, { policyId: policy.id, policyName: policy.name, source: sel.source, ...(fulfilment ? { fulfilment } : {}), metrics: result.map((r) => ({ metric: r.metric, dueAt: r.dueAt, state: r.state })) });
   return result;
 }
 
@@ -359,6 +461,10 @@ export interface SlaMetricSummary {
   warned: boolean;
   completedAt: Date | null;
   breachedAt: Date | null;
+  /** The working day of the calendar the clock runs on (1,440 on calendar time), the unit `targetText` and every figure of the row print in. */
+  dayMinutes: number;
+  /** The target through `formatTarget`: "4 bh", "2 bd" on a business calendar, "4h", "2 days" on calendar time. */
+  targetText: string;
 }
 
 export function summarizeRow(row: SlaRow, now = new Date()): SlaMetricSummary {
@@ -366,6 +472,8 @@ export function summarizeRow(row: SlaRow, now = new Date()): SlaMetricSummary {
   const remaining = row.targetMinutes - elapsed;
   const pct = row.targetMinutes > 0 ? Math.round((elapsed / row.targetMinutes) * 1000) / 10 : 0;
   const breached = row.state === 'breached' || (row.state === 'running' && now.getTime() > row.dueAt.getTime());
+  const cal = calendarOf(row);
+  const dayMinutes = workingDayMinutes(cal);
   return {
     id: row.id,
     metric: row.metric,
@@ -375,6 +483,8 @@ export function summarizeRow(row: SlaRow, now = new Date()): SlaMetricSummary {
     targetMinutes: row.targetMinutes,
     warnPct: row.warnPct,
     calendarTime: row.calendarTime,
+    dayMinutes,
+    targetText: formatTarget(row.targetMinutes, dayMinutes, row.calendarTime || cal.is24x7),
     startedAt: row.startedAt,
     dueAt: row.dueAt,
     pausedAt: row.pausedAt,
@@ -413,9 +523,13 @@ export interface SlaCompact {
   state: SlaRow['state'];
   dueAt: Date;
   pctConsumed: number;
+  /** Minutes on the row's clock: working minutes unless `calendarTime`; print through `formatTarget(remainingMinutes, dayMinutes, calendarTime)`. */
   remainingMinutes: number;
   breached: boolean;
   paused: boolean;
+  /** The working day of the row's calendar (1,440 on calendar time): the unit `remainingMinutes` prints in. */
+  dayMinutes: number;
+  calendarTime: boolean;
 }
 
 /** The worst open metric (breached first, then highest consumption); falls back to the worst completed one. */
@@ -431,7 +545,7 @@ export function worstSummary(summaries: SlaMetricSummary[] | undefined): SlaMetr
 export function worstSla(summaries: SlaMetricSummary[] | undefined): SlaCompact | null {
   const pick = worstSummary(summaries);
   if (!pick) return null;
-  return { metric: pick.metric, state: pick.state, dueAt: pick.dueAt, pctConsumed: pick.pctConsumed, remainingMinutes: pick.remainingMinutes, breached: pick.breached, paused: pick.state === 'paused' };
+  return { metric: pick.metric, state: pick.state, dueAt: pick.dueAt, pctConsumed: pick.pctConsumed, remainingMinutes: pick.remainingMinutes, breached: pick.breached, paused: pick.state === 'paused', dayMinutes: pick.dayMinutes, calendarTime: pick.calendarTime };
 }
 
 /** The list-filter predicates over the `tickets` table (query-builder code): the shared vocabulary from `./predicates`. */

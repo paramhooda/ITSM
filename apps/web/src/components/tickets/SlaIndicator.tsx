@@ -1,6 +1,7 @@
 import { PauseCircle, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { fmtDuration, fmtDateTime } from '@/lib/format';
+import { fmtDateTime } from '@/lib/format';
+import { targetText } from '@/components/sla/TargetText';
 import type { SlaCompact } from './types';
 
 export function slaTone(s: { breached: boolean; pctConsumed: number; state: string } | null | undefined): 'bad' | 'warn' | 'good' | 'neutral' {
@@ -12,10 +13,11 @@ export function slaTone(s: { breached: boolean; pctConsumed: number; state: stri
 
 const TONE_TEXT = { bad: 'text-red-600', warn: 'text-amber-600', good: 'text-emerald-600', neutral: 'text-subtle' };
 
-/** Compact SLA cell for lists: remaining time coloured by consumption, "Breached", paused or "—". */
+/** Compact SLA cell for lists: remaining time in the units of the row's clock ("3 bh", "2 bd", "4h") coloured by consumption, "Breached", paused or "—". */
 export function SlaIndicator({ sla, className }: { sla: SlaCompact | null | undefined; className?: string }) {
   if (!sla) return <span className={cn('text-subtle text-xs', className)}>—</span>;
   const tone = slaTone(sla);
+  const left = (minutes: number) => targetText(minutes, sla.dayMinutes, sla.calendarTime);
   const metric = sla.metric.charAt(0).toUpperCase() + sla.metric.slice(1);
   if (sla.state === 'met') {
     return (
@@ -28,13 +30,13 @@ export function SlaIndicator({ sla, className }: { sla: SlaCompact | null | unde
   if (sla.breached || sla.state === 'breached') {
     return (
       <span className={cn('inline-flex items-center gap-1 text-xs font-medium', TONE_TEXT.bad, className)} title={`${metric} breached · due ${fmtDateTime(sla.dueAt)}`}>
-        <AlertTriangle className="h-3.5 w-3.5" /> Breached {sla.remainingMinutes < 0 ? `(${fmtDuration(-sla.remainingMinutes)} over)` : ''}
+        <AlertTriangle className="h-3.5 w-3.5" /> Breached {sla.remainingMinutes < 0 ? `(${left(-sla.remainingMinutes)} over)` : ''}
       </span>
     );
   }
   if (sla.paused) {
     return (
-      <span className={cn('inline-flex items-center gap-1 text-xs text-muted', className)} title={`${metric} paused · ${fmtDuration(sla.remainingMinutes)} left`}>
+      <span className={cn('inline-flex items-center gap-1 text-xs text-muted', className)} title={`${metric} paused · ${left(sla.remainingMinutes)} left`}>
         <PauseCircle className="h-3.5 w-3.5" /> Paused
       </span>
     );
@@ -42,7 +44,7 @@ export function SlaIndicator({ sla, className }: { sla: SlaCompact | null | unde
   return (
     <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium tabular-nums', TONE_TEXT[tone], className)} title={`${metric} · ${Math.round(sla.pctConsumed)}% consumed · due ${fmtDateTime(sla.dueAt)}`}>
       <span className={cn('h-1.5 w-1.5 rounded-full', tone === 'bad' ? 'bg-red-500' : tone === 'warn' ? 'bg-amber-500' : 'bg-emerald-500')} />
-      {fmtDuration(sla.remainingMinutes)}
+      {left(sla.remainingMinutes)}
     </span>
   );
 }

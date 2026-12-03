@@ -51,7 +51,7 @@ export function TicketDetailsRail({ ticket }: { ticket: TicketDetail }) {
           ]}
         />
       </RailCard>
-      <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name} />
+      <SlaCard slas={ticket.slas} policyName={ticket.slaPolicy?.name} fulfilment={ticket.fulfilment} />
       {!isCustomer && (ticket.breachRisk || ticket.lastSentiment) && (
         <RailCard title={<><Gauge className="h-3.5 w-3.5 text-subtle" /> Outlook</>}>
           <RailRows

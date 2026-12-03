@@ -12,9 +12,12 @@
  *   ticket_service_area  25 roots      14 incident areas + 19 activity mains, 5 identical names and 4 synonyms merged (N18), + the platform root amc_field
  *   ticket_category      242 rows      80 incident catalogs + 153 activity subs shared by requests and changes, + 8 AMC categories and the Workplace sub (options.ts)
  *   ticket_subcategory   1,470 rows    766 incident types + 701 change activities, + 3 AMC leaves (options.ts)
- * Later commits load the fulfilment classes, the four SLA policies, the 13 teams
- * and the routing rules, the 498 request items and the standard-change templates
- * through `seedCatalogDefaults`.
+ * Commit 2 adds the four request fulfilment classes (`fulfilment_class` in
+ * options.ts) and, in `sla.ts`, the three calendars, the four SLA policies and the
+ * three approval workflows by key, called from `seedDefaults` in place of the old
+ * insert-if-empty seeds. Later commits load the 13 teams and the routing rules,
+ * the 498 request items and the standard-change templates through
+ * `seedCatalogDefaults`.
  *
  * Normalisation at load (every rule is in `scripts/catalog/rules.mjs` and listed
  * with its rows in `data/report.json` and `docs/CATALOG-DEFAULTS.md`): N1 whitespace,

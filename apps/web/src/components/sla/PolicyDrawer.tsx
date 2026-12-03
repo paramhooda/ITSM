@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Save, Copy, Trash2, Star, Plus, Unlink, Search, FileSignature, BarChart3 } from 'lucide-react';
-import { SLA_METRICS, TICKET_TYPES, WAITING_ON } from '@itsm/shared';
+import { SLA_METRICS, TICKET_TYPES, WAITING_ON, DEFAULT_WORKING_DAY_MINUTES } from '@itsm/shared';
 import { get, post, patch, put, del } from '@/api/client';
 import { Button, Badge, Card, Input, Textarea, Select, Toggle, Field, Drawer, Tabs, LoadingBlock, ErrorBlock, Dialog, ConfirmDialog, EmptyState, Checkbox, ProgressBar } from '@/components/ui';
 import { useLookups } from '@/hooks/useLookups';
@@ -207,6 +207,12 @@ function PolicyDrawerInner({ policyId, initialTab, onClose, onSaved }: Omit<Poli
 
   const p = policyQ.data;
   const selectedCal = calendars.find((c) => c.id === calendarId);
+  // The working day a target's minutes are read and typed in: the chosen calendar's, else the saved policy's (the default calendar's when it has none), else the seeded nine-hour day.
+  const dayMinutes = selectedCal?.dayMinutes ?? (calendarId === (p?.calendarId ?? null) ? p?.dayMinutes : undefined) ?? DEFAULT_WORKING_DAY_MINUTES;
+  const dayHours = Math.round((dayMinutes / 60) * 10) / 10;
+  const minutesHint = dayMinutes >= 1440
+    ? `Minutes are working minutes on the policy's calendar: on a 24x7 calendar a business day is a calendar day, so 2bd is 2880.`
+    : `Minutes are working minutes on the policy's calendar: on the ${dayHours}-hour ${selectedCal?.name ?? 'business'} calendar 2 business days is ${2 * dayMinutes}, not 2d (2880). Tick 24x7 on a row to count every minute instead.`;
 
   const policyForm = (
     <div className="flex flex-col gap-5">
@@ -231,7 +237,8 @@ function PolicyDrawerInner({ policyId, initialTab, onClose, onSaved }: Omit<Poli
         <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
           <div>
             <div className="text-[13px] font-semibold">Targets <span className="text-muted font-normal">· {targetCount} defined</span></div>
-            <div className="text-[12px] text-muted">Durations like 30m, 4h or 2d · warn % · 24x7 clock · a priority row beats "Any priority"</div>
+            <div className="text-[12px] text-muted">Durations like 30m, 4h, 2bd or 4bh · warn % · 24x7 clock · a priority row beats "Any priority"</div>
+            <div className="text-[12px] text-muted" data-testid="policy-minutes-hint">{minutesHint}</div>
           </div>
           <Segmented size="sm" options={TICKET_TYPES.map((t) => ({ value: t, label: titleCase(t), count: Object.entries(cells).filter(([k, v]) => k.startsWith(`${t}|`) && v.minutes).length }))} value={ticketType} onChange={setTicketType} />
         </div>
@@ -255,7 +262,7 @@ function PolicyDrawerInner({ policyId, initialTab, onClose, onSaved }: Omit<Poli
                     return (
                       <td key={m} className="align-top">
                         <div className="flex items-center gap-1.5">
-                          <DurationInput size="sm" width={72} value={v?.minutes ?? null} disabled={ro} onChange={(min) => setCell(key, { minutes: min })} placeholder="—" />
+                          <DurationInput size="sm" width={72} value={v?.minutes ?? null} disabled={ro} onChange={(min) => setCell(key, { minutes: min })} placeholder="—" units={v?.calendarTime ? 'elapsed' : 'working'} dayMinutes={v?.calendarTime ? 1440 : dayMinutes} />
                           <input type="number" min={1} max={100} title="Warn at % of target" style={{ width: 54, flex: 'none' }} className="input h-8 py-0 px-1 text-[12px] text-center disabled:opacity-40" disabled={ro || !v?.minutes} value={v?.warnPct ?? 75} onChange={(e) => setCell(key, { warnPct: Math.min(100, Math.max(1, Number(e.target.value) || 75)) })} />
                           <label className="inline-flex items-center gap-1 text-[11px] text-muted cursor-pointer select-none" title="Measure on calendar time (24x7) regardless of business hours">
                             <input type="checkbox" className="h-3.5 w-3.5 accent-navy-800 disabled:opacity-40" disabled={ro || !v?.minutes} checked={!!v?.calendarTime} onChange={(e) => setCell(key, { calendarTime: e.target.checked })} />
@@ -309,6 +316,7 @@ function PolicyDrawerInner({ policyId, initialTab, onClose, onSaved }: Omit<Poli
           ]}
         />
       )}
+      {!isNew && p?.description && tab === 'policy' && <p className="text-[12.5px] text-muted -mt-1" data-testid="policy-sentence">{p.description}</p>}
       {(isNew || tab === 'policy') && policyForm}
       {!isNew && p && tab === 'contracts' && <ContractsTab policy={p} />}
       {!isNew && tab === 'compliance' && <ComplianceTab policyId={policyId!} />}
@@ -551,9 +559,9 @@ function ComplianceTab({ policyId }: { policyId: string }) {
 // ---------------------------------------------------------------- preview
 
 interface Preview {
-  calendar: { name: string; timezone: string; is24x7: boolean; holidays: number };
+  calendar: { name: string; timezone: string; is24x7: boolean; holidays: number; dayMinutes: number };
   start: string;
-  metrics: { metric: string; minutes: number; warnPct: number; calendar: string; appliesTo: string; dueAt: string; warnAt: string; elapsedHours: number }[];
+  metrics: { metric: string; minutes: number; label: string; dayMinutes: number; warnPct: number; calendar: string; appliesTo: string; source: 'policy' | 'fulfilment_class'; fulfilment?: { classKey: string; classLabel: string; dayMinutes: number; agreedDate: boolean }; dueAt: string; warnAt: string; elapsedHours: number }[];
 }
 
 function PreviewPanel({ policyId, dirty }: { policyId: string; dirty: boolean }) {
@@ -592,7 +600,7 @@ function PreviewPanel({ policyId, dirty }: { policyId: string; dirty: boolean })
                   {q.data.metrics.map((m) => (
                     <tr key={m.metric}>
                       <td className="font-medium">{METRIC_LABEL[m.metric as Metric] ?? m.metric}</td>
-                      <td className="text-muted">{formatDuration(m.minutes)} · {m.calendar === '24x7' ? '24x7' : 'business hrs'}</td>
+                      <td className="text-muted" title={`${m.minutes} minutes`}>{m.label} · {m.calendar === '24x7' ? '24x7' : 'business hrs'}{m.fulfilment ? ` · item class ${m.fulfilment.classKey.toUpperCase()}` : ''}</td>
                       <td className="tnum">{fmtDateTime(m.dueAt)}</td>
                       <td className="tnum text-muted">{m.warnPct}% · {fmtDateTime(m.warnAt)}</td>
                     </tr>

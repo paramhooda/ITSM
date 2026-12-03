@@ -4,10 +4,9 @@ import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import { OPTION_SEEDS, PRIORITY_MATRIX, TEAM_SEEDS, CI_TYPE_SEEDS, RELATIONSHIP_TYPE_SEEDS, KB_CATEGORY_SEEDS } from './options';
 import { NOTIFICATION_TEMPLATE_SEEDS_ALL, NOTIFICATION_RULE_SEEDS } from './templates';
-import { DEFAULT_BUSINESS_HOURS } from '@/lib/calendar';
-import { INDIA_HOLIDAY_CALENDAR, holidaysFor } from './holidays';
 import { applyOptionUpgrades, applyTicketUpgrades } from './upgrades';
 import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDefaults } from './catalog';
+import { applyCatalogKeysUpgrade, applyLegacyPoliciesUpgrade, seedCalendarsByKey, seedSlaPoliciesByKey, seedApprovalWorkflowsByKey, CUSTOMER_APPROVAL_DESCRIPTION } from './catalog/sla';
 import { logger } from '@/core/logger';
 
 export async function seedDefaults(tx: Tx) {
@@ -21,8 +20,13 @@ export async function seedDefaults(tx: Tx) {
   await applyClassificationUpgrades(tx);
   await seedPriorityMatrix(tx);
   await seedTeams(tx);
-  await seedCalendars(tx);
-  await seedSlaPolicies(tx);
+  // SLA defaults by key (seed/catalog/sla.ts): the legacy rows of an upgraded installation get their keys once, the three calendars and the
+  // four policies are inserted where missing, then the unused legacy policies are deactivated once (never the default, never deleted).
+  await applyCatalogKeysUpgrade(tx);
+  const calendars = await seedCalendarsByKey(tx);
+  const policies = await seedSlaPoliciesByKey(tx);
+  await applyLegacyPoliciesUpgrade(tx);
+  logger.info({ calendars: calendars.inserted, policies: policies.inserted }, `catalog defaults: ${calendars.total} calendars (${calendars.inserted.length} new), ${policies.total} SLA policies (${policies.inserted.length} new)`);
   await seedCiTypes(tx);
   await seedRelationshipTypes(tx);
   await seedKbCategories(tx);
@@ -137,73 +141,6 @@ async function seedTeamShifts(tx: Tx) {
   }
 }
 
-async function seedCalendars(tx: Tx) {
-  const [existing] = await tx.select({ id: schema.businessCalendars.id }).from(schema.businessCalendars).limit(1);
-  if (existing) return;
-  const [hol] = await tx.insert(schema.holidayCalendars).values({ name: INDIA_HOLIDAY_CALENDAR, country: 'IN' }).returning();
-  // The seed year and the next: the fixed national dates for both, the movable ones where the table has the year.
-  const year = new Date().getUTCFullYear();
-  for (const h of holidaysFor([year, year + 1])) await tx.insert(schema.holidays).values({ calendarId: hol.id, date: h.date, name: h.name }).onConflictDoNothing();
-  await tx.insert(schema.businessCalendars).values([
-    { name: '24x7', description: 'Round-the-clock coverage', timezone: 'Asia/Kolkata', is24x7: true, hours: {}, isDefault: true },
-    { name: 'Business Hours (Mon-Fri 09:00-18:00 IST)', description: 'Standard business hours', timezone: 'Asia/Kolkata', is24x7: false, hours: DEFAULT_BUSINESS_HOURS, holidayCalendarId: hol.id },
-    { name: 'Extended Hours (Mon-Sat 08:00-20:00 IST)', description: 'Extended support window', timezone: 'Asia/Kolkata', is24x7: false, hours: { mon: [['08:00', '20:00']], tue: [['08:00', '20:00']], wed: [['08:00', '20:00']], thu: [['08:00', '20:00']], fri: [['08:00', '20:00']], sat: [['08:00', '20:00']] }, holidayCalendarId: hol.id },
-  ]);
-}
-
-async function seedSlaPolicies(tx: Tx) {
-  const [existing] = await tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).limit(1);
-  if (existing) return;
-  const cals = await tx.select().from(schema.businessCalendars);
-  const c247 = cals.find((c) => c.is24x7)!;
-  const cBiz = cals.find((c) => !c.is24x7)!;
-  const prio = async (k: string) => (await optionId(tx, 'ticket_priority', k))!;
-  const P = { p1: await prio('p1'), p2: await prio('p2'), p3: await prio('p3'), p4: await prio('p4'), p5: await prio('p5') };
-
-  type T = { ticketType: 'incident' | 'request' | 'problem' | 'change'; priority: keyof typeof P | null; metric: 'acknowledgement' | 'response' | 'restoration' | 'resolution'; minutes: number; calendarTime?: boolean };
-  const standard: T[] = [
-    { ticketType: 'incident', priority: 'p1', metric: 'acknowledgement', minutes: 15, calendarTime: true },
-    { ticketType: 'incident', priority: 'p1', metric: 'response', minutes: 30, calendarTime: true },
-    { ticketType: 'incident', priority: 'p1', metric: 'restoration', minutes: 240, calendarTime: true },
-    { ticketType: 'incident', priority: 'p1', metric: 'resolution', minutes: 480, calendarTime: true },
-    { ticketType: 'incident', priority: 'p2', metric: 'acknowledgement', minutes: 30, calendarTime: true },
-    { ticketType: 'incident', priority: 'p2', metric: 'response', minutes: 60, calendarTime: true },
-    { ticketType: 'incident', priority: 'p2', metric: 'restoration', minutes: 480, calendarTime: true },
-    { ticketType: 'incident', priority: 'p2', metric: 'resolution', minutes: 1440, calendarTime: true },
-    { ticketType: 'incident', priority: 'p3', metric: 'response', minutes: 240 },
-    { ticketType: 'incident', priority: 'p3', metric: 'resolution', minutes: 1440 },
-    { ticketType: 'incident', priority: 'p4', metric: 'response', minutes: 480 },
-    { ticketType: 'incident', priority: 'p4', metric: 'resolution', minutes: 2880 },
-    { ticketType: 'incident', priority: 'p5', metric: 'response', minutes: 1440 },
-    { ticketType: 'incident', priority: 'p5', metric: 'resolution', minutes: 7200 },
-    { ticketType: 'request', priority: 'p1', metric: 'response', minutes: 60, calendarTime: true },
-    { ticketType: 'request', priority: 'p1', metric: 'resolution', minutes: 480, calendarTime: true },
-    { ticketType: 'request', priority: 'p2', metric: 'response', minutes: 240 },
-    { ticketType: 'request', priority: 'p2', metric: 'resolution', minutes: 1440 },
-    { ticketType: 'request', priority: 'p3', metric: 'response', minutes: 480 },
-    { ticketType: 'request', priority: 'p3', metric: 'resolution', minutes: 2880 },
-    { ticketType: 'request', priority: 'p4', metric: 'response', minutes: 960 },
-    { ticketType: 'request', priority: 'p4', metric: 'resolution', minutes: 4800 },
-    { ticketType: 'request', priority: 'p5', metric: 'response', minutes: 1440 },
-    { ticketType: 'request', priority: 'p5', metric: 'resolution', minutes: 9600 },
-    { ticketType: 'problem', priority: null, metric: 'response', minutes: 1440 },
-    { ticketType: 'problem', priority: null, metric: 'resolution', minutes: 43200 },
-  ];
-  const premiumFactor = 0.5;
-
-  const policies = [
-    { name: 'Standard SLA', description: 'Default policy: P1/P2 on a 24x7 clock, P3-P5 on business hours.', isDefault: true, targets: standard, calendarId: cBiz.id },
-    { name: 'Premium 24x7 SLA', description: 'All priorities on a 24x7 clock with tighter targets.', isDefault: false, targets: standard.map((t) => ({ ...t, minutes: Math.max(10, Math.round(t.minutes * premiumFactor)), calendarTime: true })), calendarId: c247.id },
-    { name: 'Business Hours SLA', description: 'All priorities measured in business hours only.', isDefault: false, targets: standard.map((t) => ({ ...t, calendarTime: false })), calendarId: cBiz.id },
-  ];
-  for (const p of policies) {
-    const [row] = await tx.insert(schema.slaPolicies).values({ name: p.name, description: p.description, isDefault: p.isDefault, calendarId: p.calendarId, holidayCalendarId: cBiz.holidayCalendarId }).returning();
-    await tx.insert(schema.slaTargets).values(
-      p.targets.map((t) => ({ policyId: row.id, ticketType: t.ticketType, priorityId: t.priority ? P[t.priority] : null, metric: t.metric, minutes: t.minutes, warnPct: 75, calendarTime: t.calendarTime ?? false })),
-    );
-  }
-}
-
 async function seedCiTypes(tx: Tx) {
   let order = 0;
   for (const t of CI_TYPE_SEEDS) {
@@ -257,18 +194,11 @@ async function seedEscalationRules(tx: Tx) {
   ]);
 }
 
-const CUSTOMER_APPROVAL_DESCRIPTION = 'Approved by an approver of the customer organisation (an administrator, or a user given the approval right).';
-
 async function seedApprovalWorkflows(tx: Tx) {
   // Approver eligibility became a permission: the seeded description still carrying the administrator-only wording is reworded once (an edited one is left alone).
   await tx.update(schema.approvalWorkflows).set({ description: CUSTOMER_APPROVAL_DESCRIPTION }).where(and(eq(schema.approvalWorkflows.name, 'Customer approval'), eq(schema.approvalWorkflows.description, 'Approved by a customer administrator or escalation contact.')));
-  const [existing] = await tx.select({ id: schema.approvalWorkflows.id }).from(schema.approvalWorkflows).limit(1);
-  if (existing) return;
-  await tx.insert(schema.approvalWorkflows).values([
-    { name: 'Customer approval', description: CUSTOMER_APPROVAL_DESCRIPTION, steps: [{ name: 'Customer approval', approverType: 'customer_admin', required: 'any' }] },
-    { name: 'Service manager approval', description: 'Approved by an MSP service manager.', steps: [{ name: 'Service manager', approverType: 'role', approverRef: 'service_manager', required: 'any' }] },
-    { name: 'CAB approval', description: 'Change Advisory Board: NOC manager and service manager.', steps: [{ name: 'CAB', approverType: 'role', approverRef: 'noc_manager', required: 'any' }, { name: 'Service management', approverType: 'role', approverRef: 'service_manager', required: 'any' }] },
-  ]);
+  const workflows = await seedApprovalWorkflowsByKey(tx);
+  logger.info({ workflows: workflows.inserted }, `catalog defaults: ${workflows.total} approval workflows (${workflows.inserted.length} new)`);
 }
 
 /**

@@ -110,7 +110,7 @@ export interface Lookups {
   ciTypes: { id: string; key: string; name: string; icon?: string | null; color?: string | null; attributeSchema: Record<string, unknown>[] }[];
   relationshipTypes: { id: string; key: string; name: string; inverseName: string }[];
   slaPolicies: { id: string; name: string; isDefault: boolean }[];
-  calendars: { id: string; name: string; timezone: string; is24x7: boolean }[];
+  calendars: { id: string; name: string; timezone: string; is24x7: boolean; dayMinutes: number }[];
   services: { id: string; key: string; name: string; domain: string; categoryId?: string | null }[];
   settings: Record<string, unknown>;
 }

@@ -8,9 +8,9 @@ import { SectionHeader } from '@/components/admin/AdminLayout';
 import { ConfigTable, ActiveDot, MutedCell } from '@/components/admin/ConfigTable';
 import { ConfigToolbar } from '@/components/admin/ConfigToolbar';
 import { useAdminMutation } from '@/components/admin/api';
-import { formatDuration } from '@/components/admin/DurationInput';
 import { PolicyDrawer } from '@/components/sla/PolicyDrawer';
-import { useSlaPolicies, usageSummary, type SlaPolicy } from '@/components/sla/api';
+import { targetText } from '@/components/sla/TargetText';
+import { useSlaPolicies, usageSummary, requestTargets, type SlaPolicy } from '@/components/sla/api';
 import { PRIORITY_LEVEL_COLORS } from '@/lib/statusColors';
 
 /**
@@ -51,15 +51,16 @@ export default function SlaPoliciesPage() {
 
   const all = useMemo(() => q.data?.items ?? [], [q.data]);
   const f = useConfigFilter(all, {
-    search: [(p) => p.name, (p) => p.description, (p) => p.calendarName, (p) => p.holidayCalendarName, (p) => p.targetSummary?.map((t) => t.priorityLabel)],
+    search: [(p) => p.name, (p) => p.key ?? null, (p) => p.description, (p) => p.calendarName, (p) => p.holidayCalendarName, (p) => p.targetSummary?.map((t) => t.priorityLabel)],
     active: (p) => p.isActive,
     noun: ['policy', 'policies'],
     searchPlaceholder: 'Search policies',
   });
 
   const columns: Column<SlaPolicy>[] = [
+    // The cell is capped so the one-sentence description truncates instead of pushing the target columns out of view.
     { key: 'name', header: 'Policy', render: (r) => (
-      <div className="min-w-0">
+      <div className="min-w-0 max-w-[13rem]">
         <div className="inline-flex items-center gap-2 font-medium">
           {r.name}
           {r.isDefault && <Badge color="amber"><Star className="h-3 w-3" /> default</Badge>}
@@ -71,17 +72,34 @@ export default function SlaPoliciesPage() {
         </div>
       </div>
     ) },
+    // Figures print in the units of the policy's calendar: "4 bh / 1 bd" on a business calendar, "4h / 1 day" on 24x7.
     { key: 'targets', header: 'Incident targets', render: (r) => {
       const summary = (r.targetSummary ?? []).filter((t) => t.response !== null || t.resolution !== null);
       if (!summary.length) return <MutedCell>{r.targets.length ? `${r.targets.length} targets` : 'No targets yet'}</MutedCell>;
+      const respond = (t: (typeof summary)[number]) => t.responseText ?? targetText(t.response, r.dayMinutes, false);
+      const resolve = (t: (typeof summary)[number]) => t.resolutionText ?? targetText(t.resolution, r.dayMinutes, false);
       return (
         <div className="flex flex-wrap gap-1">
           {summary.map((t) => (
-            <span key={t.priorityLabel} className="inline-flex items-center gap-1 text-[12px] tnum" title={`${t.priorityLabel}: respond ${t.response !== null ? formatDuration(t.response) : '—'} · resolve ${t.resolution !== null ? formatDuration(t.resolution) : '—'}`}>
+            <span key={t.priorityLabel} className="inline-flex items-center gap-1 text-[12px] tnum" title={`${t.priorityLabel}: respond ${respond(t)} · resolve ${resolve(t)}`}>
               <Badge color={PRIORITY_LEVEL_COLORS[t.priorityLevel ?? 0] ?? 'slate'}>{t.priorityLabel}</Badge>
-              <span className="text-muted">{t.response !== null ? formatDuration(t.response) : '—'}/{t.resolution !== null ? formatDuration(t.resolution) : '—'}</span>
+              <span className="text-muted">{respond(t)} / {resolve(t)}</span>
             </span>
           ))}
+        </div>
+      );
+    } },
+    // The request row: response from the policy, resolution per catalog item class (the policy's own row applies to items without one).
+    { key: 'requests', header: 'Requests', render: (r) => {
+      const { response, resolution } = requestTargets(r);
+      if (!response && !resolution) return <MutedCell>No request targets</MutedCell>;
+      return (
+        <div className="min-w-[7rem]">
+          <MutedCell>
+            {response ? `response ${targetText(response.minutes, r.dayMinutes, response.calendarTime)}` : 'no response target'}
+            {' · '}
+            {resolution ? `resolution per item class (default ${targetText(resolution.minutes, r.dayMinutes, resolution.calendarTime)})` : 'resolution per item class'}
+          </MutedCell>
         </div>
       );
     } },

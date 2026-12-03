@@ -303,6 +303,18 @@ function buildPlans(state: DemoState): Plan[] {
       });
     }
   }
+  // The board's rejection has two outcomes to show (one change returned to Draft, the others withdrawn to Rejected), so at
+  // least two closed changes must end rejected. The stage draw gives 10 % of closed changes, but the stream's position
+  // depends on the load time (sampleCreatedAt redraws against `now`), so a load can yield one or none; then the last
+  // implemented changes of the plan are rejected instead and every load shows both outcomes.
+  const rejectedChanges = plans.filter((p) => p.type === 'change' && p.changeStage === 'rejected');
+  for (const p of [...plans].reverse()) {
+    if (rejectedChanges.length >= 2) break;
+    if (p.type === 'change' && p.changeStage === 'implemented') {
+      p.changeStage = 'rejected';
+      rejectedChanges.push(p);
+    }
+  }
   return plans.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 }
 

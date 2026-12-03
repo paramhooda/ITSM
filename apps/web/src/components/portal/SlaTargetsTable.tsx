@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui';
-import { fmtDuration } from '@/lib/format';
+import { targetText, targetTitle } from '@/components/sla/TargetText';
 import { cn } from '@/lib/utils';
 import type { SlaTarget } from './api';
 
@@ -12,7 +12,7 @@ const METRICS: { key: string; label: string; hint: string }[] = [
 ];
 
 /** SLA targets per priority (rows) × metric (columns) for incidents / requests. */
-export function SlaTargetsTable({ targets, calendarName, className }: { targets: SlaTarget[]; calendarName?: string | null; className?: string }) {
+export function SlaTargetsTable({ targets, calendarName, dayMinutes, className }: { targets: SlaTarget[]; calendarName?: string | null; /** The working day of the support-hours calendar the figures print in (540 when unknown). */ dayMinutes?: number | null; className?: string }) {
   const types = useMemo(() => [...new Set(targets.map((t) => t.ticketType))].filter((t) => t === 'incident' || t === 'request'), [targets]);
   const [type, setType] = useState<string>(types[0] ?? 'incident');
   const rows = useMemo(() => {
@@ -62,8 +62,8 @@ export function SlaTargetsTable({ targets, calendarName, className }: { targets:
                   return (
                     <td key={m.key} className="tabular-nums text-[13px]">
                       {t ? (
-                        <span title={t.calendarTime ? 'Measured around the clock' : `Measured during support hours${calendarName ? ` (${calendarName})` : ''}`}>
-                          {fmtDuration(t.minutes)}
+                        <span title={t.calendarTime ? `Measured around the clock · ${targetTitle(t.minutes, dayMinutes, true)}` : `Measured during support hours${calendarName ? ` (${calendarName})` : ''} · ${targetTitle(t.minutes, dayMinutes, false)}`}>
+                          {targetText(t.minutes, dayMinutes, t.calendarTime)}
                           <span className="text-subtle text-[11px] ml-1">{t.calendarTime ? '24x7' : 'support hrs'}</span>
                         </span>
                       ) : (
@@ -77,7 +77,12 @@ export function SlaTargetsTable({ targets, calendarName, className }: { targets:
           </tbody>
         </table>
       </div>
-      <div className="text-[11.5px] text-subtle mt-2">Targets count from the moment the ticket is raised. Clocks pause while we wait for information from you.</div>
+      {type === 'request' && (
+        <div className="text-[11.5px] text-subtle mt-2" data-testid="request-class-note">
+          The resolution target of a service request follows the catalog item&apos;s fulfilment class when it has one (F1 to F4, shown on each item when you raise a request); the figure above applies to requests without a class.
+        </div>
+      )}
+      <div className="text-[11.5px] text-subtle mt-2">Targets count from the moment the ticket is raised, in your support hours unless marked 24x7 (bh and bd are business hours and business days). Clocks pause while we wait for information from you.</div>
     </div>
   );
 }

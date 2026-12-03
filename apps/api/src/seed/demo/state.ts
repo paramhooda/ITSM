@@ -41,10 +41,13 @@ export interface Refs {
   ciType(key: string): string;
   relType(key: string): string;
   kbCategory(key: string): string;
-  calendar(name: string): string;
-  policy(name: string): string;
+  /** A business calendar by its `key` (the three seeded ones and the demo's `cal_uk_business`). */
+  calendar(key: string): string;
+  /** An SLA policy by its `key` (`standard_9x5`, `gold_24x7`, `gold_9x5`, `silver_24x7`). */
+  policy(key: string): string;
   catalogItem(key: string): typeof schema.catalogItems.$inferSelect;
-  workflow(name: string): string;
+  /** An approval workflow by its `key` (`customer_approval`, `service_manager_approval`, `cab_approval`). */
+  workflow(key: string): string;
   /** The India Public Holidays calendar, by name. */
   holidayCalendarId: string | null;
   /** The UK Bank Holidays calendar the demo creates, by name; null until the contracts phase. */
@@ -255,10 +258,12 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
   const ciTypes = new Map((await tx.select().from(schema.ciTypes)).map((t) => [t.key, t.id]));
   const relTypes = new Map((await tx.select().from(schema.ciRelationshipTypes)).map((t) => [t.key, t.id]));
   const kbCats = new Map((await tx.select().from(schema.kbCategories)).map((c) => [c.key, c.id]));
-  const calendars = new Map((await tx.select().from(schema.businessCalendars)).map((c) => [c.name, c.id]));
-  const policies = new Map((await tx.select().from(schema.slaPolicies)).map((p) => [p.name, p.id]));
+  // Calendars, policies and workflows are addressed by key: an administrator may rename any of them before the demo loads.
+  const keyed = <T extends { key: string | null; id: string }>(rows: T[]) => new Map(rows.filter((r) => r.key !== null).map((r) => [r.key as string, r.id]));
+  const calendars = keyed(await tx.select({ key: schema.businessCalendars.key, id: schema.businessCalendars.id }).from(schema.businessCalendars));
+  const policies = keyed(await tx.select({ key: schema.slaPolicies.key, id: schema.slaPolicies.id }).from(schema.slaPolicies));
   const catalog = new Map((await tx.select().from(schema.catalogItems)).map((c) => [c.key, c]));
-  const workflows = new Map((await tx.select().from(schema.approvalWorkflows)).map((w) => [w.name, w.id]));
+  const workflows = keyed(await tx.select({ key: schema.approvalWorkflows.key, id: schema.approvalWorkflows.id }).from(schema.approvalWorkflows));
   const holidayCalendars = new Map((await tx.select({ id: schema.holidayCalendars.id, name: schema.holidayCalendars.name }).from(schema.holidayCalendars)).map((h) => [h.name, h.id]));
   const need = <T>(map: Map<string, T>, key: string, what: string): T => {
     const v = map.get(key);
@@ -297,10 +302,10 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
     ciType: (key) => need(ciTypes, key, 'CI type'),
     relType: (key) => need(relTypes, key, 'relationship type'),
     kbCategory: (key) => need(kbCats, key, 'KB category'),
-    calendar: (name) => need(calendars, name, 'calendar'),
-    policy: (name) => need(policies, name, 'SLA policy'),
+    calendar: (key) => need(calendars, key, 'calendar'),
+    policy: (key) => need(policies, key, 'SLA policy'),
     catalogItem: (key) => need(catalog, key, 'catalog item'),
-    workflow: (name) => need(workflows, name, 'approval workflow'),
+    workflow: (key) => need(workflows, key, 'approval workflow'),
     holidayCalendarId: holidayCalendars.get(INDIA_HOLIDAY_CALENDAR) ?? null,
     ukHolidayCalendarId: holidayCalendars.get(UK_HOLIDAY_CALENDAR) ?? null,
   };
@@ -312,10 +317,20 @@ export async function findAdminUserId(tx: Tx, email: string): Promise<string> {
   return row.id;
 }
 
-export const CAL_24X7 = '24x7';
-export const CAL_BUSINESS = 'Business Hours (Mon-Fri 09:00-18:00 IST)';
-export const CAL_EXTENDED = 'Extended Hours (Mon-Sat 08:00-20:00 IST)';
-export const CAL_UK = 'UK Business Hours (Mon-Fri 09:00-17:30 London)';
-export const POLICY_STANDARD = 'Standard SLA';
-export const POLICY_PREMIUM = 'Premium 24x7 SLA';
-export const POLICY_BUSINESS = 'Business Hours SLA';
+// Keys of the seeded calendars and policies (apps/api/src/seed/catalog/sla.ts); the demo never matches a name.
+export const CAL_24X7 = 'cal_24x7';
+export const CAL_BUSINESS = 'cal_business_9x5';
+export const CAL_EXTENDED = 'cal_extended';
+/** The UK business calendar the demo creates for Crestline (key); its name is `CAL_UK_NAME`. */
+export const CAL_UK = 'cal_uk_business';
+export const CAL_UK_NAME = 'UK Business Hours (Mon-Fri 09:00-17:30 London)';
+/** Standard 9x5: the platform default, business hours only, the policy most demo contracts run on. */
+export const POLICY_STANDARD = 'standard_9x5';
+/** Gold 24x7: the premium uplift (Meridian Bank, the SOC services, Sterling's hospital monitoring). */
+export const POLICY_PREMIUM = 'gold_24x7';
+/** Gold 9x5: tighter targets in business hours (Riverside University, Crestline Hotels on UK hours). */
+export const POLICY_BUSINESS = 'gold_9x5';
+/** Silver 24x7: round-the-clock clocks with wider targets (Northwind Pharma's plant). */
+export const POLICY_SILVER = 'silver_24x7';
+/** The 24x7 pair: every target runs on calendar time, so these contracts carry no support-hours calendar. */
+export const POLICIES_24X7: readonly string[] = [POLICY_PREMIUM, POLICY_SILVER];
