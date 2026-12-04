@@ -20,6 +20,8 @@ export interface ClassificationRef {
   categoryId: string | null;
   /** The `ticket_subcategory` id, null unless the path goes to a leaf. */
   subcategoryId: string | null;
+  /** The leaf's option key (`chg_0045`), null unless the path goes to a leaf; the demo's routing heuristics read the commercial-first list by key. */
+  subcategoryKey: string | null;
   pathLabel: string;
 }
 
@@ -294,7 +296,7 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
       nodes.push(active[0]!);
       parentId = active[0]!.id;
     });
-    const ref: ClassificationRef = { id: nodes[nodes.length - 1]!.id, rootId: nodes[0]!.id, rootKey: nodes[0]!.key, categoryKey: nodes[1]?.key ?? null, categoryId: nodes[1]?.id ?? null, subcategoryId: nodes[2]?.id ?? null, pathLabel };
+    const ref: ClassificationRef = { id: nodes[nodes.length - 1]!.id, rootId: nodes[0]!.id, rootKey: nodes[0]!.key, categoryKey: nodes[1]?.key ?? null, categoryId: nodes[1]?.id ?? null, subcategoryId: nodes[2]?.id ?? null, subcategoryKey: nodes[2]?.key ?? null, pathLabel };
     classificationCache.set(pathLabel, ref);
     return ref;
   };

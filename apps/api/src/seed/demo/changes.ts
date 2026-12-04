@@ -4,12 +4,15 @@ import { createTicket, changeStatus } from '@/modules/tickets/service';
 import * as changes from '@/modules/changes/service';
 import { addDays, addMinutes, atIst, istWeekday } from './rng';
 import { adminCtx, ctxFor, customer, principalOf, user, type DemoState } from './state';
+import { READY_TO_ACTIVATE_KEYS } from '@/seed/catalog/templates';
 
 /**
  * Change management on top of the demo tickets: blackout windows (one past,
  * one global year-end freeze, two customer freezes ahead), a scored risk
- * questionnaire on every change with a window, four standard changes raised
- * from the seeded catalog, and three CAB meetings (one closed last week with
+ * questionnaire on every change with a window, the 33 non-destructive Low-risk
+ * candidate templates activated as the demo CAB's decision, six standard
+ * changes raised from the catalog (four legacy templates, two activated
+ * candidates), and three CAB meetings (one closed last week with
  * generated minutes, one next Tuesday with the awaiting changes on the agenda,
  * one emergency CAB). Runs right after the tickets phase, before the extras
  * phase purges the notifications these actions queue.
@@ -60,7 +63,14 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   }
   state.counts.riskAssessed = assessed;
 
-  // ---- standard changes from the seeded catalog
+  // ---- the CAB has approved the 33 non-destructive Low-risk candidates of the change activity master (Q11, amended):
+  // the demo activates exactly report.flags.readyToActivate, never the eight destructive ones, so the standard-change catalog has content.
+  const ready = await tx.select({ id: schema.changeTemplates.id }).from(schema.changeTemplates).where(inArray(schema.changeTemplates.key, [...READY_TO_ACTIVATE_KEYS]));
+  if (ready.length !== READY_TO_ACTIVATE_KEYS.length) throw new Error(`default seed missing change templates: ${READY_TO_ACTIVATE_KEYS.length - ready.length} of the ready-to-activate candidates are not loaded`);
+  const activated = await changes.bulkSetTemplatesActive(admin, { ids: ready.map((r) => r.id), isActive: true });
+  state.counts.activatedTemplates = activated.updated;
+
+  // ---- standard changes from the seeded catalog: the four legacy templates and two of the loaded candidates the demo CAB activated above
   const templates = await tx.select().from(schema.changeTemplates);
   const templateByKey = (key: string) => {
     const t = templates.find((x) => x.key === key);
@@ -73,7 +83,11 @@ export async function seedChanges(state: DemoState, tx: Tx) {
     { customerKey: 'northwind', template: 'server_patching', start: atIst(addDays(now, 5), 23, 0), minutes: 120, ciType: 'server', teamKey: 'infra', assignee: 'deepak' },
     { customerKey: 'sterling', template: 'cert_renewal', start: atIst(addDays(now, 2), 21, 0), minutes: 60, ciType: 'application', teamKey: 'infra', assignee: 'arjun' },
     { customerKey: 'apex', template: 'switch_port_change', start: atIst(addDays(now, 1), 19, 0), minutes: 45, ciType: 'network_switch', teamKey: 'network', assignee: 'priya' },
+    // Loaded candidates (Low-risk, pre-approved once the CAB activated them): a service restart on a server and a firewall rule cleanup.
+    { customerKey: 'meridian', template: 'chg_0258', start: atIst(addDays(now, 4), 22, 30), minutes: 30, ciType: 'virtual_machine', teamKey: 'infra', assignee: 'arjun' },
+    { customerKey: 'helios', template: 'chg_0050', start: atIst(addDays(now, 6), 21, 0), minutes: 60, ciType: 'firewall', teamKey: 'network_security', assignee: 'kavya' },
   ];
+  if (standard.some((s) => s.template.startsWith('chg_') && !READY_TO_ACTIVATE_KEYS.includes(s.template))) throw new Error('demo standard changes must be raised from activated (ready-to-activate) templates');
   for (const s of standard) {
     const cust = customer(state, s.customerKey);
     const tpl = templateByKey(s.template);

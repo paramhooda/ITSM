@@ -19,6 +19,7 @@ import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket, getTicket, updateChangeDetails, changeStatus } from '../src/modules/tickets/service';
+import { assignmentPreview } from '../src/modules/tickets/assignment';
 import { withSetting } from './_settings';
 import { requestApproval, listForTicket } from '../src/modules/tickets/approvals';
 import { listTickets } from '../src/modules/tickets/list';
@@ -302,6 +303,148 @@ describe('standard change templates (database)', () => {
     expect((await asAdmin((ctx) => changes.listTemplates(ctx, { customerId: ids.customer }))).items.map((x) => x.id)).toContain(tpl.id);
     await asAdmin((ctx) => changes.updateTemplate(ctx, tpl.id, { customerIds: ['00000000-0000-4000-8000-000000000001'] }));
     await expect(asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, title: 'Nope', changeTemplateId: tpl.id } as never))).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  const leafOf = (key: string) => withSystem(async (tx) => (await tx.select().from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_subcategory'), eq(schema.configOptions.key, key))).limit(1))[0]!);
+  const templateOf = (key: string) => withSystem(async (tx) => (await tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.key, key)).limit(1))[0]!);
+  const setActive = (id: string, isActive: boolean) => withSystem((tx) => tx.update(schema.changeTemplates).set({ isActive }).where(eq(schema.changeTemplates.id, id)));
+
+  it('a change from a loaded candidate is classified root › sub › activity and skips approval only when the template is active and Low-risk', async () => {
+    // Restart Service: Low-risk, pre-approved once the CAB activates it. Modify Logging Settings: Medium-risk, approval stays.
+    const low = await templateOf('chg_0258');
+    const medium = await templateOf('chg_0036');
+    expect(low.skipApproval).toBe(true);
+    expect(medium.skipApproval).toBe(false);
+    const lowLeaf = await leafOf('chg_0258');
+    expect(low.subcategoryId).toBe(lowLeaf.id);
+    expect(low.categoryId).toBe(lowLeaf.parentId);
+    const wasActive = { low: low.isActive, medium: medium.isActive };
+    try {
+      // Inactive: the template cannot be raised from at all.
+      await setActive(low.id, false);
+      await expect(newChange(`Restart inactive ${S}`, { changeTemplateId: low.id })).rejects.toMatchObject({ statusCode: 404 });
+      await setActive(low.id, true);
+      const t = await newChange(`Restart service ${S}`, { changeTemplateId: low.id, description: null });
+      expect(t.categoryId).toBe(low.categoryId);
+      expect(t.subcategoryId).toBe(low.subcategoryId);
+      expect(t.approvalStatus).toBe('not_required');
+      expect(t.description).toBe(low.descriptionTemplate);
+      const row = await changeRow(t.id);
+      expect(row.templateId).toBe(low.id);
+      expect(row.changeType).toBe('standard');
+      expect(row.riskId).toBe(ids.riskLow);
+      expect((await activities(t.id, 'approval')).map((a) => a.summary)).toEqual([expect.stringContaining('Pre-approved standard change')]);
+      // The form's own classification wins; a category other than the template's leaves the template's activity out.
+      const otherLeaf = await leafOf('chg_0036');
+      const own = await newChange(`Restart with own classification ${S}`, { changeTemplateId: low.id, categoryId: otherLeaf.parentId, subcategoryId: otherLeaf.id });
+      expect([own.categoryId, own.subcategoryId]).toEqual([otherLeaf.parentId, otherLeaf.id]);
+      const other = await newChange(`Restart with another category ${S}`, { changeTemplateId: low.id, categoryId: otherLeaf.parentId });
+      expect(other.categoryId).toBe(otherLeaf.parentId);
+      expect(other.subcategoryId).toBeNull();
+      // An activated Medium-risk candidate classifies the change the same way and leaves approval to the workflow.
+      await setActive(medium.id, true);
+      const m = await newChange(`Modify logging ${S}`, { changeTemplateId: medium.id });
+      expect(m.subcategoryId).toBe(medium.subcategoryId);
+      expect(m.approvalStatus).not.toBe('not_required');
+      expect(await activities(m.id, 'approval')).toEqual([]);
+      expect((await changeRow(m.id)).riskId).not.toBe(ids.riskLow);
+    } finally {
+      await setActive(low.id, wasActive.low);
+      await setActive(medium.id, wasActive.medium);
+    }
+  });
+
+  it("a template's activity must belong to its category; an activity alone sets the category; a category changed alone drops a stale activity", async () => {
+    const firewallLeaf = await leafOf('chg_0036');
+    const serverLeaf = await leafOf('chg_0258');
+    await expect(asAdmin((ctx) => changes.createTemplate(ctx, { key: `wrong_leaf_${S}`, name: `Wrong leaf ${S}`, categoryId: firewallLeaf.parentId, subcategoryId: serverLeaf.id }))).rejects.toThrow(/does not belong to the selected category/);
+    await expect(asAdmin((ctx) => changes.createTemplate(ctx, { key: `not_a_leaf_${S}`, name: `Not a leaf ${S}`, subcategoryId: firewallLeaf.parentId }))).rejects.toThrow(/Invalid activity/);
+    await expect(asAdmin((ctx) => changes.createTemplate(ctx, { key: `not_a_cat_${S}`, name: `Not a category ${S}`, categoryId: firewallLeaf.id }))).rejects.toThrow(/Invalid category/);
+    const tpl = await asAdmin((ctx) => changes.createTemplate(ctx, { key: `leaf_only_${S}`, name: `Leaf only ${S}`, subcategoryId: firewallLeaf.id, skipApproval: false, isActive: false }));
+    created.templates.push(tpl.id);
+    expect(tpl.categoryId).toBe(firewallLeaf.parentId);
+    expect(tpl.subcategoryLabel).toBe(firewallLeaf.label);
+    expect(tpl.path).toMatch(/^Network › Firewall › Modify Logging Settings$/);
+    expect(tpl.candidate).toBe(true);
+    expect(tpl.candidateRisk).toBe('medium');
+    expect(tpl.proposed).toBe(true);
+    expect(tpl.system).toBe(false);
+    await expect(asAdmin((ctx) => changes.updateTemplate(ctx, tpl.id, { subcategoryId: serverLeaf.id }))).rejects.toThrow(/does not belong to the selected category/);
+    const moved = await asAdmin((ctx) => changes.updateTemplate(ctx, tpl.id, { categoryId: serverLeaf.parentId }));
+    expect(moved.categoryId).toBe(serverLeaf.parentId);
+    expect(moved.subcategoryId).toBeNull();
+    expect(moved.candidate).toBe(false);
+    const both = await asAdmin((ctx) => changes.updateTemplate(ctx, tpl.id, { categoryId: serverLeaf.parentId, subcategoryId: serverLeaf.id }));
+    expect(both.subcategoryId).toBe(serverLeaf.id);
+    expect(both.candidateRisk).toBe('low');
+  });
+
+  it('a change on a commercial-first activity routes to the Service Desk by the seeded rule', async () => {
+    const licence = await leafOf('chg_0045');
+    expect(licence.metadata.processRoute).toBe('commercial_first');
+    const [desk] = await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1));
+    const [rule] = await withSystem((tx) => tx.select({ id: schema.assignmentRules.id, name: schema.assignmentRules.name, teamId: schema.assignmentRules.teamId, isActive: schema.assignmentRules.isActive }).from(schema.assignmentRules).where(eq(schema.assignmentRules.name, 'Changes · Commercial-first activities')).limit(1));
+    expect(rule).toBeDefined();
+    expect(rule!.isActive).toBe(true);
+    expect(rule!.teamId).toBe(desk!.id);
+    const t = await newChange(`Activate firewall licence ${S}`, { categoryId: licence.parentId, subcategoryId: licence.id });
+    expect(t.assignedTeamId).toBe(desk!.id);
+    const assigned = await activities(t.id, 'assignment');
+    expect(assigned).toHaveLength(1);
+    expect(assigned[0]!.summary).toContain('Changes · Commercial-first activities');
+    expect(assigned[0]!.data).toMatchObject({ routedBy: 'rule', ruleName: 'Changes · Commercial-first activities', teamId: desk!.id });
+    // The same sub without the commercial-first activity follows the Network › Firewall override instead.
+    const plain = await newChange(`Modify logging on the firewall ${S}`, { categoryId: licence.parentId, subcategoryId: (await leafOf('chg_0036')).id });
+    expect(plain.assignedTeamId).not.toBe(desk!.id);
+    expect((await activities(plain.id, 'assignment'))[0]!.summary).toContain('Changes · Network › Firewall, IDS & DDoS');
+  });
+
+  it('the assignment preview tells the form what the routing would decide: the Service Desk by the commercial-first rule, the firewall override otherwise, nothing for an unclassified change', async () => {
+    const licence = await leafOf('chg_0045');
+    const [desk] = await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1));
+    const commercial = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'change', customerId: ids.customer, categoryId: licence.parentId, subcategoryId: licence.id }));
+    expect(commercial).toMatchObject({ teamId: desk!.id, teamKey: 'service_desk', source: 'rule', ruleName: 'Changes · Commercial-first activities' });
+    const logging = await leafOf('chg_0036');
+    const plain = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'change', customerId: ids.customer, categoryId: licence.parentId, subcategoryId: logging.id }));
+    expect(plain).toMatchObject({ teamKey: 'network_security', source: 'rule', ruleName: 'Changes · Network › Firewall, IDS & DDoS' });
+    // A change with no classification and no service: changes are outside the fallback types by default, so nothing is suggested.
+    const bare = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'change', customerId: ids.customer }));
+    expect(bare.source).toBe('none');
+    expect(bare.teamId).toBeNull();
+  });
+
+  it('the preview evaluates a rule with a Sources condition as Create does: a staff form is the engineer source', async () => {
+    const logging = await leafOf('chg_0036');
+    const [engineer] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_source'), eq(schema.configOptions.key, 'engineer'))).limit(1));
+    const [desk] = await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1));
+    const name = `Changes raised by engineers ${S}`;
+    const [rule] = await withSystem((tx) => tx.insert(schema.assignmentRules).values({ name, sortOrder: -200, conditions: { ticketTypes: ['change'], customerIds: [ids.customer], subcategoryIds: [logging.id], sourceIds: [engineer!.id] }, teamId: desk!.id, strategy: 'team', isActive: true }).returning({ id: schema.assignmentRules.id }));
+    try {
+      // Without a source the preview resolves the engineer source, so the suggestion names the team Create will record.
+      const preview = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'change', customerId: ids.customer, categoryId: logging.parentId, subcategoryId: logging.id }));
+      expect(preview).toMatchObject({ teamId: desk!.id, source: 'rule', ruleName: name });
+      const t = await newChange(`Modify logging as an engineer ${S}`, { categoryId: logging.parentId, subcategoryId: logging.id });
+      expect(t.assignedTeamId).toBe(desk!.id);
+      expect((await activities(t.id, 'assignment'))[0]!.data).toMatchObject({ routedBy: 'rule', ruleName: name });
+      // A source the rule does not name (the portal) misses it, in the preview as on Create.
+      const [portal] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_source'), eq(schema.configOptions.key, 'portal'))).limit(1));
+      const other = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'change', customerId: ids.customer, categoryId: logging.parentId, subcategoryId: logging.id, sourceId: portal!.id }));
+      expect(other.ruleName).not.toBe(name);
+    } finally {
+      await withSystem((tx) => tx.delete(schema.assignmentRules).where(eq(schema.assignmentRules.id, rule!.id)));
+    }
+  });
+
+  it('the catalog filters by a service area as well as by a category: the Network area lists the firewall templates', async () => {
+    const licence = await leafOf('chg_0045');
+    const [sub] = await withSystem((tx) => tx.select({ parentId: schema.configOptions.parentId }).from(schema.configOptions).where(eq(schema.configOptions.id, licence.parentId!)).limit(1));
+    const byArea = await asAdmin((ctx) => changes.listTemplates(ctx, { all: true, categoryId: sub!.parentId! }));
+    const bySub = await asAdmin((ctx) => changes.listTemplates(ctx, { all: true, categoryId: licence.parentId! }));
+    expect(bySub.items.length).toBeGreaterThan(0);
+    expect(bySub.items.every((t) => t.categoryId === licence.parentId)).toBe(true);
+    expect(byArea.items.length).toBeGreaterThan(bySub.items.length);
+    expect(byArea.items.every((t) => t.path?.startsWith('Network › '))).toBe(true);
+    for (const t of bySub.items) expect(byArea.items.map((x) => x.id)).toContain(t.id);
   });
 });
 

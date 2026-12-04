@@ -14,7 +14,7 @@ import { calendarOf } from '@/modules/sla/engine';
 import { ctxFor, integrationPrincipal, principalOf, user, type ClassificationRef, type DemoCi, type DemoCustomer, type DemoSite, type DemoState } from './state';
 import { findEntitlement } from './contracts';
 import { TEAM_MANAGERS } from './users';
-import { TEAMS_MAP } from '../catalog/routing';
+import { TEAMS_MAP, COMMERCIAL_FIRST_LEAF_KEYS } from '../catalog/routing';
 import { backdateRuns, rewriteSla, type Phase, type TicketRun, type Timeline } from './backdate';
 import { INCIDENT_TEMPLATES, REQUEST_TEMPLATES, PROBLEM_TEMPLATES, CHANGE_TEMPLATES, type IncidentTemplate, type RequestTemplate, type ProblemTemplate, type ChangeTemplate, type Vars } from './ticket-templates';
 import { addDays, addMinutes, atIst, DAY, HOUR, isoDate, istWeekday, MINUTE, randomTimeOfDay, type Rng } from './rng';
@@ -89,6 +89,8 @@ const isFieldWork = (c: ClassificationRef | null) => !!c && FIELD_ROOTS.has(c.ro
  */
 function teamForClassification(cls: ClassificationRef | null, ticketType: Plan['type'], domain: string): string {
   if (cls) {
+    // A commercial-first change activity (licence activation, link provisioning, onboarding) goes to the Service Desk, as the seeded rule routes it (Q24).
+    if (ticketType === 'change' && cls.subcategoryKey && COMMERCIAL_FIRST_LEAF_KEYS.includes(cls.subcategoryKey)) return TEAMS_MAP.commercialFirst.team;
     const overrides = ticketType === 'change' ? TEAMS_MAP.changeOverrides : TEAMS_MAP.incidentOverrides;
     const roots = ticketType === 'change' ? TEAMS_MAP.changeMains : TEAMS_MAP.incidentRoots;
     const categoryKey = cls.categoryKey;

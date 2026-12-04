@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { LayoutGrid, ShieldCheck, Rocket, Trophy, Settings2 } from 'lucide-react';
+import { LayoutGrid, ShieldCheck, Rocket, Trophy, Settings2, ClipboardCheck } from 'lucide-react';
 import { PageHeader, ListShell, FilterGroup, FilterSelect, FilterOptions, EmptyState, ErrorBlock, LoadingBlock, Button, type AppliedFilter } from '@/components/ui';
 import { KpiGrid } from '@/components/dashboards/KpiGrid';
 import { useListState } from '@/hooks/useListState';
@@ -37,9 +37,10 @@ export default function ChangeCatalogPage() {
   const { options, lookups, byId } = useLookups();
   const customers = useCustomersLookup();
   const customerItems = customers.data?.items ?? [];
-  // Change categories grouped by their service area (one optgroup per area), never a flat list; the API matches the category itself.
+  // Change categories grouped by their service area (one optgroup per area), never a flat list; "All <Area>" names the whole
+  // main and the API matches every category under it.
   const categories = options('ticket_category', { ticketType: 'change' });
-  const categoryGroups = useMemo(() => groupByRoot(categories, byId).map((g) => ({ label: g.label, options: g.items.map((o) => ({ value: o.id, label: o.label })) })), [categories, byId]);
+  const categoryGroups = useMemo(() => groupByRoot(categories, byId).map((g) => ({ label: g.label, options: [...(g.root ? [{ value: g.root.id, label: `All ${g.root.label}` }] : []), ...g.items.map((o) => ({ value: o.id, label: o.label }))] })), [categories, byId]);
   const services = lookups?.services ?? [];
   // Only a known type reaches the API: while the router swaps pages the URL may briefly carry another page's `type`.
   const type = TYPE_OPTIONS.some((o) => o.value === state.type) ? state.type : undefined;
@@ -57,11 +58,14 @@ export default function ChangeCatalogPage() {
   const addApplied = (key: string, label: ReactNode) => applied.push({ key, label, onRemove: () => set({ [key]: undefined }) });
   if (state.q) addApplied('q', `Search: “${state.q}”`);
   if (state.customerId) addApplied('customerId', `Customer: ${customerItems.find((c) => c.id === state.customerId)?.name ?? '…'}`);
-  if (state.categoryId) addApplied('categoryId', `Category: ${pathLabelOf(state.categoryId, byId)}`);
+  if (state.categoryId) addApplied('categoryId', `${byId(state.categoryId)?.type === 'ticket_service_area' ? 'Service area' : 'Category'}: ${pathLabelOf(state.categoryId, byId)}`);
   if (state.serviceId) addApplied('serviceId', `Service: ${services.find((s) => s.id === state.serviceId)?.name ?? '…'}`);
   if (type) addApplied('type', `Type: ${TYPE_OPTIONS.find((t) => t.value === type)?.label ?? type}`);
   if (state.preApproved === 'true') addApplied('preApproved', 'Pre-approved only');
 
+  const counts = q.data?.counts;
+  // Proposals are an administrator's door into Change templates: the figure reproduces on that page's Proposed view.
+  const proposedTile = canAdmin && counts && counts.proposed > 0;
   const preApproved = items.filter((t) => t.skipApproval).length;
   const raised90d = items.reduce((n, t) => n + (t.usage90d ?? 0), 0);
   const top = items.reduce<ChangeTemplate | null>((best, t) => (t.usageCount > (best?.usageCount ?? 0) ? t : best), null);
@@ -105,9 +109,10 @@ export default function ChangeCatalogPage() {
         insights={
           q.data && (
             <KpiGrid
-              columns={4}
+              columns={proposedTile ? 5 : 4}
               items={[
                 { label: 'Templates', value: items.length, icon: <LayoutGrid className="h-4 w-4" />, hint: state.customerId ? 'offered to this customer' : 'active, in this view' },
+                ...(proposedTile ? [{ label: 'Proposed', value: counts.proposed, icon: <ClipboardCheck className="h-4 w-4" />, hint: counts.candidatesActive === 0 ? 'candidates awaiting the CAB · review in Change templates' : 'candidates awaiting the CAB', to: '/admin/change-templates?show=proposed' }] : []),
                 { label: 'Pre-approved', value: preApproved, tone: preApproved ? 'good' : 'default', icon: <ShieldCheck className="h-4 w-4" />, hint: 'no approval workflow', onClick: () => set({ preApproved: state.preApproved === 'true' ? undefined : 'true' }), active: state.preApproved === 'true' },
                 { label: 'Raised in the last 90 days', value: raised90d, icon: <Rocket className="h-4 w-4" />, hint: 'changes raised from these templates' },
                 { label: 'Most used', value: top && top.usageCount ? <span className="text-[17px] leading-tight" title={top.name}>{shortName(top.name)}</span> : '—', icon: <Trophy className="h-4 w-4" />, hint: top && top.usageCount ? `${top.usageCount} time${top.usageCount === 1 ? '' : 's'} all time · open the details` : 'nothing raised yet', onClick: top && top.usageCount ? () => setDetails(top) : undefined },
@@ -124,7 +129,7 @@ export default function ChangeCatalogPage() {
             <EmptyState
               icon={<LayoutGrid className="h-5 w-5" />}
               title={applied.length ? 'No template matches these filters' : 'No standard changes yet'}
-              description={applied.length ? 'Clear a filter or search for another name.' : 'Templates are maintained under Administration → Standard change templates; a fresh installation ships four.'}
+              description={applied.length ? 'Clear a filter or search for another name.' : counts?.proposed ? `Templates are maintained under Administration → Standard change templates; ${counts.proposed} proposed standard change${counts.proposed === 1 ? '' : 's'} from the change activity master await the CAB there.` : 'Templates are maintained under Administration → Standard change templates.'}
               action={applied.length ? <Button variant="outline" onClick={() => set(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])))}>Reset filters</Button> : canAdmin ? <Button icon={<Settings2 className="h-4 w-4" />} onClick={() => navigate('/admin/change-templates')}>Standard change templates</Button> : undefined}
             />
           </div>

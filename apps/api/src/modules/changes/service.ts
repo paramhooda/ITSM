@@ -6,7 +6,9 @@ import { NotFoundError, ValidationError, ForbiddenError } from '@/core/errors';
 import { countRows, searchFts } from '@/core/query';
 import { logger } from '@/core/logger';
 import { getSetting } from '@/modules/config/service';
-import { loadTicket, requireRead, addActivity, reloadTicket, systemCtx } from '@/modules/tickets/common';
+import { loadTicket, requireRead, addActivity, reloadTicket, systemCtx, requireOption } from '@/modules/tickets/common';
+import { CHANGE_TEMPLATE_KEYS } from '@/seed/catalog/templates';
+import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
 import { decide as decideApproval } from '@/modules/tickets/approvals';
 import { REJECTED_RETURN_KEY, afterRejection, changeStatusCore, statusByKey } from '@/modules/tickets/status';
 import { loadLifecycleSettings } from '@/modules/tickets/settings';
@@ -231,70 +233,151 @@ export async function assessRisk(ctx: Ctx, ticketId: string, answers: S.RiskAnsw
 
 export type TemplateRow = typeof schema.changeTemplates.$inferSelect;
 const cat = alias(schema.configOptions, 'tpl_cat');
+const root = alias(schema.configOptions, 'tpl_root');
+const leaf = alias(schema.configOptions, 'tpl_leaf');
 const risk = alias(schema.configOptions, 'tpl_risk');
-const templateView = (r: TemplateRow, names: { categoryLabel?: string | null; serviceName?: string | null; riskLabel?: string | null; usageCount?: number | null; usage90d?: number | null; lastUsedAt?: Date | null } = {}) => ({
-  id: r.id,
-  key: r.key,
-  name: r.name,
-  description: r.description,
-  changeType: r.changeType,
-  categoryId: r.categoryId,
-  categoryLabel: names.categoryLabel ?? null,
-  serviceId: r.serviceId,
-  serviceName: names.serviceName ?? null,
-  riskId: r.riskId,
-  riskLabel: names.riskLabel ?? null,
-  titleTemplate: r.titleTemplate,
-  descriptionTemplate: r.descriptionTemplate,
-  justification: r.justification,
-  implementationPlan: r.implementationPlan,
-  testPlan: r.testPlan,
-  backoutPlan: r.backoutPlan,
-  communicationPlan: r.communicationPlan,
-  downtimeExpectedMinutes: r.downtimeExpectedMinutes,
-  skipApproval: r.skipApproval,
-  customerIds: r.customerIds,
-  isActive: r.isActive,
-  /** How often the template was raised from (all time, the last 90 days) and when last. */
-  usageCount: names.usageCount ?? 0,
-  usage90d: names.usage90d ?? 0,
-  lastUsedAt: names.lastUsedAt ?? null,
-  createdAt: r.createdAt,
-  updatedAt: r.updatedAt,
-});
+
+type CandidateRisk = 'low' | 'medium' | 'high';
+const candidateRiskOf = (v: unknown): CandidateRisk | null => (v === 'low' || v === 'medium' || v === 'high' ? v : null);
+
+interface TemplateNames {
+  categoryLabel?: string | null;
+  rootLabel?: string | null;
+  subcategoryLabel?: string | null;
+  /** The leaf's `metadata` (the change activity's attributes, N13). */
+  leafMetadata?: Record<string, unknown> | null;
+  serviceName?: string | null;
+  riskLabel?: string | null;
+  usageCount?: number | null;
+  usage90d?: number | null;
+  lastUsedAt?: Date | null;
+}
+
+const templateView = (r: TemplateRow, names: TemplateNames = {}) => {
+  const meta = names.leafMetadata ?? {};
+  const candidate = meta.standardCandidate === 'yes';
+  const path = [names.rootLabel, names.categoryLabel, names.subcategoryLabel].filter((x): x is string => !!x).join(' › ') || null;
+  return {
+    id: r.id,
+    key: r.key,
+    name: r.name,
+    description: r.description,
+    changeType: r.changeType,
+    categoryId: r.categoryId,
+    categoryLabel: names.categoryLabel ?? null,
+    subcategoryId: r.subcategoryId,
+    subcategoryLabel: names.subcategoryLabel ?? null,
+    /** `Main › Sub › Activity` as far as the template is classified (null when it has no category). */
+    path,
+    /** A standard-change candidate of the change activity master (read from the leaf's metadata), and its typical risk. */
+    candidate,
+    candidateRisk: candidate ? candidateRiskOf(meta.risk) : null,
+    /** A candidate the CAB has not activated yet, as opposed to a template an administrator retired. */
+    proposed: candidate && !r.isActive,
+    /** Loaded by the seed under a key it knows: the key is locked and a delete leaves a tombstone. */
+    system: CHANGE_TEMPLATE_KEYS.has(r.key),
+    serviceId: r.serviceId,
+    serviceName: names.serviceName ?? null,
+    riskId: r.riskId,
+    riskLabel: names.riskLabel ?? null,
+    titleTemplate: r.titleTemplate,
+    descriptionTemplate: r.descriptionTemplate,
+    justification: r.justification,
+    implementationPlan: r.implementationPlan,
+    testPlan: r.testPlan,
+    backoutPlan: r.backoutPlan,
+    communicationPlan: r.communicationPlan,
+    downtimeExpectedMinutes: r.downtimeExpectedMinutes,
+    skipApproval: r.skipApproval,
+    customerIds: r.customerIds,
+    isActive: r.isActive,
+    /** How often the template was raised from (all time, the last 90 days) and when last. */
+    usageCount: names.usageCount ?? 0,
+    usage90d: names.usage90d ?? 0,
+    lastUsedAt: names.lastUsedAt ?? null,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+};
 export type TemplateView = ReturnType<typeof templateView>;
 
 const toDate = (v: unknown) => (v ? new Date(v as string) : null);
+const isCandidate = sql`${leaf.metadata}->>'standardCandidate' = 'yes'`;
 
-/** The catalog: active templates (optionally those offered to one customer), with filters and usage figures. */
+/** The whole table's figures, for the page's pills and the hint when nothing loaded is active yet. */
+export interface TemplateCounts {
+  total: number;
+  active: number;
+  /** Candidates from the change activity master (by their leaf), and how many of them are active. */
+  candidates: number;
+  candidatesActive: number;
+  /** Candidates still inactive: the proposals. */
+  proposed: number;
+}
+
+async function templateCounts(tx: Tx): Promise<TemplateCounts> {
+  const tpl = schema.changeTemplates;
+  const [row] = await tx
+    .select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) FILTER (WHERE ${tpl.isActive})::int`,
+      candidates: sql<number>`count(*) FILTER (WHERE ${isCandidate})::int`,
+      candidatesActive: sql<number>`count(*) FILTER (WHERE ${isCandidate} AND ${tpl.isActive})::int`,
+    })
+    .from(tpl)
+    .leftJoin(leaf, eq(leaf.id, tpl.subcategoryId));
+  const c = row ?? { total: 0, active: 0, candidates: 0, candidatesActive: 0 };
+  return { ...c, proposed: c.candidates - c.candidatesActive };
+}
+
+const usageCount = sql<number>`(SELECT count(*)::int FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id)`;
+const usage90d = sql<number>`(SELECT count(*)::int FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id AND ut.created_at >= now() - interval '90 days')`;
+const lastUsedAt = sql<Date | null>`(SELECT max(ut.created_at) FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id)`.mapWith(toDate);
+
+/** Templates with their classification path, names and usage figures, under `conds`, by name. */
+async function queryTemplates(tx: Tx, conds: SQL[]): Promise<TemplateView[]> {
+  const tpl = schema.changeTemplates;
+  const rows = await tx
+    .select({ tpl, categoryLabel: cat.label, rootLabel: root.label, subcategoryLabel: leaf.label, leafMetadata: leaf.metadata, serviceName: schema.services.name, riskLabel: risk.label, usageCount, usage90d, lastUsedAt })
+    .from(tpl)
+    .leftJoin(cat, eq(cat.id, tpl.categoryId))
+    .leftJoin(root, eq(root.id, cat.parentId))
+    .leftJoin(leaf, eq(leaf.id, tpl.subcategoryId))
+    .leftJoin(schema.services, eq(schema.services.id, tpl.serviceId))
+    .leftJoin(risk, eq(risk.id, tpl.riskId))
+    .where(conds.length ? and(...conds) : undefined)
+    .orderBy(asc(tpl.name));
+  return rows.map((r) => templateView(r.tpl, r));
+}
+
+/**
+ * The catalog: active templates (optionally those offered to one customer), with
+ * filters and usage figures; `all` adds the inactive ones, `proposed` narrows to
+ * the inactive candidates. `counts` describes the whole table and `allInactive`
+ * says that no loaded candidate is active yet (the page's hint to review them).
+ */
 export async function listTemplates(ctx: Ctx, q: Partial<S.TemplatesQuery> = {}) {
   const tpl = schema.changeTemplates;
   const conds: SQL[] = [];
-  if (!q.all) conds.push(eq(tpl.isActive, true));
+  if (q.proposed) conds.push(eq(tpl.isActive, false), isCandidate);
+  else if (!q.all) conds.push(eq(tpl.isActive, true));
   if (q.customerId) {
     ctx.requireCustomer(q.customerId);
     conds.push(sql`(cardinality(${tpl.customerIds}) = 0 OR ${tpl.customerIds} @> ARRAY[${q.customerId}::uuid])`);
   }
   if (q.q?.trim()) {
     const term = `%${q.q.trim().replace(/[%_]/g, (m) => `\\${m}`)}%`;
-    conds.push(or(ilike(tpl.name, term), ilike(tpl.key, term), ilike(tpl.description, term))!);
+    conds.push(or(ilike(tpl.name, term), ilike(tpl.key, term), ilike(tpl.description, term), ilike(leaf.label, term))!);
   }
-  if (q.categoryId) conds.push(eq(tpl.categoryId, q.categoryId));
+  // A service-area id matches every template classified under one of its categories (the catalog's "All <Area>" filter), as the ticket list does.
+  if (q.categoryId) conds.push(or(eq(tpl.categoryId, q.categoryId), eq(cat.parentId, q.categoryId))!);
+  if (q.subcategoryId) conds.push(eq(tpl.subcategoryId, q.subcategoryId));
   if (q.serviceId) conds.push(eq(tpl.serviceId, q.serviceId));
   if (q.changeType) conds.push(eq(tpl.changeType, q.changeType));
   if (q.preApproved) conds.push(eq(tpl.skipApproval, true));
-  const usageCount = sql<number>`(SELECT count(*)::int FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id)`;
-  const usage90d = sql<number>`(SELECT count(*)::int FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id AND ut.created_at >= now() - interval '90 days')`;
-  const lastUsedAt = sql<Date | null>`(SELECT max(ut.created_at) FROM change_details ucd JOIN tickets ut ON ut.id = ucd.ticket_id WHERE ucd.template_id = change_templates.id)`.mapWith(toDate);
-  const rows = await ctx.tx
-    .select({ tpl, categoryLabel: cat.label, serviceName: schema.services.name, riskLabel: risk.label, usageCount, usage90d, lastUsedAt })
-    .from(tpl)
-    .leftJoin(cat, eq(cat.id, tpl.categoryId))
-    .leftJoin(schema.services, eq(schema.services.id, tpl.serviceId))
-    .leftJoin(risk, eq(risk.id, tpl.riskId))
-    .where(conds.length ? and(...conds) : undefined)
-    .orderBy(asc(tpl.name));
-  return { items: rows.map((r) => templateView(r.tpl, r)) };
+  const items = await queryTemplates(ctx.tx, conds);
+  const counts = await templateCounts(ctx.tx);
+  return { items, counts, allInactive: counts.candidates > 0 && counts.candidatesActive === 0 };
 }
 
 /** A template usable for a customer (active and offered to it), or null. */
@@ -305,12 +388,16 @@ export async function loadTemplate(tx: Tx, id: string, customerId?: string | nul
   return row;
 }
 
+/** One template with its names, as the list projects it. */
+const templateById = async (tx: Tx, id: string) => (await queryTemplates(tx, [eq(schema.changeTemplates.id, id)]))[0] ?? null;
+
 const templateValues = (b: S.TemplateBody | S.TemplatePatch, before?: TemplateRow) => ({
   key: b.key ?? before?.key ?? '',
   name: b.name ?? before?.name ?? '',
   description: b.description !== undefined ? b.description : (before?.description ?? null),
   changeType: b.changeType ?? before?.changeType ?? 'standard',
   categoryId: b.categoryId !== undefined ? b.categoryId : (before?.categoryId ?? null),
+  subcategoryId: b.subcategoryId !== undefined ? b.subcategoryId : (before?.subcategoryId ?? null),
   serviceId: b.serviceId !== undefined ? b.serviceId : (before?.serviceId ?? null),
   riskId: b.riskId !== undefined ? b.riskId : (before?.riskId ?? null),
   titleTemplate: b.titleTemplate !== undefined ? b.titleTemplate : (before?.titleTemplate ?? null),
@@ -326,32 +413,77 @@ const templateValues = (b: S.TemplateBody | S.TemplatePatch, before?: TemplateRo
   isActive: b.isActive ?? before?.isActive ?? true,
 });
 
+/**
+ * The classification a template carries: the category is a `ticket_category`,
+ * the activity a `ticket_subcategory` and the activity must belong to the
+ * category. An activity given without a category sets the category to its
+ * parent; a category changed on its own drops an activity that no longer
+ * belongs to it (`dropStaleActivity`), as the form's picker would.
+ */
+async function assertTemplateClassification(tx: Tx, values: { categoryId: string | null; subcategoryId: string | null; riskId: string | null }, dropStaleActivity = false) {
+  const category = await requireOption(tx, 'ticket_category', values.categoryId, 'category');
+  const activity = await requireOption(tx, 'ticket_subcategory', values.subcategoryId, 'activity');
+  await requireOption(tx, 'change_risk', values.riskId, 'risk');
+  if (activity && !category) values.categoryId = activity.parentId ?? null;
+  else if (activity && category && activity.parentId !== category.id) {
+    if (!dropStaleActivity) throw new ValidationError('The activity does not belong to the selected category');
+    values.subcategoryId = null;
+  }
+}
+
 export async function createTemplate(ctx: Ctx, body: S.TemplateBody) {
   ctx.require('admin:config');
   await uniqueKey(ctx.tx, 'template', body.key);
   for (const cid of body.customerIds ?? []) ctx.requireCustomer(cid);
-  const [row] = await ctx.tx.insert(schema.changeTemplates).values(templateValues(body)).returning();
+  const values = templateValues(body);
+  await assertTemplateClassification(ctx.tx, values);
+  // Re-creating a deleted default by hand (same key) lifts its tombstone, so the seed treats the row as the administrator's.
+  if (CHANGE_TEMPLATE_KEYS.has(values.key)) await clearTombstone(ctx.tx, 'change_templates', values.key);
+  const [row] = await ctx.tx.insert(schema.changeTemplates).values(values).returning();
   await ctx.audit({ entityType: 'change_template', entityId: row!.id, entityLabel: row!.name, action: 'change_template.create', metadata: { key: row!.key, skipApproval: row!.skipApproval } });
-  return templateView(row!);
+  return (await templateById(ctx.tx, row!.id)) ?? templateView(row!);
 }
 
 export async function updateTemplate(ctx: Ctx, id: string, patch: S.TemplatePatch) {
   ctx.require('admin:config');
   const [before] = await ctx.tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.id, id)).limit(1);
   if (!before) throw new NotFoundError('Change template');
-  if (patch.key && patch.key !== before.key) await uniqueKey(ctx.tx, 'template', patch.key, id);
+  if (patch.key && patch.key !== before.key) {
+    // A loaded default keeps its key: the seed would insert the key again on the next start.
+    if (CHANGE_TEMPLATE_KEYS.has(before.key)) throw new ValidationError('The key of a loaded default cannot be changed; edit everything else or delete the template');
+    await uniqueKey(ctx.tx, 'template', patch.key, id);
+  }
   for (const cid of patch.customerIds ?? []) ctx.requireCustomer(cid);
-  const [row] = await ctx.tx.update(schema.changeTemplates).set({ ...templateValues(patch, before), updatedAt: new Date() }).where(eq(schema.changeTemplates.id, id)).returning();
-  await ctx.audit({ entityType: 'change_template', entityId: id, entityLabel: row!.name, action: 'change_template.update' });
-  return templateView(row!);
+  const values = templateValues(patch, before);
+  if (patch.categoryId !== undefined || patch.subcategoryId !== undefined || patch.riskId !== undefined) await assertTemplateClassification(ctx.tx, values, patch.subcategoryId === undefined);
+  const [row] = await ctx.tx.update(schema.changeTemplates).set({ ...values, updatedAt: new Date() }).where(eq(schema.changeTemplates.id, id)).returning();
+  await ctx.audit({ entityType: 'change_template', entityId: id, entityLabel: row!.name, action: 'change_template.update', metadata: before.isActive !== row!.isActive ? { isActive: row!.isActive } : undefined });
+  return (await templateById(ctx.tx, id)) ?? templateView(row!);
 }
 
 export async function deleteTemplate(ctx: Ctx, id: string) {
   ctx.require('admin:config');
   const [row] = await ctx.tx.delete(schema.changeTemplates).where(eq(schema.changeTemplates.id, id)).returning();
   if (!row) throw new NotFoundError('Change template');
-  await ctx.audit({ entityType: 'change_template', entityId: id, entityLabel: row.name, action: 'change_template.delete' });
-  return { ok: true };
+  // A deleted default does not return: the tombstone makes the seed's insert-if-missing skip this key on every later start.
+  const seeded = CHANGE_TEMPLATE_KEYS.has(row.key);
+  if (seeded) await tombstone(ctx.tx, 'change_templates', row.key, { deletedBy: ctx.user.id, name: row.name });
+  await ctx.audit({ entityType: 'change_template', entityId: id, entityLabel: row.name, action: 'change_template.delete', metadata: { key: row.key, tombstoned: seeded } });
+  return { ok: true, tombstoned: seeded };
+}
+
+/**
+ * Activates or deactivates the templates the page shows (by id, at most 500) in
+ * one call: the CAB's "activate the candidates we approved" without 33 clicks.
+ * Only rows whose flag changes are written and named; the move is audited once.
+ */
+export async function bulkSetTemplatesActive(ctx: Ctx, body: S.TemplatesBulkActive) {
+  ctx.require('admin:config');
+  const tpl = schema.changeTemplates;
+  const ids = [...new Set(body.ids)];
+  const rows = await ctx.tx.update(tpl).set({ isActive: body.isActive, updatedAt: new Date() }).where(and(inArray(tpl.id, ids), ne(tpl.isActive, body.isActive))).returning({ id: tpl.id, key: tpl.key, name: tpl.name });
+  await ctx.audit({ entityType: 'change_template', action: body.isActive ? 'change_template.bulk_activate' : 'change_template.bulk_deactivate', entityLabel: `${rows.length} template${rows.length === 1 ? '' : 's'}`, metadata: { isActive: body.isActive, count: rows.length, requested: ids.length, ids: rows.map((r) => r.id), keys: rows.map((r) => r.key) } });
+  return { updated: rows.length, isActive: body.isActive, ids: rows.map((r) => r.id) };
 }
 
 // ---------------------------------------------------------------- the calendar and conflicts

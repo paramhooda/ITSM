@@ -36,6 +36,9 @@ export const CATALOG_REPORT = reportJson as unknown as {
   otherLeaves: string[];
   platformAdded: { type: string; key: string; parent?: string }[];
   request: { portalHidden: { key: string; id: string; path: string }[]; forms: Record<string, { title: string; fields: string[]; items: number; names: string[] }>; approvalAnomalies: Record<string, { id: string; key: string; path: string; approval: string; class: string }[]>; repeatedNames: { name: string; items: number }[] };
+  changeAttributes: { standardCandidates: { id: string; key: string; path: string; risk: string; destructive: boolean }[]; commercialFirst: { id: string; key: string; path: string }[]; destructiveLowRisk: string[] };
+  /** Template keys (`chg_NNNN`): the eight destructive Low-risk candidates, and the 33 non-destructive Low-risk ones the demo activates (Q11, amended). */
+  flags: { destructiveLowRisk: string[]; readyToActivate: string[] };
 };
 
 /** The rows the three data files define, in load order: roots, categories, leaves. */

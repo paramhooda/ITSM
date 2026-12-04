@@ -3,7 +3,7 @@ import { Rocket, ShieldCheck, ShieldQuestion } from 'lucide-react';
 import { Badge, Button, Drawer, KeyValue } from '@/components/ui';
 import { fmtDateTime } from '@/lib/format';
 import type { ChangeTemplate } from './api';
-import { raiseUrl, usageLine, TYPE_COLOR } from './TemplateCard';
+import { raiseUrl, usageLine, TYPE_COLOR, CandidateBadge } from './TemplateCard';
 
 const PLANS: { key: keyof ChangeTemplate; label: string }[] = [
   { key: 'descriptionTemplate', label: 'Description' },
@@ -36,16 +36,18 @@ export function TemplateDetailsDrawer({ template, onClose, canRaise, customerId 
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge color={TYPE_COLOR[t.changeType] ?? 'slate'} className="capitalize">{t.changeType}</Badge>
             {t.skipApproval ? <Badge color="green"><ShieldCheck className="h-3 w-3" /> Pre-approved: no approval workflow</Badge> : <Badge color="amber"><ShieldQuestion className="h-3 w-3" /> Needs approval</Badge>}
+            <CandidateBadge t={t} />
             {t.riskLabel && <Badge color="slate">Risk: {t.riskLabel}</Badge>}
-            {!t.isActive && <Badge color="gray">Inactive</Badge>}
+            {t.proposed ? <Badge color="indigo">Proposed: inactive until the CAB activates it</Badge> : !t.isActive && <Badge color="gray">Inactive</Badge>}
           </div>
-          {t.description && <p className="text-[13px] text-muted">{t.description}</p>}
+          {/* A loaded candidate's description is its path, which the Classification row shows: the paragraph is skipped rather than printed twice. */}
+          {t.description && t.description !== t.path && <p className="text-[13px] text-muted">{t.description}</p>}
           <KeyValue
             columns={2}
             items={[
               { label: 'Key', value: <span className="font-mono text-[12px]">{t.key}</span> },
               { label: 'Default title', value: t.titleTemplate ?? <span className="text-subtle">The template name</span> },
-              { label: 'Category', value: t.categoryLabel ?? <span className="text-subtle">Any</span> },
+              { label: 'Classification', value: t.path ?? <span className="text-subtle">Any</span> },
               { label: 'Service', value: t.serviceName ?? <span className="text-subtle">Any</span> },
               { label: 'Expected downtime', value: t.downtimeExpectedMinutes != null ? (t.downtimeExpectedMinutes ? `${t.downtimeExpectedMinutes} min` : 'None') : <span className="text-subtle">Not stated</span> },
               { label: 'Offered to', value: t.customerIds.length ? `${t.customerIds.length} customer${t.customerIds.length === 1 ? '' : 's'}` : 'Every customer' },

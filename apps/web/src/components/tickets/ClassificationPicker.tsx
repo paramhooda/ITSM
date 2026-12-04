@@ -36,6 +36,8 @@ const LOOSE = '__uncategorised__';
 const TYPE_WORD: Record<string, string> = { ticket_service_area: 'area', ticket_category: 'category', ticket_subcategory: 'type' };
 
 const leafWord = (ticketType?: string) => (ticketType === 'change' ? 'Activity' : ticketType === 'request' ? 'Item' : 'Type');
+/** "activities", "items", "types": the leaf word in the plural for the search placeholder and the empty column. */
+const leafWords = (word: string) => (word.endsWith('y') ? `${word.slice(0, -1)}ies` : `${word}s`);
 
 const asOption = (r: OptionSearchHit | ConfigOption): ConfigOption => ('pausesSla' in r ? (r as ConfigOption) : hitToOption(r as OptionSearchHit));
 
@@ -271,7 +273,7 @@ function TreePanel({ ticketType, levels, includeInactive, allowRoot, pickable, m
         </Column>
       )}
       {withLeaves && (!narrow || depth === 2) && (
-        <Column title={narrow ? undefined : leafLabel} loading={!!categoryId && leaves.isLoading} empty={categoryId ? `No ${leafLabel.toLowerCase()}s under this category` : 'Pick a category'} testId="col-leaves">
+        <Column title={narrow ? undefined : leafLabel} loading={!!categoryId && leaves.isLoading} empty={categoryId ? `No ${leafWords(leafLabel.toLowerCase())} under this category` : 'Pick a category'} testId="col-leaves">
           {activeCategory && (levels === 'leaf-optional' || !multi) && (
             <Row
               label={`${activeCategory.label} only`}
@@ -304,7 +306,7 @@ function TreePanel({ ticketType, levels, includeInactive, allowRoot, pickable, m
     <div ref={panelRef} onKeyDown={onKeyDown} className="flex flex-col gap-2 min-h-0" data-testid="classification-panel">
       <div className="relative shrink-0">
         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-subtle" />
-        <input ref={inputRef} className="input pl-8 h-8 py-0 text-[13px]" placeholder={`Search ${allowRoot ? 'areas, ' : ''}categories${withLeaves ? ` and ${leafLabel.toLowerCase()}s` : ''}…`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search the classification" data-testid="classification-search" />
+        <input ref={inputRef} className="input pl-8 h-8 py-0 text-[13px]" placeholder={`Search ${allowRoot ? 'areas, ' : ''}categories${withLeaves ? ` and ${leafWords(leafLabel.toLowerCase())}` : ''}…`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search the classification" data-testid="classification-search" />
         {search.isFetching && <Loader2 className="absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 animate-spin text-subtle" />}
       </div>
       {searching ? (

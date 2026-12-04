@@ -503,6 +503,7 @@ const chgPath = (l) => `${rootByLabel.get([...roots.keys()].find((lab) => rootKe
 const standardCandidates = chgLeaves.filter((l) => l.metadata.standardCandidate === 'yes').map((l) => ({ id: l.metadata.sourceId, key: l.key, path: chgPath(l), risk: l.metadata.risk, destructive: R.DESTRUCTIVE_LOW_RISK_CANDIDATES.includes(l.metadata.sourceId) }));
 assert(standardCandidates.length === 107, `expected 107 standard-change candidates, got ${standardCandidates.length}`);
 assert(standardCandidates.filter((c) => c.risk === 'low').length === 41, 'expected 41 Low-risk candidates');
+assert(standardCandidates.filter((c) => c.risk === 'low' && !c.destructive).length === 33, 'expected 33 non-destructive Low-risk candidates');
 for (const id of R.DESTRUCTIVE_LOW_RISK_CANDIDATES) assert(standardCandidates.some((c) => c.id === id && c.risk === 'low'), `${id} is not a Low-risk candidate`);
 const commercialFirst = chgLeaves.filter((l) => l.metadata.processRoute === 'commercial_first').map((l) => ({ id: l.metadata.sourceId, key: l.key, path: chgPath(l) }));
 assert(commercialFirst.length === 28, `expected 28 commercial-first activities, got ${commercialFirst.length}`);
@@ -581,6 +582,11 @@ const report = {
     standardCandidates,
     commercialFirst,
     destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES,
+  },
+  // The template keys the change commit consumes (Q11, amended: every candidate loads inactive; the demo activates `readyToActivate`).
+  flags: {
+    destructiveLowRisk: standardCandidates.filter((c) => c.destructive).map((c) => c.key),
+    readyToActivate: standardCandidates.filter((c) => c.risk === 'low' && !c.destructive).map((c) => c.key),
   },
   request: {
     portalHidden: portalHidden.map((key) => {

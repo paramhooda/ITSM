@@ -34,7 +34,7 @@ When the demo dataset is loaded (`SEED_DEMO_DATA=true`), these accounts exist in
 | Customer portal administrator (ABC Manufacturing) | `manish.agarwal@abc-manufacturing.example` |
 | Customer portal user (Meridian Bank) | `imran.shaikh@meridianbank.example` |
 
-The dataset contains 10 customers, 22 contracts with entitlements and scope, ~290 configuration items with relationships, ~450 tickets with 120 days of SLA history routed to the thirteen default teams (the requests on the loaded catalog with their forms, teams and approvals) (23 staff: every team has a lead, every team that carries tickets a lead and two engineers), on-call rotas and escalation policies for the shift teams, field visits, maintenance programs, knowledge articles and monitoring/SIEM events. Set `SEED_DEMO_DATA=false` for a clean production start.
+The dataset contains 10 customers, 22 contracts with entitlements and scope, ~290 configuration items with relationships, ~450 tickets with 120 days of SLA history routed to the thirteen default teams (the requests on the loaded catalog with their forms, teams and approvals; the 33 non-destructive Low-risk standard-change candidates activated as the demo CAB's decision, with six standard changes raised from the templates) (23 staff: every team has a lead, every team that carries tickets a lead and two engineers), on-call rotas and escalation policies for the shift teams, field visits, maintenance programs, knowledge articles and monitoring/SIEM events. Set `SEED_DEMO_DATA=false` for a clean production start.
 
 * API documentation: http://localhost:8080/api/docs
 * Health: http://localhost:8080/api/health

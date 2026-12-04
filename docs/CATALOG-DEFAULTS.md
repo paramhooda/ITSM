@@ -4,7 +4,7 @@
 
 **The third workbook is the change activity master, not a problem catalog.** Its title is "Reviewed Change Activity Master", its ids are `CHG-0001` to `CHG-0701` and its columns are change attributes (standard-model candidate, typical risk, CAB condition, customer and security approval). It is loaded as the change classification (Main › Sub › Activity). No problem catalog exists in the upload; problems classify on the incident tree, as ITIL and ServiceNow do by default (Q1).
 
-Everything loaded is a system default: a row an administrator edits in Administration (Option lists, SLA policies, Teams and the Service request catalog; the Change templates in the change commit that follows). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator's edit survives every restart.
+Everything loaded is a system default: a row an administrator edits in Administration (Option lists, SLA policies, Teams, the Service request catalog and the Change templates). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator's edit survives every restart.
 
 ## Questions put to the owner and the answers taken
 
@@ -58,7 +58,7 @@ The repository copies live under `apps/api/scripts/catalog/masters/`; the SHA-25
 
 The 14 incident service areas and the 19 activity mains share one root list: five names are identical (Network, Database, Disaster Recovery, Microsoft 365, Vulnerability Management) and four are synonyms merged by rule N18 (Backup → Backup & Recovery; GoAnywhere MFT → Managed File Transfer; Monitoring → Monitoring & Tooling; SOC → Security SOC). The 153 activity subs are shared by the request and change masters: 56 appear in both, 53 only in the request master, 44 only in the change master. Each node carries `appliesTo` (which ticket types it is offered to), a `domain` and `metadata` with its source name and id.
 
-Also loaded: the four SLA policies and the fulfilment classes (the SLA commit), the 13 teams and the routing rules (the teams commit), the 498 request catalog items (the catalog commit, below). Still to load: the 107 standard-change candidate templates (the change commit, all inactive on install).
+Also loaded: the four SLA policies and the fulfilment classes (the SLA commit), the 13 teams and the routing rules (the teams commit), the 498 request catalog items (the catalog commit, below) and the 107 standard-change candidate templates (the change commit, all inactive on install; appendix C).
 
 ### Roots and domains
 
@@ -199,7 +199,7 @@ On an upgraded installation one more root may appear, `legacy` "Legacy classific
 - Catalog names under two areas: DNS Incident (`network__dns_incident`, `managed_hosting__dns_incident`); DHCP Incident (`network__dhcp_incident`, `managed_hosting__dhcp_incident`); Endpoint Security Incident (`security_soc__endpoint_security_incident`, `end_user_computing__endpoint_security_incident`). Distinct nodes with path-qualified keys (N7); the Q10 copies load inactive.
 - Same leaf label under two or more catalogs of one area: 58 label/area pairs (appendix B). Generic leaves such as Performance Issue or Configuration Issue repeat by design; the duplicates the IT team should look at are Ransomware Incident (Security SOC), Dashboard Unavailable (Monitoring & Tooling), Power Monitoring Failure and Environmental Monitoring Failure (DC & Colocation) and Server Down (Managed Hosting, three catalogs).
 - Change attributes as guidance on the leaf (N13), never enforced: standardCandidate conditional 557 / no 37 / yes 107; risk high 56 / low 41 / medium 604; downtime expected 62 / possible 639; independentTester false 587 / true 114; customerApproval conditional 449 / required 252; securityApproval not_required 513 / required 188; commercialDependency conditional 22 / no 651 / yes 28; processRoute change 673 / commercial_first 28.
-- 107 standard-change candidates (41 Low-risk, 66 Medium-risk; 8 destructive Low-risk ones flagged, appendix C) and 28 commercial-first activities (appendix D) are classification leaves now and become templates and a routing rule in later commits.
+- 107 standard-change candidates (41 Low-risk, 66 Medium-risk; 8 destructive Low-risk ones flagged, appendix C) are classification leaves and change templates (key `chg_NNNN` on both); the 28 commercial-first activities (appendix D) route to the Service Desk by one rule.
 - Finding and alert leaves (vulnerability detections, RPO/RTO breach, temperature alerts), vendor-specific leaf names, slashes in labels, the Issue/Failure suffix drift and the approval anomalies of the request master are the owner's content and load as supplied (Q13, Q19).
 
 ## SLA policies and fulfilment classes (the SLA commit)
@@ -566,117 +566,174 @@ The data files name the owner's own products and platforms (Microsoft 365, AWS, 
 | `network` | VLAN Issue | Switch Incident; LAN Incident | 119, 134 |
 | `security_soc` | Ransomware Incident | Endpoint Security Incident; Security Incident Response | 379, 399 |
 
-## Appendix C: standard-change candidates (loaded as classification leaves; templates follow in the change commit)
+## Appendix C: standard-change candidates (classification leaves and inactive change templates)
 
-| Id | Path | Risk | Flag |
+Every candidate loads as a `change_templates` row with `is_active = false` (Q11, amended): the 41 Low-risk ones carry `skip_approval = true`, of which the 33 non-destructive ones are ready to activate once the CAB approves them (the demo activates exactly these) and the 8 destructive ones stay inactive in the demo too; the 66 Medium-risk ones are proposals that need approval even when activated. Administration → Change templates activates them one by one or for the filtered view.
+
+| Id | Path | Risk | On install |
 |---|---|---|---|
-| CHG-0036 | Network › Firewall › Modify Logging Settings | medium |  |
-| CHG-0037 | Network › Firewall › Configure Log Forwarding | medium |  |
-| CHG-0041 | Network › Firewall › Schedule Firewall Reboot | medium |  |
-| CHG-0044 | Network › Firewall › Install or Renew Certificate | medium |  |
-| CHG-0049 | Network › Firewall › Mitigate Vulnerability | medium |  |
-| CHG-0050 | Network › Firewall › Rule Cleanup | low |  |
-| CHG-0083 | Network › Router › Modify Logging Settings | medium |  |
-| CHG-0084 | Network › Router › Configure Log Forwarding | medium |  |
-| CHG-0088 | Network › Router › Schedule Router Reboot | medium |  |
-| CHG-0093 | Network › Router › Mitigate Vulnerability | medium |  |
-| CHG-0094 | Network › Router › ACL Cleanup | low |  |
-| CHG-0120 | Network › Switch › Modify Logging Settings | medium |  |
-| CHG-0121 | Network › Switch › Configure Log Forwarding | medium |  |
-| CHG-0125 | Network › Switch › Schedule Switch Reboot | medium |  |
-| CHG-0130 | Network › Switch › Mitigate Vulnerability | medium |  |
-| CHG-0131 | Network › Switch › ACL Cleanup | low |  |
-| CHG-0144 | Network › Access Point › Modify Logging Settings | medium |  |
-| CHG-0145 | Network › Access Point › Configure Log Forwarding | medium |  |
-| CHG-0149 | Network › Access Point › Schedule AP Reboot | medium |  |
-| CHG-0154 | Network › Access Point › Mitigate Vulnerability | medium |  |
-| CHG-0168 | Network › Wireless Controller › Modify Logging Settings | medium |  |
-| CHG-0169 | Network › Wireless Controller › Configure Log Forwarding | medium |  |
-| CHG-0173 | Network › Wireless Controller › Schedule Controller Reboot | medium |  |
-| CHG-0175 | Network › Wireless Controller › Install or Renew Certificate | medium |  |
-| CHG-0179 | Network › Wireless Controller › Mitigate Vulnerability | medium |  |
-| CHG-0190 | Network › Load Balancer › Install or Renew Certificate | medium |  |
-| CHG-0204 | Network › Load Balancer › Modify Logging Settings | medium |  |
-| CHG-0205 | Network › Load Balancer › Configure Log Forwarding | medium |  |
-| CHG-0209 | Network › Load Balancer › Schedule Load Balancer Reboot | medium |  |
-| CHG-0214 | Network › Load Balancer › Mitigate Vulnerability | medium |  |
-| CHG-0215 | Network › Load Balancer › Virtual Server Cleanup | low |  |
-| CHG-0233 | Monitoring & Tooling › PRTG Platform › Perform Housekeeping | low |  |
-| CHG-0236 | Monitoring & Tooling › PRTG Platform › Install or Renew Certificate | medium |  |
-| CHG-0241 | Monitoring & Tooling › PRTG Platform › Mitigate Vulnerability | medium |  |
-| CHG-0251 | Server › Server Lifecycle › Reboot Server | medium |  |
-| CHG-0252 | Server › Server Lifecycle › Shutdown Server | medium |  |
-| CHG-0256 | Server › OS Administration › Apply OS Patch | medium |  |
-| CHG-0257 | Server › OS Administration › Roll Back OS Patch | medium |  |
-| CHG-0258 | Server › OS Administration › Restart Service | low |  |
-| CHG-0262 | Server › OS Administration › Clean Disk Space | medium |  |
-| CHG-0263 | Server › OS Administration › Manage Scheduled Task | medium |  |
-| CHG-0272 | Server › Server Configuration › Install or Update Agent | medium |  |
-| CHG-0273 | Server › Server Configuration › Modify Logging Settings | medium |  |
-| CHG-0274 | Server › Server Configuration › Configure Log Forwarding | medium |  |
-| CHG-0275 | Server › Server Configuration › Install or Renew Certificate | medium |  |
-| CHG-0281 | Server › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0298 | Server › Web Server › Restart Web Service | low |  |
-| CHG-0311 | Virtualization › Virtual Machine › Power On VM | low |  |
-| CHG-0312 | Virtualization › Virtual Machine › Power Off VM | low |  |
-| CHG-0313 | Virtualization › Virtual Machine › Restart VM | low |  |
-| CHG-0319 | Virtualization › Virtual Machine › VM Cleanup | low |  |
-| CHG-0320 | Virtualization › Snapshot & Clone › Create Snapshot | low |  |
-| CHG-0321 | Virtualization › Snapshot & Clone › Delete Snapshot | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0322 | Virtualization › Snapshot & Clone › Revert Snapshot | low |  |
-| CHG-0341 | Virtualization › Management Server & Settings › Modify Logging Settings | medium |  |
-| CHG-0342 | Virtualization › Management Server & Settings › Configure Log Forwarding | medium |  |
-| CHG-0343 | Virtualization › Management Server & Settings › Install or Renew Certificate | medium |  |
-| CHG-0347 | Virtualization › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0358 | Storage › Snapshot & Replication › Create Storage Snapshot | low |  |
-| CHG-0359 | Storage › Snapshot & Replication › Delete Storage Snapshot | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0360 | Storage › Snapshot & Replication › Restore from Snapshot | low |  |
-| CHG-0361 | Storage › Snapshot & Replication › Manage Snapshot Schedule | low |  |
-| CHG-0367 | Storage › Array Configuration › Configure Log Forwarding | medium |  |
-| CHG-0369 | Storage › Array Configuration › Install or Renew Certificate | medium |  |
-| CHG-0377 | Storage › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0403 | Hardware › Power › Power Off Server | low |  |
-| CHG-0404 | Hardware › Power › Power On Server | low |  |
-| CHG-0411 | Hardware › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0412 | Backup & Recovery › Backup Jobs › Delete Backup Data | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0414 | Backup & Recovery › Backup Jobs › Configure Backup Copy | low |  |
-| CHG-0419 | Backup & Recovery › Repositories & Appliances › Create Backup Repository | low |  |
-| CHG-0420 | Backup & Recovery › Repositories & Appliances › Extend Backup Repository | low |  |
-| CHG-0421 | Backup & Recovery › Repositories & Appliances › Delete Backup Repository | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0422 | Backup & Recovery › Repositories & Appliances › Add or Remove Backup Proxy | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0423 | Backup & Recovery › Backup Platform › Upgrade Backup Software | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0425 | Backup & Recovery › Backup Platform › Install or Update Backup Agent | low |  |
-| CHG-0426 | Backup & Recovery › Backup Platform › Enable Backup Monitoring | low |  |
-| CHG-0428 | Backup & Recovery › Backup Platform › Restore Backup Configuration | low |  |
-| CHG-0430 | Backup & Recovery › Access & Security › Backup Hardening | low |  |
-| CHG-0431 | Backup & Recovery › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0439 | Database › Database Lifecycle › Restart Database | low |  |
-| CHG-0443 | Database › Database Administration › Manage Scheduled Job | medium |  |
-| CHG-0446 | Database › Backup & Restore › Configure Database Backup | low |  |
-| CHG-0447 | Database › Backup & Restore › Modify Database Backup | low |  |
-| CHG-0457 | Database › Access & Security › Mitigate Vulnerability | medium |  |
-| CHG-0458 | Database › Database Configuration › Install or Renew Certificate | medium |  |
-| CHG-0482 | Power & Electrical › Electrical Distribution › Schedule Planned Power Shutdown | medium |  |
-| CHG-0485 | Power & Electrical › Maintenance › Schedule Preventive Maintenance | medium |  |
-| CHG-0500 | DC Facilities › Maintenance › Schedule Preventive Maintenance | medium |  |
-| CHG-0504 | Public Cloud › AWS › Start or Stop EC2 Instance | medium |  |
-| CHG-0507 | Public Cloud › AWS › Create EBS Snapshot | low |  |
-| CHG-0508 | Public Cloud › AWS › Delete EBS Snapshot | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0513 | Public Cloud › AWS › Configure AWS Backup | low |  |
-| CHG-0526 | Public Cloud › Microsoft Azure › Start or Stop Azure VM | medium |  |
-| CHG-0529 | Public Cloud › Microsoft Azure › Create Azure Snapshot | low |  |
-| CHG-0530 | Public Cloud › Microsoft Azure › Delete Azure Snapshot | low | destructive (Q11: stays inactive in the demo too) |
-| CHG-0535 | Public Cloud › Microsoft Azure › Configure Azure Backup | low |  |
-| CHG-0564 | Managed File Transfer › Services & Security › Install or Renew Certificate | medium |  |
-| CHG-0573 | Managed File Transfer › Platform & Support › Configure Log Forwarding | medium |  |
-| CHG-0587 | Security SOC › SIEM Platform › Modify Log Retention | medium |  |
-| CHG-0590 | Security SOC › SIEM Platform › Install or Renew Certificate | medium |  |
-| CHG-0594 | Security SOC › SIEM Platform › Mitigate Vulnerability | medium |  |
-| CHG-0637 | ITSM Administration › Platform › Install or Renew Certificate | medium |  |
-| CHG-0646 | SAP Basis › System Lifecycle › Start or Stop SAP System | medium |  |
-| CHG-0647 | SAP Basis › System Lifecycle › Restart SAP Instance | low |  |
-| CHG-0657 | SAP Basis › System Administration › Manage Background Job | medium |  |
-| CHG-0671 | SAP Basis › Access & Security › Mitigate Vulnerability | medium |  |
+| CHG-0036 | Network › Firewall › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0037 | Network › Firewall › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0041 | Network › Firewall › Schedule Firewall Reboot | medium | inactive; proposal, approval required |
+| CHG-0044 | Network › Firewall › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0049 | Network › Firewall › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0050 | Network › Firewall › Rule Cleanup | low | inactive; pre-approved once activated |
+| CHG-0083 | Network › Router › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0084 | Network › Router › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0088 | Network › Router › Schedule Router Reboot | medium | inactive; proposal, approval required |
+| CHG-0093 | Network › Router › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0094 | Network › Router › ACL Cleanup | low | inactive; pre-approved once activated |
+| CHG-0120 | Network › Switch › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0121 | Network › Switch › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0125 | Network › Switch › Schedule Switch Reboot | medium | inactive; proposal, approval required |
+| CHG-0130 | Network › Switch › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0131 | Network › Switch › ACL Cleanup | low | inactive; pre-approved once activated |
+| CHG-0144 | Network › Access Point › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0145 | Network › Access Point › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0149 | Network › Access Point › Schedule AP Reboot | medium | inactive; proposal, approval required |
+| CHG-0154 | Network › Access Point › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0168 | Network › Wireless Controller › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0169 | Network › Wireless Controller › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0173 | Network › Wireless Controller › Schedule Controller Reboot | medium | inactive; proposal, approval required |
+| CHG-0175 | Network › Wireless Controller › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0179 | Network › Wireless Controller › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0190 | Network › Load Balancer › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0204 | Network › Load Balancer › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0205 | Network › Load Balancer › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0209 | Network › Load Balancer › Schedule Load Balancer Reboot | medium | inactive; proposal, approval required |
+| CHG-0214 | Network › Load Balancer › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0215 | Network › Load Balancer › Virtual Server Cleanup | low | inactive; pre-approved once activated |
+| CHG-0233 | Monitoring & Tooling › PRTG Platform › Perform Housekeeping | low | inactive; pre-approved once activated |
+| CHG-0236 | Monitoring & Tooling › PRTG Platform › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0241 | Monitoring & Tooling › PRTG Platform › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0251 | Server › Server Lifecycle › Reboot Server | medium | inactive; proposal, approval required |
+| CHG-0252 | Server › Server Lifecycle › Shutdown Server | medium | inactive; proposal, approval required |
+| CHG-0256 | Server › OS Administration › Apply OS Patch | medium | inactive; proposal, approval required |
+| CHG-0257 | Server › OS Administration › Roll Back OS Patch | medium | inactive; proposal, approval required |
+| CHG-0258 | Server › OS Administration › Restart Service | low | inactive; pre-approved once activated |
+| CHG-0262 | Server › OS Administration › Clean Disk Space | medium | inactive; proposal, approval required |
+| CHG-0263 | Server › OS Administration › Manage Scheduled Task | medium | inactive; proposal, approval required |
+| CHG-0272 | Server › Server Configuration › Install or Update Agent | medium | inactive; proposal, approval required |
+| CHG-0273 | Server › Server Configuration › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0274 | Server › Server Configuration › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0275 | Server › Server Configuration › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0281 | Server › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0298 | Server › Web Server › Restart Web Service | low | inactive; pre-approved once activated |
+| CHG-0311 | Virtualization › Virtual Machine › Power On VM | low | inactive; pre-approved once activated |
+| CHG-0312 | Virtualization › Virtual Machine › Power Off VM | low | inactive; pre-approved once activated |
+| CHG-0313 | Virtualization › Virtual Machine › Restart VM | low | inactive; pre-approved once activated |
+| CHG-0319 | Virtualization › Virtual Machine › VM Cleanup | low | inactive; pre-approved once activated |
+| CHG-0320 | Virtualization › Snapshot & Clone › Create Snapshot | low | inactive; pre-approved once activated |
+| CHG-0321 | Virtualization › Snapshot & Clone › Delete Snapshot | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0322 | Virtualization › Snapshot & Clone › Revert Snapshot | low | inactive; pre-approved once activated |
+| CHG-0341 | Virtualization › Management Server & Settings › Modify Logging Settings | medium | inactive; proposal, approval required |
+| CHG-0342 | Virtualization › Management Server & Settings › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0343 | Virtualization › Management Server & Settings › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0347 | Virtualization › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0358 | Storage › Snapshot & Replication › Create Storage Snapshot | low | inactive; pre-approved once activated |
+| CHG-0359 | Storage › Snapshot & Replication › Delete Storage Snapshot | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0360 | Storage › Snapshot & Replication › Restore from Snapshot | low | inactive; pre-approved once activated |
+| CHG-0361 | Storage › Snapshot & Replication › Manage Snapshot Schedule | low | inactive; pre-approved once activated |
+| CHG-0367 | Storage › Array Configuration › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0369 | Storage › Array Configuration › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0377 | Storage › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0403 | Hardware › Power › Power Off Server | low | inactive; pre-approved once activated |
+| CHG-0404 | Hardware › Power › Power On Server | low | inactive; pre-approved once activated |
+| CHG-0411 | Hardware › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0412 | Backup & Recovery › Backup Jobs › Delete Backup Data | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0414 | Backup & Recovery › Backup Jobs › Configure Backup Copy | low | inactive; pre-approved once activated |
+| CHG-0419 | Backup & Recovery › Repositories & Appliances › Create Backup Repository | low | inactive; pre-approved once activated |
+| CHG-0420 | Backup & Recovery › Repositories & Appliances › Extend Backup Repository | low | inactive; pre-approved once activated |
+| CHG-0421 | Backup & Recovery › Repositories & Appliances › Delete Backup Repository | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0422 | Backup & Recovery › Repositories & Appliances › Add or Remove Backup Proxy | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0423 | Backup & Recovery › Backup Platform › Upgrade Backup Software | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0425 | Backup & Recovery › Backup Platform › Install or Update Backup Agent | low | inactive; pre-approved once activated |
+| CHG-0426 | Backup & Recovery › Backup Platform › Enable Backup Monitoring | low | inactive; pre-approved once activated |
+| CHG-0428 | Backup & Recovery › Backup Platform › Restore Backup Configuration | low | inactive; pre-approved once activated |
+| CHG-0430 | Backup & Recovery › Access & Security › Backup Hardening | low | inactive; pre-approved once activated |
+| CHG-0431 | Backup & Recovery › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0439 | Database › Database Lifecycle › Restart Database | low | inactive; pre-approved once activated |
+| CHG-0443 | Database › Database Administration › Manage Scheduled Job | medium | inactive; proposal, approval required |
+| CHG-0446 | Database › Backup & Restore › Configure Database Backup | low | inactive; pre-approved once activated |
+| CHG-0447 | Database › Backup & Restore › Modify Database Backup | low | inactive; pre-approved once activated |
+| CHG-0457 | Database › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0458 | Database › Database Configuration › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0482 | Power & Electrical › Electrical Distribution › Schedule Planned Power Shutdown | medium | inactive; proposal, approval required |
+| CHG-0485 | Power & Electrical › Maintenance › Schedule Preventive Maintenance | medium | inactive; proposal, approval required |
+| CHG-0500 | DC Facilities › Maintenance › Schedule Preventive Maintenance | medium | inactive; proposal, approval required |
+| CHG-0504 | Public Cloud › AWS › Start or Stop EC2 Instance | medium | inactive; proposal, approval required |
+| CHG-0507 | Public Cloud › AWS › Create EBS Snapshot | low | inactive; pre-approved once activated |
+| CHG-0508 | Public Cloud › AWS › Delete EBS Snapshot | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0513 | Public Cloud › AWS › Configure AWS Backup | low | inactive; pre-approved once activated |
+| CHG-0526 | Public Cloud › Microsoft Azure › Start or Stop Azure VM | medium | inactive; proposal, approval required |
+| CHG-0529 | Public Cloud › Microsoft Azure › Create Azure Snapshot | low | inactive; pre-approved once activated |
+| CHG-0530 | Public Cloud › Microsoft Azure › Delete Azure Snapshot | low | inactive; destructive (Q11: stays inactive in the demo too) |
+| CHG-0535 | Public Cloud › Microsoft Azure › Configure Azure Backup | low | inactive; pre-approved once activated |
+| CHG-0564 | Managed File Transfer › Services & Security › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0573 | Managed File Transfer › Platform & Support › Configure Log Forwarding | medium | inactive; proposal, approval required |
+| CHG-0587 | Security SOC › SIEM Platform › Modify Log Retention | medium | inactive; proposal, approval required |
+| CHG-0590 | Security SOC › SIEM Platform › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0594 | Security SOC › SIEM Platform › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+| CHG-0637 | ITSM Administration › Platform › Install or Renew Certificate | medium | inactive; proposal, approval required |
+| CHG-0646 | SAP Basis › System Lifecycle › Start or Stop SAP System | medium | inactive; proposal, approval required |
+| CHG-0647 | SAP Basis › System Lifecycle › Restart SAP Instance | low | inactive; pre-approved once activated |
+| CHG-0657 | SAP Basis › System Administration › Manage Background Job | medium | inactive; proposal, approval required |
+| CHG-0671 | SAP Basis › Access & Security › Mitigate Vulnerability | medium | inactive; proposal, approval required |
+
+### Ready to activate (Low-risk, not destructive; the demo activates these)
+
+33 candidates: pre-approved standard changes the moment the CAB activates them (`skip_approval = true`). Nothing here is active on a fresh installation.
+
+| Key | Id | Path |
+|---|---|---|
+| `chg_0050` | CHG-0050 | Network › Firewall › Rule Cleanup |
+| `chg_0094` | CHG-0094 | Network › Router › ACL Cleanup |
+| `chg_0131` | CHG-0131 | Network › Switch › ACL Cleanup |
+| `chg_0215` | CHG-0215 | Network › Load Balancer › Virtual Server Cleanup |
+| `chg_0233` | CHG-0233 | Monitoring & Tooling › PRTG Platform › Perform Housekeeping |
+| `chg_0258` | CHG-0258 | Server › OS Administration › Restart Service |
+| `chg_0298` | CHG-0298 | Server › Web Server › Restart Web Service |
+| `chg_0311` | CHG-0311 | Virtualization › Virtual Machine › Power On VM |
+| `chg_0312` | CHG-0312 | Virtualization › Virtual Machine › Power Off VM |
+| `chg_0313` | CHG-0313 | Virtualization › Virtual Machine › Restart VM |
+| `chg_0319` | CHG-0319 | Virtualization › Virtual Machine › VM Cleanup |
+| `chg_0320` | CHG-0320 | Virtualization › Snapshot & Clone › Create Snapshot |
+| `chg_0322` | CHG-0322 | Virtualization › Snapshot & Clone › Revert Snapshot |
+| `chg_0358` | CHG-0358 | Storage › Snapshot & Replication › Create Storage Snapshot |
+| `chg_0360` | CHG-0360 | Storage › Snapshot & Replication › Restore from Snapshot |
+| `chg_0361` | CHG-0361 | Storage › Snapshot & Replication › Manage Snapshot Schedule |
+| `chg_0403` | CHG-0403 | Hardware › Power › Power Off Server |
+| `chg_0404` | CHG-0404 | Hardware › Power › Power On Server |
+| `chg_0414` | CHG-0414 | Backup & Recovery › Backup Jobs › Configure Backup Copy |
+| `chg_0419` | CHG-0419 | Backup & Recovery › Repositories & Appliances › Create Backup Repository |
+| `chg_0420` | CHG-0420 | Backup & Recovery › Repositories & Appliances › Extend Backup Repository |
+| `chg_0425` | CHG-0425 | Backup & Recovery › Backup Platform › Install or Update Backup Agent |
+| `chg_0426` | CHG-0426 | Backup & Recovery › Backup Platform › Enable Backup Monitoring |
+| `chg_0428` | CHG-0428 | Backup & Recovery › Backup Platform › Restore Backup Configuration |
+| `chg_0430` | CHG-0430 | Backup & Recovery › Access & Security › Backup Hardening |
+| `chg_0439` | CHG-0439 | Database › Database Lifecycle › Restart Database |
+| `chg_0446` | CHG-0446 | Database › Backup & Restore › Configure Database Backup |
+| `chg_0447` | CHG-0447 | Database › Backup & Restore › Modify Database Backup |
+| `chg_0507` | CHG-0507 | Public Cloud › AWS › Create EBS Snapshot |
+| `chg_0513` | CHG-0513 | Public Cloud › AWS › Configure AWS Backup |
+| `chg_0529` | CHG-0529 | Public Cloud › Microsoft Azure › Create Azure Snapshot |
+| `chg_0535` | CHG-0535 | Public Cloud › Microsoft Azure › Configure Azure Backup |
+| `chg_0647` | CHG-0647 | SAP Basis › System Lifecycle › Restart SAP Instance |
+
+### Flagged destructive (Low-risk in the master; listed for the CAB, inactive in the demo too)
+
+8 candidates the master rates Low-risk although they delete backup data, repositories or snapshots or upgrade the backup software. They load inactive with `skip_approval = true` like every Low-risk candidate; the CAB decides whether a pre-approved model is right for them, and may switch approval back on before activating.
+
+| Key | Id | Path |
+|---|---|---|
+| `chg_0321` | CHG-0321 | Virtualization › Snapshot & Clone › Delete Snapshot |
+| `chg_0359` | CHG-0359 | Storage › Snapshot & Replication › Delete Storage Snapshot |
+| `chg_0412` | CHG-0412 | Backup & Recovery › Backup Jobs › Delete Backup Data |
+| `chg_0421` | CHG-0421 | Backup & Recovery › Repositories & Appliances › Delete Backup Repository |
+| `chg_0422` | CHG-0422 | Backup & Recovery › Repositories & Appliances › Add or Remove Backup Proxy |
+| `chg_0423` | CHG-0423 | Backup & Recovery › Backup Platform › Upgrade Backup Software |
+| `chg_0508` | CHG-0508 | Public Cloud › AWS › Delete EBS Snapshot |
+| `chg_0530` | CHG-0530 | Public Cloud › Microsoft Azure › Delete Azure Snapshot |
 
 ## Appendix D: commercial-first change activities (Q24: routed to the Service Desk by one rule in the teams commit)
 

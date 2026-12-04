@@ -7,8 +7,9 @@ import { loadPrincipal, type Principal } from '../src/core/principal';
 import { config } from '../src/config';
 import { seedDefaults } from '../src/seed/defaults';
 import { OPTION_SEEDS, TEAM_SEEDS } from '../src/seed/options';
-import { CATALOG_REPORT, CLASSIFICATION_ROWS, REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, TEAMS_MAP } from '../src/seed/catalog';
+import { CATALOG_REPORT, CLASSIFICATION_ROWS, REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, TEAMS_MAP, CHANGE_TEMPLATE_ROWS, CHANGE_TEMPLATE_KEYS, CHANGE_TEMPLATE_JUSTIFICATION, DESTRUCTIVE_LOW_RISK_KEYS, READY_TO_ACTIVATE_KEYS, seedChangeTemplates } from '../src/seed/catalog';
 import { updateItem, deleteItem, validateFormSchema, bulkSetTeam, listItems } from '../src/modules/catalog/service';
+import * as changes from '../src/modules/changes/service';
 import { applyLegacyCategoryUpgrade, WORKPLACE_ITEM_KEYS, WORKPLACE_SUB_KEY } from '../src/seed/catalog/legacy';
 import { hasStamp } from '../src/seed/catalog/stamps';
 import { tombstone, isTombstoned, clearTombstone, tombstonedKeys } from '../src/seed/catalog/tombstones';
@@ -502,6 +503,244 @@ describe('the service request catalog from the master (seed/catalog/items.ts)', 
       expect(audits.some((a) => (a.metadata as { count?: number; requested?: number })?.count === 5 && (a.metadata as { requested?: number })?.requested === 5)).toBe(true);
     } finally {
       await withSystem((tx) => tx.update(schema.catalogItems).set({ teamId: teams.get('network')! }).where(inArray(schema.catalogItems.id, wireless.map((i) => i.id))));
+    }
+  });
+});
+
+describe('standard-change candidate templates from the change activity master (commit 5)', () => {
+  const c = CATALOG_REPORT.counts.change;
+  const LEGACY_KEYS = ['fw_patch', 'server_patching', 'switch_port_change', 'cert_renewal'];
+  type Tpl = typeof schema.changeTemplates.$inferSelect;
+  let all: Tpl[];
+  let loaded: Tpl[];
+  let leafByKey: Map<string, Opt>;
+  let catById: Map<string, Opt>;
+  let rootById: Map<string, Opt>;
+  let riskKey: Map<string, string>;
+  let adminFn: <T>(fn: Parameters<typeof runAs<T>>[2]) => Promise<T>;
+
+  beforeAll(async () => {
+    all = await withSystem((tx) => tx.select().from(schema.changeTemplates));
+    loaded = all.filter((t) => CHANGE_TEMPLATE_KEYS.has(t.key));
+    leafByKey = byKey(leaves);
+    catById = new Map(categories.map((x) => [x.id, x]));
+    rootById = new Map(roots.map((x) => [x.id, x]));
+    riskKey = new Map((await options('change_risk')).map((o) => [o.id, o.key]));
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const admin: Principal = (await loadPrincipal(adm.id))!;
+    adminFn = <T,>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test-catalog-defaults-templates' }, fn);
+  });
+
+  it('the report flags are the keys the seed consumes: eight destructive Low-risk candidates, 33 ready to activate, disjoint, every one a Low-risk candidate', () => {
+    expect(CHANGE_TEMPLATE_ROWS).toHaveLength(c.standardCandidates);
+    expect(CHANGE_TEMPLATE_ROWS.filter((r) => r.risk === 'low')).toHaveLength(c.lowRiskCandidates);
+    expect(CHANGE_TEMPLATE_ROWS.filter((r) => r.risk === 'medium')).toHaveLength(c.mediumRiskCandidates);
+    expect(DESTRUCTIVE_LOW_RISK_KEYS).toHaveLength(c.destructiveLowRisk);
+    expect(READY_TO_ACTIVATE_KEYS).toHaveLength(c.lowRiskCandidates - c.destructiveLowRisk);
+    expect(DESTRUCTIVE_LOW_RISK_KEYS.filter((k) => READY_TO_ACTIVATE_KEYS.includes(k))).toEqual([]);
+    const low = new Set(CHANGE_TEMPLATE_ROWS.filter((r) => r.risk === 'low').map((r) => r.key));
+    expect([...DESTRUCTIVE_LOW_RISK_KEYS, ...READY_TO_ACTIVATE_KEYS].every((k) => low.has(k))).toBe(true);
+    expect([...DESTRUCTIVE_LOW_RISK_KEYS].sort()).toEqual(CATALOG_REPORT.changeAttributes.standardCandidates.filter((x) => x.destructive).map((x) => x.key).sort());
+    expect(CHANGE_TEMPLATE_ROWS.filter((r) => r.destructive).map((r) => r.key).sort()).toEqual([...DESTRUCTIVE_LOW_RISK_KEYS].sort());
+    expect(CHANGE_TEMPLATE_ROWS.filter((r) => r.readyToActivate).map((r) => r.key).sort()).toEqual([...READY_TO_ACTIVATE_KEYS].sort());
+  });
+
+  it('loads 111 templates: the four legacy ones and the 107 candidates, each keyed like its leaf and classified sub › activity', () => {
+    expect(all.filter((t) => LEGACY_KEYS.includes(t.key) || CHANGE_TEMPLATE_KEYS.has(t.key))).toHaveLength(LEGACY_KEYS.length + c.standardCandidates);
+    expect(loaded).toHaveLength(c.standardCandidates);
+    expect(loaded.filter((t) => t.subcategoryId)).toHaveLength(c.standardCandidates);
+    const rows = new Map(CHANGE_TEMPLATE_ROWS.map((r) => [r.key, r]));
+    for (const t of loaded) {
+      const spec = rows.get(t.key)!;
+      const leaf = leafByKey.get(t.key)!;
+      expect(leaf, t.key).toBeDefined();
+      expect(t.subcategoryId, t.key).toBe(leaf.id);
+      expect(t.categoryId, t.key).toBe(leaf.parentId);
+      const sub = catById.get(t.categoryId!)!;
+      expect(sub.key, t.key).toBe(spec.sub);
+      expect(sub.metadata.changeSub, t.key).toBe(true);
+      expect(leaf.metadata.standardCandidate, t.key).toBe('yes');
+      expect(leaf.metadata.risk, t.key).toBe(spec.risk);
+      expect(t.name, t.key).toBe(leaf.label);
+      expect(t.titleTemplate, t.key).toBe(leaf.label);
+      expect(t.description, t.key).toBe(`${rootById.get(sub.parentId!)!.label} › ${sub.label} › ${leaf.label}`);
+      expect(t.descriptionTemplate, t.key).toBe(t.description);
+      expect(t.changeType, t.key).toBe('standard');
+      expect(riskKey.get(t.riskId!), t.key).toBe(spec.risk);
+      expect(t.justification, t.key).toBe(CHANGE_TEMPLATE_JUSTIFICATION(spec.risk));
+      expect([t.implementationPlan, t.testPlan, t.backoutPlan, t.communicationPlan, t.downtimeExpectedMinutes, t.serviceId], t.key).toEqual([null, null, null, null, null, null]);
+      expect(t.customerIds, t.key).toEqual([]);
+    }
+  });
+
+  it('pre-approval follows the typical risk: the 41 Low-risk candidates skip approval, no Medium-risk one does; the legacy four are untouched', () => {
+    expect(loaded.filter((t) => t.skipApproval)).toHaveLength(c.lowRiskCandidates);
+    expect(loaded.filter((t) => riskKey.get(t.riskId!) === 'medium' && t.skipApproval)).toEqual([]);
+    expect(loaded.filter((t) => riskKey.get(t.riskId!) === 'low' && !t.skipApproval)).toEqual([]);
+    const legacy = all.filter((t) => LEGACY_KEYS.includes(t.key));
+    expect(legacy).toHaveLength(4);
+    expect(legacy.every((t) => t.isActive && t.skipApproval && t.subcategoryId === null && riskKey.get(t.riskId!) === 'low')).toBe(true);
+  });
+
+  it('nothing is pre-approved on install: on a fresh default-seeded database every candidate is inactive (Q11, amended)', async () => {
+    // Inside one transaction that is rolled back: the candidates are removed and seeded again as a fresh installation would see them.
+    const sentinel = new Error('rollback');
+    const seen: { key: string; isActive: boolean; skipApproval: boolean; risk: string | undefined }[] = [];
+    await withSystem(async (tx) => {
+      await tx.delete(schema.changeTemplates).where(inArray(schema.changeTemplates.key, [...CHANGE_TEMPLATE_KEYS]));
+      const r = await seedChangeTemplates(tx);
+      expect(r).toEqual({ total: c.standardCandidates, inserted: c.standardCandidates, tombstoned: 0 });
+      for (const t of await tx.select().from(schema.changeTemplates).where(inArray(schema.changeTemplates.key, [...CHANGE_TEMPLATE_KEYS]))) seen.push({ key: t.key, isActive: t.isActive, skipApproval: t.skipApproval, risk: riskKey.get(t.riskId!) });
+      throw sentinel;
+    }).catch((e) => {
+      if (e !== sentinel) throw e;
+    });
+    expect(seen).toHaveLength(c.standardCandidates);
+    expect(seen.filter((t) => t.isActive)).toEqual([]);
+    expect(seen.filter((t) => t.skipApproval)).toHaveLength(c.lowRiskCandidates);
+    expect(seen.filter((t) => t.risk === 'medium' && t.skipApproval)).toEqual([]);
+    expect(seen.filter((t) => DESTRUCTIVE_LOW_RISK_KEYS.includes(t.key)).map((t) => t.isActive)).toEqual(DESTRUCTIVE_LOW_RISK_KEYS.map(() => false));
+    // The rollback left the database as it was.
+    expect((await withSystem((tx) => tx.select({ id: schema.changeTemplates.id }).from(schema.changeTemplates))).length).toBe(all.length);
+  });
+
+  it('on this database the active candidates are exactly the ready-to-activate set when the demo switched them on, the eight destructive ones stay inactive and every Medium-risk candidate is a proposal', () => {
+    const active = loaded.filter((t) => t.isActive).map((t) => t.key).sort();
+    if (active.length) expect(active).toEqual([...READY_TO_ACTIVATE_KEYS].sort());
+    expect(loaded.filter((t) => DESTRUCTIVE_LOW_RISK_KEYS.includes(t.key)).map((t) => t.isActive)).toEqual(DESTRUCTIVE_LOW_RISK_KEYS.map(() => false));
+    expect(loaded.filter((t) => riskKey.get(t.riskId!) === 'medium' && t.isActive)).toEqual([]);
+  });
+
+  it('the list projects the leaf: path, candidate badge and risk, proposed = candidate and inactive, system; the proposed filter and the counts agree with the rows', async () => {
+    const { items, counts, allInactive } = await adminFn((ctx) => changes.listTemplates(ctx, { all: true }));
+    const byId = new Map(items.map((i) => [i.id, i]));
+    for (const t of loaded) {
+      const v = byId.get(t.id)!;
+      expect(v, t.key).toBeDefined();
+      expect(v.path, t.key).toBe(t.description);
+      expect(v.subcategoryLabel, t.key).toBe(t.name);
+      expect(v.candidate, t.key).toBe(true);
+      expect(v.candidateRisk, t.key).toBe(riskKey.get(t.riskId!));
+      expect(v.proposed, t.key).toBe(!t.isActive);
+      expect(v.system, t.key).toBe(true);
+    }
+    for (const key of LEGACY_KEYS) {
+      const v = items.find((i) => i.key === key)!;
+      expect(v.candidate).toBe(false);
+      expect(v.candidateRisk).toBeNull();
+      expect(v.proposed).toBe(false);
+      expect(v.system).toBe(false);
+      expect(v.path).toMatch(/^.+ › .+$/);
+    }
+    expect(counts.total).toBe(all.length);
+    expect(counts.active).toBe(all.filter((t) => t.isActive).length);
+    expect(counts.candidates).toBe(c.standardCandidates);
+    expect(counts.candidatesActive).toBe(loaded.filter((t) => t.isActive).length);
+    expect(counts.proposed).toBe(loaded.filter((t) => !t.isActive).length);
+    expect(allInactive).toBe(counts.candidatesActive === 0);
+    const proposed = await adminFn((ctx) => changes.listTemplates(ctx, { proposed: true }));
+    expect(proposed.items.map((i) => i.key).sort()).toEqual(loaded.filter((t) => !t.isActive).map((t) => t.key).sort());
+    expect(proposed.items.every((i) => i.proposed && !i.isActive && i.candidate)).toBe(true);
+    // The default list is the active catalog; a search reaches the activity label too.
+    const active = await adminFn((ctx) => changes.listTemplates(ctx));
+    expect(active.items.every((i) => i.isActive)).toBe(true);
+    expect((await adminFn((ctx) => changes.listTemplates(ctx, { all: true, q: 'delete backup data' }))).items.map((i) => i.key)).toEqual(['chg_0412']);
+    expect((await adminFn((ctx) => changes.listTemplates(ctx, { all: true, subcategoryId: loaded[0]!.subcategoryId! }))).items.map((i) => i.id)).toEqual([loaded[0]!.id]);
+  });
+
+  it('is idempotent and honours tombstones: a second seed inserts nothing; a deleted candidate stays gone until it is re-created', async () => {
+    const count = () => withSystem(async (tx) => (await tx.select({ n: sql<number>`count(*)::int` }).from(schema.changeTemplates))[0].n);
+    const before = await count();
+    await withSystem((tx) => seedDefaults(tx));
+    expect(await count()).toBe(before);
+    // A proposal nothing was raised from.
+    const victim = loaded.find((t) => t.key === 'chg_0036')!;
+    expect(victim.isActive).toBe(false);
+    const [{ n: refs }] = await withSystem((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(schema.changeDetails).where(eq(schema.changeDetails.templateId, victim.id)));
+    expect(refs).toBe(0);
+    const deleted = await adminFn((ctx) => changes.deleteTemplate(ctx, victim.id));
+    expect(deleted.tombstoned).toBe(true);
+    expect(await withSystem((tx) => isTombstoned(tx, 'change_templates', victim.key))).toBe(true);
+    try {
+      await withSystem((tx) => seedDefaults(tx));
+      expect(await count()).toBe(before - 1);
+      expect(await withSystem((tx) => tx.select({ id: schema.changeTemplates.id }).from(schema.changeTemplates).where(eq(schema.changeTemplates.key, victim.key)))).toEqual([]);
+    } finally {
+      await withSystem((tx) => clearTombstone(tx, 'change_templates', victim.key));
+      await withSystem((tx) => seedDefaults(tx));
+    }
+    expect(await count()).toBe(before);
+    const [back] = await withSystem((tx) => tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.key, victim.key)));
+    expect(back.name).toBe(victim.name);
+    expect(back.isActive).toBe(false);
+    expect(back.subcategoryId).toBe(victim.subcategoryId);
+    // Re-creating a deleted default by hand lifts its tombstone (same key) and the row is the administrator's from then on.
+    await adminFn((ctx) => changes.deleteTemplate(ctx, back.id));
+    expect(await withSystem((tx) => isTombstoned(tx, 'change_templates', victim.key))).toBe(true);
+    try {
+      const recreated = await adminFn((ctx) => changes.createTemplate(ctx, { key: victim.key, name: `${victim.name} (ours)`, subcategoryId: victim.subcategoryId, riskId: victim.riskId, skipApproval: false, isActive: false }));
+      expect(recreated.categoryId).toBe(victim.categoryId);
+      expect(await withSystem((tx) => isTombstoned(tx, 'change_templates', victim.key))).toBe(false);
+      await withSystem((tx) => seedDefaults(tx));
+      const [kept] = await withSystem((tx) => tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.key, victim.key)));
+      expect(kept.name).toBe(`${victim.name} (ours)`);
+      expect(await count()).toBe(before);
+    } finally {
+      // Back to the seeded row for the tests that follow (and the next run): drop ours, lift the tombstone its deletion writes, seed again.
+      await withSystem((tx) => tx.delete(schema.changeTemplates).where(eq(schema.changeTemplates.key, victim.key)));
+      await withSystem((tx) => clearTombstone(tx, 'change_templates', victim.key));
+      await withSystem((tx) => seedDefaults(tx));
+    }
+    const [restored] = await withSystem((tx) => tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.key, victim.key)));
+    expect(restored.name).toBe(victim.name);
+    expect(restored.description).toBe(victim.description);
+    expect(await count()).toBe(before);
+    // Deleting a template the seed does not know leaves no tombstone.
+    const own = await adminFn((ctx) => changes.createTemplate(ctx, { key: 'own_template_c5', name: 'Our own template', skipApproval: false }));
+    expect((await adminFn((ctx) => changes.deleteTemplate(ctx, own.id))).tombstoned).toBe(false);
+    expect(await withSystem((tx) => isTombstoned(tx, 'change_templates', 'own_template_c5'))).toBe(false);
+  });
+
+  it('a loaded candidate keeps its key; everything else is editable and survives a reseed', async () => {
+    const t = loaded.find((x) => x.key === 'chg_0050')!;
+    await expect(adminFn((ctx) => changes.updateTemplate(ctx, t.id, { key: 'chg_0050_renamed' }))).rejects.toThrow(/key of a loaded default cannot be changed/);
+    const edited = await adminFn((ctx) => changes.updateTemplate(ctx, t.id, { key: t.key, name: `${t.name} (edited)`, implementationPlan: 'Remove the rules the owner confirmed as unused.', skipApproval: !t.skipApproval }));
+    expect(edited.name).toBe(`${t.name} (edited)`);
+    expect(edited.system).toBe(true);
+    try {
+      await withSystem((tx) => seedDefaults(tx));
+      const [after] = await withSystem((tx) => tx.select().from(schema.changeTemplates).where(eq(schema.changeTemplates.id, t.id)));
+      expect(after.name).toBe(`${t.name} (edited)`);
+      expect(after.implementationPlan).toBe('Remove the rules the owner confirmed as unused.');
+      expect(after.skipApproval).toBe(!t.skipApproval);
+    } finally {
+      await withSystem((tx) => tx.update(schema.changeTemplates).set({ name: t.name, implementationPlan: t.implementationPlan, skipApproval: t.skipApproval, updatedAt: t.updatedAt }).where(eq(schema.changeTemplates.id, t.id)));
+    }
+  });
+
+  it('activates and deactivates the filtered candidates in one audited call, writing only the rows whose flag changes', async () => {
+    // Read afresh: the tombstone test above re-created one candidate under a new id.
+    const current = await withSystem((tx) => tx.select().from(schema.changeTemplates).where(inArray(schema.changeTemplates.key, [...CHANGE_TEMPLATE_KEYS])));
+    const proposals = current.filter((t) => !t.isActive && riskKey.get(t.riskId!) === 'medium').slice(0, 3);
+    expect(proposals).toHaveLength(3);
+    const ids = proposals.map((t) => t.id);
+    try {
+      const on = await adminFn((ctx) => changes.bulkSetTemplatesActive(ctx, { ids, isActive: true }));
+      expect(on).toEqual({ updated: 3, isActive: true, ids: expect.arrayContaining(ids) });
+      const rows = await withSystem((tx) => tx.select({ id: schema.changeTemplates.id, isActive: schema.changeTemplates.isActive, skipApproval: schema.changeTemplates.skipApproval }).from(schema.changeTemplates).where(inArray(schema.changeTemplates.id, ids)));
+      expect(rows.every((r) => r.isActive && !r.skipApproval)).toBe(true);
+      // Already active: nothing written, nothing named.
+      expect((await adminFn((ctx) => changes.bulkSetTemplatesActive(ctx, { ids, isActive: true }))).updated).toBe(0);
+      // Activated Medium-risk candidates are no longer proposals, and still need approval.
+      const { items } = await adminFn((ctx) => changes.listTemplates(ctx, { all: true }));
+      expect(items.filter((i) => ids.includes(i.id)).every((i) => i.candidate && !i.proposed && i.isActive && !i.skipApproval)).toBe(true);
+      const off = await adminFn((ctx) => changes.bulkSetTemplatesActive(ctx, { ids: [...ids, '00000000-0000-0000-0000-000000000000'], isActive: false }));
+      expect(off.updated).toBe(3);
+      const audits = await withSystem((tx) => tx.select({ action: schema.auditLog.action, metadata: schema.auditLog.metadata }).from(schema.auditLog).where(and(inArray(schema.auditLog.action, ['change_template.bulk_activate', 'change_template.bulk_deactivate']), eq(schema.auditLog.entityType, 'change_template'))));
+      expect(audits.some((a) => a.action === 'change_template.bulk_activate' && (a.metadata as { count?: number }).count === 3)).toBe(true);
+      expect(audits.some((a) => a.action === 'change_template.bulk_deactivate' && (a.metadata as { count?: number; requested?: number }).count === 3 && (a.metadata as { requested?: number }).requested === 4)).toBe(true);
+    } finally {
+      await withSystem((tx) => tx.update(schema.changeTemplates).set({ isActive: false }).where(inArray(schema.changeTemplates.id, ids)));
     }
   });
 });

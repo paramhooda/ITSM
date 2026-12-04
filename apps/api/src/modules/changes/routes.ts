@@ -55,6 +55,7 @@ export default async function routes(app: FastifyInstance) {
 
   // ---- standard change templates
   r.get('/changes/templates', { preHandler: read, schema: { tags, querystring: S.templatesQuerySchema } }, h((ctx, req) => svc.listTemplates(ctx, req.query as S.TemplatesQuery)));
+  r.post('/changes/templates/bulk-active', { preHandler: config, schema: { tags, body: S.templatesBulkActiveSchema } }, h((ctx, req) => svc.bulkSetTemplatesActive(ctx, req.body as S.TemplatesBulkActive)));
   r.post('/changes/templates', { preHandler: config, schema: { tags, body: S.templateBodySchema } }, h(async (ctx, req, reply) => {
     reply.status(201);
     return svc.createTemplate(ctx, req.body as S.TemplateBody);

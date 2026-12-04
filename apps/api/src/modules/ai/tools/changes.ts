@@ -80,12 +80,16 @@ export const CHANGES: ReturnType<typeof define>[] = [
     action: false,
     run: async (ctx, input) => {
       const customerId = await resolveCustomerId(ctx, input.customer);
-      const { items } = await listTemplates(ctx, { customerId, q: input.q, preApproved: input.preApprovedOnly ? true : undefined });
+      const { items, counts } = await listTemplates(ctx, { customerId, q: input.q, preApproved: input.preApprovedOnly ? true : undefined });
       const top = [...items].sort((a, b) => b.usageCount - a.usageCount)[0];
       const preApproved = items.filter((t) => t.skipApproval).length;
+      const badge = (t: (typeof items)[number]) => (t.candidate ? `Candidate · ${t.candidateRisk === 'low' ? 'Low' : t.candidateRisk === 'medium' ? 'Medium' : 'High'}` : null);
       return {
-        items: items.slice(0, 40).map((t) => ({ id: t.id, key: t.key, name: t.name, description: trunc(t.description, 300), changeType: t.changeType, risk: t.riskLabel, category: t.categoryLabel, service: t.serviceName, preApproved: t.skipApproval, downtimeMinutes: t.downtimeExpectedMinutes, usageCount: t.usageCount, usage90d: t.usage90d, lastUsedAt: iso(t.lastUsedAt), link: CATALOG_LINK })),
-        facts: [`${items.length} standard change template(s) available${await forCustomer(ctx, customerId)}: ${preApproved} pre-approved; most used: ${top && top.usageCount ? `${top.name} (${top.usageCount} times)` : 'none yet'}`],
+        items: items.slice(0, 40).map((t) => ({ id: t.id, key: t.key, name: t.name, description: trunc(t.description, 300), changeType: t.changeType, risk: t.riskLabel, category: t.categoryLabel, activity: t.subcategoryLabel, path: t.path, candidate: badge(t), service: t.serviceName, preApproved: t.skipApproval, downtimeMinutes: t.downtimeExpectedMinutes, usageCount: t.usageCount, usage90d: t.usage90d, lastUsedAt: iso(t.lastUsedAt), link: CATALOG_LINK })),
+        facts: [
+          `${items.length} standard change template(s) available${await forCustomer(ctx, customerId)}: ${preApproved} pre-approved; most used: ${top && top.usageCount ? `${top.name} (${top.usageCount} times)` : 'none yet'}`,
+          ...(counts.proposed ? [`${counts.proposed} proposed standard change(s) from the change activity master are inactive until the CAB activates them (Administration → Change templates)`] : []),
+        ],
         link: CATALOG_LINK,
       };
     },

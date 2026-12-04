@@ -2,14 +2,15 @@ import { useEffect, useMemo, useState, useRef } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, Flame, Save, X } from 'lucide-react';
+import { AlertTriangle, Flame, Save, X, ShieldCheck, ShieldQuestion, Layers } from 'lucide-react';
 import { PageHeader, Button, Card, Field, Input, Textarea, Select, Checkbox, Badge } from '@/components/ui';
-import { useLookups, useEngineers, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useEngineers, useCustomersLookup, type ConfigOption } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { get } from '@/api/client';
 import { cn } from '@/lib/utils';
 import { ticketsApi, itemsOf } from '@/components/tickets/api';
-import { changesApi, changeKeys } from '@/components/changes/api';
+import { changesApi, changeKeys, type ChangeTemplate } from '@/components/changes/api';
+import { CandidateBadge } from '@/components/changes/TemplateCard';
 import { ConflictList } from '@/components/changes/ChangeRiskCard';
 import { CatalogForm } from '@/components/tickets/CatalogForm';
 import { CatalogItemPicker } from '@/components/tickets/CatalogItemPicker';
@@ -66,6 +67,13 @@ interface FormState {
 const empty = (type: TicketType, customerId = ''): FormState => ({ type, customerId, siteId: '', serviceId: '', contractId: '', title: '', description: '', categoryId: '', subcategoryId: '', impactId: '', urgencyId: '', priorityId: '', securitySeverityId: '', assignedTeamId: '', assigneeId: '', catalogItemId: '', formData: {}, tags: '', isMajor: false, changeType: 'normal', riskId: '', scheduledStart: '', scheduledEnd: '', implementationPlan: '', backoutPlan: '', justification: '', changeTemplateId: '', symptoms: '' });
 
 const nn = (v: string) => (v ? v : null);
+/** "Restart Service · Server › OS Administration · Candidate · Low · pre-approved": the option text of a template in the select (a name alone repeats eleven times in the master). */
+function templateOptionLabel(t: ChangeTemplate, byId: (id?: string | null) => ConfigOption | undefined) {
+  const path = t.path ?? pathLabel(byId(t.categoryId), byId) ?? '';
+  const where = path.endsWith(t.name) ? path.slice(0, Math.max(0, path.length - t.name.length - 3)) : path;
+  const candidate = t.candidate ? `Candidate · ${t.candidateRisk === 'low' ? 'Low' : t.candidateRisk === 'high' ? 'High' : 'Medium'}` : null;
+  return [t.name, where || null, candidate, t.riskLabel && !candidate ? `risk ${t.riskLabel.toLowerCase()}` : null, t.skipApproval ? 'pre-approved' : null].filter(Boolean).join(' · ');
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Prefill parameters (from the assistant or a link): ids must be well formed, text is capped. */
 const idParam = (v: string | null) => (v && UUID.test(v) ? v : '');
@@ -98,6 +106,8 @@ export default function TicketCreatePage() {
   const [files, setFiles] = useState<File[]>([]);
   const [filesVisible, setFilesVisible] = useState(true);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
+  // The Team field follows the routing's suggestion until the engineer touches it; an untouched suggestion is sent as "automatic" so the record says which rule chose the team.
+  const teamTouched = useRef(false);
   const patch = (p: Partial<FormState>) => setF((s) => ({ ...s, ...p }));
 
   const customerItems = itemsOf<{ id: string; name: string; code: string }>(customers.data);
@@ -138,9 +148,32 @@ export default function TicketCreatePage() {
   const template = useMemo(() => (templates.data?.items ?? []).find((t) => t.id === f.changeTemplateId) ?? null, [templates.data, f.changeTemplateId]);
   useEffect(() => {
     if (!template) return;
-    patch({ changeType: template.changeType, riskId: template.riskId ?? f.riskId, implementationPlan: template.implementationPlan ?? f.implementationPlan, backoutPlan: template.backoutPlan ?? f.backoutPlan, justification: template.justification ?? f.justification, categoryId: template.categoryId ?? f.categoryId, serviceId: template.serviceId ?? f.serviceId, title: f.title || template.titleTemplate || '', description: f.description || template.descriptionTemplate || '' });
+    // The template classifies the change fully (category and activity); a template without an activity keeps the form's leaf only while the category stays the same.
+    const categoryId = template.categoryId ?? f.categoryId;
+    const subcategoryId = template.subcategoryId ?? (categoryId === f.categoryId ? f.subcategoryId : '');
+    patch({ changeType: template.changeType, riskId: template.riskId ?? f.riskId, implementationPlan: template.implementationPlan ?? f.implementationPlan, backoutPlan: template.backoutPlan ?? f.backoutPlan, justification: template.justification ?? f.justification, categoryId, subcategoryId, serviceId: template.serviceId ?? f.serviceId, title: f.title || template.titleTemplate || '', description: f.description || template.descriptionTemplate || '' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template?.id]);
+  // What the routing would decide (the rules, the service default, the contract team, the fallback) for the ticket being typed; the
+  // Team field shows it as its suggestion. Requests follow their catalog item's team instead, and customers never see the field.
+  const previewInput = !isCustomer && f.type !== 'request' && f.customerId && (f.categoryId || f.serviceId) ? { ticketType: f.type, customerId: f.customerId, categoryId: nn(f.categoryId), subcategoryId: nn(f.subcategoryId), serviceId: nn(f.serviceId), siteId: nn(f.siteId), priorityId: matrixPriority ? matrixPriority.id : nn(f.priorityId) } : null;
+  const assignPreview = useQuery({ queryKey: ['tickets', 'assignment-preview', previewInput], queryFn: () => ticketsApi.assignmentPreview(previewInput!), enabled: !!previewInput, staleTime: 30_000, retry: false });
+  const suggestedTeamId = previewInput ? assignPreview.data?.teamId ?? null : null;
+  useEffect(() => {
+    if (teamTouched.current || isCustomer || f.type === 'request') return;
+    // Nothing to preview any more (the customer or the classification was cleared): an untouched suggestion goes with it.
+    if (!previewInput) {
+      if (f.assignedTeamId) patch({ assignedTeamId: '', assigneeId: '' });
+      return;
+    }
+    if (!assignPreview.data) return;
+    const next = assignPreview.data.teamId ?? '';
+    if (next !== f.assignedTeamId) patch({ assignedTeamId: next, assigneeId: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignPreview.data?.teamId, !!previewInput, f.type]);
+  // The suggestion stands (untouched, no engineer chosen): the server routes the ticket itself and the record says which rule chose the team.
+  const teamSuggested = !teamTouched.current && !!suggestedTeamId && f.assignedTeamId === suggestedTeamId && !f.assigneeId;
+  const suggestionLine = teamSuggested && assignPreview.data ? (assignPreview.data.source === 'rule' ? `Suggested by the rule "${assignPreview.data.ruleName}"` : assignPreview.data.source === 'service' ? "Suggested: the service's default team" : assignPreview.data.source === 'contract' ? "Suggested: the contract's team" : 'Suggested: the fallback team') : null;
   // Clashes with other windows and blackouts, checked as the window is typed.
   const previewKey = f.type === 'change' && f.customerId && f.scheduledStart ? { customerId: f.customerId, scheduledStart: new Date(f.scheduledStart).toISOString(), scheduledEnd: f.scheduledEnd ? new Date(f.scheduledEnd).toISOString() : undefined, changeType: f.changeType, ciIds: cis.map((c) => c.id) } : null;
   const conflictPreview = useQuery({ queryKey: ['changes', 'preview', previewKey], queryFn: () => changesApi.previewConflicts(previewKey!), enabled: !!previewKey && !Number.isNaN(new Date(f.scheduledStart).getTime()), staleTime: 15_000 });
@@ -176,7 +209,7 @@ export default function TicketCreatePage() {
         urgencyId: nn(f.urgencyId),
         priorityId: matrixPriority ? null : nn(f.priorityId),
         securitySeverityId: isSoc ? nn(f.securitySeverityId) : null,
-        assignedTeamId: nn(f.assignedTeamId),
+        assignedTeamId: teamSuggested ? null : nn(f.assignedTeamId),
         assigneeId: nn(f.assigneeId),
         catalogItemId: f.type === 'request' ? nn(f.catalogItemId) : null,
         formData: f.type === 'request' && f.catalogItemId ? f.formData : {},
@@ -357,8 +390,19 @@ export default function TicketCreatePage() {
             <Card title="Change">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {!isCustomer && (
-                  <Field label="Standard change template" className="sm:col-span-2" hint={template ? `${template.skipApproval ? 'Pre-approved: no approval workflow. ' : ''}${template.description ?? ''}`.trim() || undefined : 'Prefills the plans; a pre-approved template skips approval'}>
-                    <Select value={f.changeTemplateId} onChange={(e) => patch({ changeTemplateId: e.target.value })} placeholder="No template" options={(templates.data?.items ?? []).map((t) => ({ value: t.id, label: [t.name, pathLabel(byId(t.categoryId), byId) || null, t.riskLabel ? `risk ${t.riskLabel.toLowerCase()}` : null, t.skipApproval ? 'pre-approved' : null].filter(Boolean).join(' · ') }))} />
+                  <Field label="Standard change template" className="sm:col-span-2" hint={template ? undefined : 'Prefills the classification and the plans; a pre-approved template skips approval'}>
+                    <Select value={f.changeTemplateId} onChange={(e) => patch({ changeTemplateId: e.target.value })} placeholder="No template" options={(templates.data?.items ?? []).map((t) => ({ value: t.id, label: templateOptionLabel(t, byId) }))} data-testid="change-template" />
+                    {template && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted" data-testid="change-template-summary">
+                        {(template.path ?? pathLabel(byId(template.categoryId), byId)) && (
+                          <span className="inline-flex items-center gap-1 min-w-0"><Layers className="h-3.5 w-3.5 text-subtle shrink-0" /> <span className="truncate">{template.path ?? pathLabel(byId(template.categoryId), byId)}</span></span>
+                        )}
+                        <CandidateBadge t={template} />
+                        {template.skipApproval ? <Badge color="green"><ShieldCheck className="h-3 w-3" /> Pre-approved: no approval workflow</Badge> : <Badge color="amber"><ShieldQuestion className="h-3 w-3" /> Needs approval</Badge>}
+                        {template.riskLabel && <Badge color="slate">Risk: {template.riskLabel}</Badge>}
+                        {template.description && template.description !== template.path && <span className="basis-full">{template.description}</span>}
+                      </div>
+                    )}
                     <div className="mt-1 text-[12px]"><Link to="/operations/change-catalog" className="text-brand-700 hover:underline">Browse the catalog</Link></div>
                   </Field>
                 )}
@@ -424,8 +468,17 @@ export default function TicketCreatePage() {
           {!isCustomer && (
             <Card title="Assignment" actions={<span className="text-[11px] text-subtle">Optional · rules apply otherwise</span>}>
               <div className="flex flex-col gap-3">
-                <Field label="Team">
-                  <Select value={f.assignedTeamId} onChange={(e) => patch({ assignedTeamId: e.target.value, assigneeId: '' })} placeholder="Automatic" options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))} />
+                <Field label="Team" hint={suggestionLine ? `${suggestionLine} · change it to override` : undefined}>
+                  <Select
+                    value={f.assignedTeamId}
+                    onChange={(e) => {
+                      teamTouched.current = true;
+                      patch({ assignedTeamId: e.target.value, assigneeId: '' });
+                    }}
+                    placeholder="Automatic"
+                    options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))}
+                    data-testid="ticket-team"
+                  />
                 </Field>
                 <Field label="Engineer">
                   <Select value={f.assigneeId} onChange={(e) => patch({ assigneeId: e.target.value })} placeholder="Unassigned" options={teamEngineers.map((u) => ({ value: u.id, label: u.name }))} />

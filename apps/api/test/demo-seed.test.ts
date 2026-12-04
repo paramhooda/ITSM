@@ -14,7 +14,8 @@ import { noticeDays } from '../src/jobs/processors/contracts';
 import { INDIA_MOVABLE, INDIA_HOLIDAY_CALENDAR, UK_HOLIDAY_CALENDAR } from '../src/seed/holidays';
 import { CUSTOMER_SEEDS } from '../src/seed/demo/customers';
 import { CAL_UK } from '../src/seed/demo/state';
-import { REQUEST_TEMPLATES } from '../src/seed/demo/ticket-templates';
+import { REQUEST_TEMPLATES, CHANGE_TEMPLATES } from '../src/seed/demo/ticket-templates';
+import { READY_TO_ACTIVATE_KEYS, DESTRUCTIVE_LOW_RISK_KEYS, CHANGE_TEMPLATE_KEYS } from '../src/seed/catalog';
 
 /**
  * Loads the demonstration dataset into the test database when it is empty
@@ -57,7 +58,8 @@ describe('demo dataset', () => {
     expect(await count('cab_meetings')).toBeGreaterThanOrEqual(2);
     expect(await count('cab_meeting_items')).toBeGreaterThanOrEqual(5);
     expect(await count('change_details', 'where risk_score is not null')).toBeGreaterThanOrEqual(10);
-    expect(await count('change_details', 'where template_id is not null')).toBeGreaterThanOrEqual(3);
+    // Six standard changes raised from templates: the four legacy ones and two from the candidates the demo CAB activated.
+    expect(await count('change_details', 'where template_id is not null')).toBeGreaterThanOrEqual(5);
     expect(await count('change_risk_questions')).toBeGreaterThanOrEqual(6);
     expect(await count('change_templates')).toBeGreaterThanOrEqual(4);
     // Known error database: flagged problems carry a status and customer wording; some are published to the portal.
@@ -409,6 +411,37 @@ describe('demo dataset', () => {
     // Every demo customer has at least one active portal user who can approve: an administrator by role or a user given the Customer approver role.
     const without = await withSystem(async (tx) => (await tx.execute(sql.raw(`select c.code from customers c where c.code in (${demoCodes}) and not exists (select 1 from users u join user_roles ur on ur.user_id = u.id join roles r on r.id = ur.role_id where u.customer_id = c.id and u.user_type = 'customer' and u.status = 'active' and r.key in ('customer_admin', 'customer_approver') and (ur.customer_id is null or ur.customer_id = c.id))`))).rows as { code: string }[]);
     expect(without.map((r) => r.code)).toEqual([]);
+  });
+
+  it('activates the 33 non-destructive Low-risk candidate templates as the demo CAB, never the eight destructive ones, raises two standard changes from them and one change on a commercial-first activity routed to the Service Desk', async () => {
+    const loaded = `change_templates where key in (${[...CHANGE_TEMPLATE_KEYS].map((k) => `'${k}'`).join(', ')})`;
+    const activeKeys = await withSystem(async (tx) => (await tx.execute(sql.raw(`select key from ${loaded} and is_active order by key`))).rows.map((r) => (r as { key: string }).key));
+    expect(activeKeys).toEqual([...READY_TO_ACTIVATE_KEYS].sort());
+    expect(activeKeys).toHaveLength(33);
+    expect(await count(loaded, `and key in (${DESTRUCTIVE_LOW_RISK_KEYS.map((k) => `'${k}'`).join(', ')}) and is_active`)).toBe(0);
+    // Every activated template is pre-approved (Low-risk); every Medium-risk proposal stays inactive with its workflow.
+    expect(await count(loaded, 'and is_active and not skip_approval')).toBe(0);
+    expect(await count(loaded, 'and not is_active')).toBe(CHANGE_TEMPLATE_KEYS.size - 33);
+    // The activation is one audited move naming the 33 keys.
+    const [audit] = await withSystem(async (tx) => (await tx.execute(sql`select metadata from audit_log where action = 'change_template.bulk_activate' order by occurred_at limit 1`)).rows as { metadata: { count: number; keys: string[] } }[]);
+    expect(audit?.metadata.count).toBe(33);
+    expect([...(audit?.metadata.keys ?? [])].sort()).toEqual([...READY_TO_ACTIVATE_KEYS].sort());
+    // Two standard changes come from activated candidates (Restart Service, Rule Cleanup): classified on the template's activity, pre-approved, scheduled.
+    const fromCandidates = await withSystem(async (tx) => (await tx.execute(sql`select tp.key, t.category_id = tp.category_id as same_category, t.subcategory_id = tp.subcategory_id as same_leaf, t.approval_status, s.key as status from change_details d join tickets t on t.id = d.ticket_id join change_templates tp on tp.id = d.template_id join config_options s on s.id = t.status_id where tp.key like 'chg_%' order by tp.key`)).rows as { key: string; same_category: boolean; same_leaf: boolean; approval_status: string | null; status: string }[]);
+    expect(fromCandidates.map((r) => r.key)).toEqual(['chg_0050', 'chg_0258']);
+    for (const r of fromCandidates) {
+      expect(r.same_category).toBe(true);
+      expect(r.same_leaf).toBe(true);
+      expect(r.approval_status).toBe('not_required');
+      expect(r.status).toBe('scheduled');
+    }
+    // The demo's change templates sit on change activities, one of them the commercial-first licence activation.
+    const licence = CHANGE_TEMPLATES.find((t) => t.key === 'fw_licence');
+    expect(licence?.path).toEqual(['Network', 'Firewall', 'Activate or Update Licence']);
+    const licenceChanges = `tickets t join config_options l on l.id = t.subcategory_id join teams tm on tm.id = t.assigned_team_id where t.type = 'change' and l.key = 'chg_0045'`;
+    expect(await count(licenceChanges)).toBeGreaterThan(0);
+    // The commercial-first route: a licence change sits on the Service Desk, never on an engineering queue (Q24).
+    expect(await count(licenceChanges, "and tm.key <> 'service_desk'")).toBe(0);
   });
 
   it('gives ABC Manufacturing one customer approver beside the administrator (Pooja with the right, Ritu without, Manish the administrator)', async () => {

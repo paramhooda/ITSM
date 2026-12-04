@@ -22,7 +22,9 @@
  * sub, team, approval by workflow key, P3, fulfilment class, portal visibility
  * per N16, the generic forms per N17) through the same entry point; the nine
  * platform workplace items of `defaults.ts` stay as they are. Commit 5 loads the
- * standard-change templates.
+ * 107 standard-change candidates as `change_templates` (`templates.ts`, keyed
+ * like their leaves, every one inactive until the CAB activates it: Q11 as
+ * amended) through the same entry point; the four legacy templates stay.
  *
  * Normalisation at load (every rule is in `scripts/catalog/rules.mjs` and listed
  * with its rows in `data/report.json` and `docs/CATALOG-DEFAULTS.md`): N1 whitespace,
@@ -55,10 +57,12 @@ import { applyLegacyCategoryUpgrade, applyLegacyTemplateUpgrade, applyIntegratio
 import { CATALOG_REPORT, CLASSIFICATION_ROWS } from './rows';
 import { seedAssignmentRules, ASSIGNMENT_RULE_SPECS } from './routing';
 import { seedRequestItems } from './items';
+import { seedChangeTemplates } from './templates';
 
 export { CATALOG_REPORT, CLASSIFICATION_ROWS };
 export { REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, seedRequestItems, type RequestItemRow, type RequestFormField } from './items';
 export { TEAMS_MAP, ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_STAMP } from './routing';
+export { CHANGE_TEMPLATE_ROWS, CHANGE_TEMPLATE_KEYS, CHANGE_TEMPLATE_JUSTIFICATION, DESTRUCTIVE_LOW_RISK_KEYS, READY_TO_ACTIVATE_KEYS, seedChangeTemplates, type ChangeTemplateRow } from './templates';
 
 export interface ClassificationCounts {
   roots: { inserted: number; total: number };
@@ -109,5 +113,10 @@ export async function seedCatalogDefaults(tx: Tx): Promise<void> {
   logger.info(
     { items: items.total, inserted: items.inserted, tombstoned: items.tombstoned, withoutApproval: items.withoutApproval.length },
     `catalog defaults: ${items.total} request items (${items.inserted} new${items.tombstoned ? `, ${items.tombstoned} deleted by an administrator and left out` : ''})`,
+  );
+  const templates = await seedChangeTemplates(tx);
+  logger.info(
+    { templates: templates.total, inserted: templates.inserted, tombstoned: templates.tombstoned },
+    `catalog defaults: ${templates.total} standard-change candidate templates (${templates.inserted} new, loaded inactive until the CAB activates them${templates.tombstoned ? `, ${templates.tombstoned} deleted by an administrator and left out` : ''})`,
   );
 }

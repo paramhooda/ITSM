@@ -128,6 +128,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
 
   const type = input.type;
   let categoryId = input.categoryId ?? null;
+  let subcategoryId = input.subcategoryId ?? null;
   let priorityId = input.priorityId ?? null;
   let serviceId = input.serviceId ?? null;
   let teamId = customer ? null : (input.assignedTeamId ?? null);
@@ -157,6 +158,8 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     template = await loadTemplate(ctx.tx, input.changeTemplateId, customerId);
     if (!template) throw new NotFoundError('Change template');
     categoryId = categoryId ?? template.categoryId ?? null;
+    // The template classifies the change fully: its activity applies when the form left the leaf open and kept the template's category (a leaf must belong to its category).
+    if (!subcategoryId && template.subcategoryId && categoryId === template.categoryId) subcategoryId = template.subcategoryId;
     serviceId = serviceId ?? template.serviceId ?? null;
   }
   // What the form sent wins over the template; the template fills the rest. A window inside a blackout is refused when the setting says so.
@@ -170,7 +173,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
 
   // Validate option ids by type
   const category = await requireOption(ctx.tx, 'ticket_category', categoryId, 'category');
-  const subcategory = await requireOption(ctx.tx, 'ticket_subcategory', input.subcategoryId, 'subcategory');
+  const subcategory = await requireOption(ctx.tx, 'ticket_subcategory', subcategoryId, 'subcategory');
   if (subcategory && category && subcategory.parentId && subcategory.parentId !== category.id) throw new ValidationError('Subcategory does not belong to the selected category');
   await requireOption(ctx.tx, 'ticket_impact', input.impactId, 'impact');
   await requireOption(ctx.tx, 'ticket_urgency', input.urgencyId, 'urgency');
@@ -221,7 +224,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   const routing = await loadRequestRouting(ctx.tx);
   if (routing === 'item_team_first') teamId = teamId ?? itemTeamId;
   if (!teamId && !assigneeId) {
-    const a = await evaluateAssignment(ctx.tx, { ticketType: type, categoryId, subcategoryId: input.subcategoryId ?? null, serviceId, customerId, priorityId, domain, sourceId, contractTeamId: contractSel?.teamId ?? null });
+    const a = await evaluateAssignment(ctx.tx, { ticketType: type, categoryId, subcategoryId, serviceId, customerId, priorityId, domain, sourceId, contractTeamId: contractSel?.teamId ?? null });
     if (itemTeamId && a.source !== 'rule') {
       teamId = itemTeamId;
     } else {
@@ -252,7 +255,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       title: input.title,
       description: input.description ?? detailsAsDescription(catalog, input.formData) ?? template?.descriptionTemplate ?? null,
       categoryId,
-      subcategoryId: input.subcategoryId ?? null,
+      subcategoryId,
       priorityId,
       impactId: input.impactId ?? null,
       urgencyId: input.urgencyId ?? null,

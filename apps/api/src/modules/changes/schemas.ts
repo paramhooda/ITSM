@@ -69,6 +69,8 @@ export const templateBodySchema = z.object({
   description: z.string().trim().max(1000).nullable().optional(),
   changeType: z.enum(CHANGE_TYPES).optional(),
   categoryId: uuid.nullable().optional(),
+  /** The change activity (a `ticket_subcategory` leaf under `categoryId`); the service checks it belongs to the category. */
+  subcategoryId: uuid.nullable().optional(),
   serviceId: uuid.nullable().optional(),
   riskId: uuid.nullable().optional(),
   titleTemplate: z.string().trim().max(200).nullable().optional(),
@@ -93,10 +95,16 @@ export const templatesQuerySchema = z.object({
   categoryId: uuid.optional(),
   serviceId: uuid.optional(),
   changeType: z.enum(CHANGE_TYPES).optional(),
+  subcategoryId: uuid.optional(),
   /** Only templates that skip approval (pre-approved standard changes). */
   preApproved: boolQ,
+  /** Only the proposals: candidates from the change activity master that are still inactive (implies `all`). */
+  proposed: boolQ,
 });
 export type TemplatesQuery = z.infer<typeof templatesQuerySchema>;
+/** Activate or deactivate the templates the page shows, in one audited call. */
+export const templatesBulkActiveSchema = z.object({ ids: z.array(uuid).min(1).max(500), isActive: z.boolean() });
+export type TemplatesBulkActive = z.infer<typeof templatesBulkActiveSchema>;
 
 // ---------------------------------------------------------------- calendar and conflicts
 

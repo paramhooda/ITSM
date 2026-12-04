@@ -196,6 +196,9 @@ export type MajorListQuery = z.infer<typeof majorListQuerySchema>;
 export const scopeOverrideSchema = z.object({ scopeStatus: z.enum(SCOPE_STATUSES), scopeNote: z.string().max(2000).nullable().optional(), scopeContractId: nullableUuid });
 
 export const scopePreviewSchema = z.object({ customerId: uuid, serviceId: nullableUuid, siteId: nullableUuid, ticketCategoryId: nullableUuid, primaryCiId: nullableUuid });
+/** The new-ticket form's routing preview (what the routing would decide for the ticket being typed, shown under the Team field before Create); `sourceId` defaults to the `engineer` source as a staff ticket does on Create. */
+export const assignmentPreviewSchema = z.object({ ticketType: z.enum(TICKET_TYPES), customerId: uuid, categoryId: nullableUuid, subcategoryId: nullableUuid, serviceId: nullableUuid, siteId: nullableUuid, priorityId: nullableUuid, sourceId: nullableUuid });
+export type AssignmentPreviewInput = z.infer<typeof assignmentPreviewSchema>;
 
 export const commentSchema = z.object({
   kind: z.enum(['comment', 'work_note', 'resolution']).default('comment'),

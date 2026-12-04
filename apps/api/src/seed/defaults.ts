@@ -276,6 +276,9 @@ export async function seedChangeConfig(tx: Tx) {
     ];
     await tx.insert(schema.changeRiskQuestions).values(questions.map((q, i) => ({ ...q, sortOrder: i, isActive: true }))).onConflictDoNothing();
   }
+  // The four platform templates keep the table-empty guard, like the nine Workplace items of `seedCatalogItems`: they are not
+  // system rows (their key stays editable, a delete leaves no tombstone), so they return only if an administrator empties the
+  // whole table. The 107 candidates of the change activity master are keyed and tombstoned in `seed/catalog/templates.ts`.
   const [anyTemplate] = await tx.select({ id: schema.changeTemplates.id }).from(schema.changeTemplates).limit(1);
   if (!anyTemplate) {
     const riskId = await optionId(tx, 'change_risk', 'low');

@@ -73,20 +73,22 @@ export function groupByRoot<T extends ConfigOption>(options: T[], byId: (id?: st
 }
 
 /**
- * One short line from a change activity's attributes (`metadata` written by the generator): risk, whether it is a
- * standard-change candidate, downtime and the approvals it needs. Empty for any other option.
+ * One line of the master's guidance for a change activity (`metadata` written by the generator): the typical risk, whether
+ * it is a standard-change candidate, downtime when expected, the customer and security approvals, who validates and the
+ * commercial route. Guidance the engineer reads, never a rule the platform enforces. Empty for any other option.
  */
 export function attributeHint(metadata: Record<string, unknown> | undefined | null): string {
   if (!metadata) return '';
   const parts: string[] = [];
   const risk = metadata.risk;
-  if (typeof risk === 'string') parts.push(`Risk ${risk}`);
+  if (typeof risk === 'string') parts.push(`Typical risk ${risk.charAt(0).toUpperCase()}${risk.slice(1)}`);
   if (metadata.standardCandidate === 'yes') parts.push('Standard-change candidate');
-  else if (metadata.standardCandidate === 'conditional') parts.push('Standard change if conditions hold');
   if (metadata.downtime === 'expected') parts.push('Downtime expected');
-  else if (metadata.downtime === 'possible') parts.push('Downtime possible');
-  if (metadata.customerApproval === 'required') parts.push('Customer approval');
-  if (metadata.securityApproval === 'required') parts.push('Security approval');
-  if (metadata.processRoute === 'commercial_first') parts.push('Commercial step first');
+  if (metadata.customerApproval === 'required') parts.push('Customer approval required');
+  else if (metadata.customerApproval === 'conditional') parts.push('Customer approval conditional');
+  if (metadata.securityApproval === 'required') parts.push('Security approval required');
+  if (metadata.independentTester === true) parts.push('Independent tester');
+  else if (metadata.independentTester === false) parts.push('Implementer may validate');
+  if (metadata.processRoute === 'commercial_first') parts.push('Commercial first: entitlement before a linked technical change where required');
   return parts.join(' · ');
 }

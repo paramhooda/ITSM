@@ -36,6 +36,15 @@ export const qk = {
 /** Accepts `{ items }` or a bare array from cross-module endpoints. */
 export const itemsOf = <T>(d: unknown): T[] => (Array.isArray(d) ? (d as T[]) : ((d as { items?: T[] } | undefined)?.items ?? []));
 
+export interface AssignmentPreview {
+  teamId: string | null;
+  teamName: string | null;
+  teamKey: string | null;
+  source: 'rule' | 'service' | 'contract' | 'fallback' | 'none';
+  ruleName: string | null;
+  fallbackTeamKey: string | null;
+}
+
 export const ticketsApi = {
   list: (params: Record<string, unknown>) => get<Paginated<TicketListRow>>('/tickets', params),
   stats: (params: Record<string, unknown>) => get<TicketStats>('/tickets/stats', params),
@@ -50,6 +59,8 @@ export const ticketsApi = {
   assign: (id: string, body: Record<string, unknown>) => post<TicketDetail>(`/tickets/${id}/assign`, body),
   escalate: (id: string, body: Record<string, unknown>) => post<TicketDetail>(`/tickets/${id}/escalate`, body),
   scope: (id: string, body: Record<string, unknown>) => post<TicketDetail>(`/tickets/${id}/scope`, body),
+  /** What the routing would decide for the ticket being typed (the Team field's suggestion): the team, how it was chosen and the rule's name. */
+  assignmentPreview: (body: Record<string, unknown>) => post<AssignmentPreview>('/tickets/assignment-preview', body),
   scopePreview: (body: Record<string, unknown>) => post<{ status: string; reason: string; contract: { id: string; number: string; name: string; slaPolicyName: string | null } | null }>('/tickets/scope-preview', body),
   timeline: (id: string) => get<{ items: TimelineEntry[] }>(`/tickets/${id}/timeline`),
   comment: (id: string, body: CommentBody) => post(`/tickets/${id}/comments`, body),

@@ -38,6 +38,7 @@ The inventory was taken from the code (routes, navigator, API modules, schema, p
 |---|---|---|---|
 | Inbound email to ticket (reply threading, attachments, auto-acknowledge) | The most used channel after the portal; ServiceNow and Summit both ingest mail | P1 | M |
 | Ticket templates and quick-create for common incidents | Request catalog covers requests; incidents have none | P2 | S |
+| A problem catalog (problem categories or a known-error taxonomy of its own) | The three masters cover incidents, requests and changes; problems classify on the incident tree with the leaf optional, as ServiceNow does by default. Pending the owner's answer to Q1 in `docs/CATALOG-DEFAULTS.md`: a problem tree is one more set of service areas with `appliesTo ['problem']`, no code change | P3 | S |
 | Notification channels beyond email, in-app and WhatsApp: SMS, Microsoft Teams, Slack, push | WhatsApp shipped with a provider interface the others plug into; two-way WhatsApp chat with the assistant shipped | P3 | M |
 | Announcements and outage banners for staff and portal | Employee Center's most used widget | P2 | S |
 | Comment editing in the UI (API exists) | Small polish | P3 | S |

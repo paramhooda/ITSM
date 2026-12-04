@@ -1,6 +1,8 @@
 import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
+import { contractForTicket } from './scope';
+import { optionByKey } from './common';
 
 export interface AssignmentInput {
   ticketType: string;
@@ -164,4 +166,29 @@ async function leastLoaded(tx: Tx, teamId: string): Promise<string | null> {
 async function teamOfUser(tx: Tx, userId: string): Promise<string | null> {
   const [m] = await tx.select({ teamId: schema.teamMembers.teamId }).from(schema.teamMembers).where(eq(schema.teamMembers.userId, userId)).limit(1);
   return m?.teamId ?? null;
+}
+
+/**
+ * What the routing would decide for a ticket being typed, for the new-ticket
+ * form's Team field: the category's domain, the source and the contract team
+ * are resolved as `createTicket` resolves them (a staff form without a source
+ * is the `engineer` source, so a rule with a Sources condition matches here as
+ * it does on Create), and a round-robin or least-loaded rule names its team
+ * only (the engineer is chosen when the ticket is created).
+ */
+export async function assignmentPreview(tx: Tx, input: { ticketType: string; customerId: string; categoryId?: string | null; subcategoryId?: string | null; serviceId?: string | null; siteId?: string | null; priorityId?: string | null; sourceId?: string | null }) {
+  let domain: string | null = null;
+  if (input.categoryId) {
+    const [cat] = await tx.select({ domain: schema.configOptions.domain }).from(schema.configOptions).where(eq(schema.configOptions.id, input.categoryId)).limit(1);
+    domain = cat?.domain ?? null;
+  }
+  if ((!domain || domain === 'general') && input.serviceId) {
+    const [svc] = await tx.select({ domain: schema.services.domain }).from(schema.services).where(eq(schema.services.id, input.serviceId)).limit(1);
+    if (svc) domain = svc.domain;
+  }
+  const sourceId = input.sourceId ?? (await optionByKey(tx, 'ticket_source', 'engineer'))?.id ?? null;
+  const contract = await contractForTicket(tx, { customerId: input.customerId, serviceId: input.serviceId, siteId: input.siteId });
+  const a = await evaluateAssignment(tx, { ticketType: input.ticketType, categoryId: input.categoryId, subcategoryId: input.subcategoryId, serviceId: input.serviceId, customerId: input.customerId, priorityId: input.priorityId, domain: domain ?? 'general', sourceId, contractTeamId: contract?.teamId ?? null });
+  const [team] = a.teamId ? await tx.select({ id: schema.teams.id, name: schema.teams.name, key: schema.teams.key }).from(schema.teams).where(eq(schema.teams.id, a.teamId)).limit(1) : [];
+  return { teamId: team?.id ?? null, teamName: team?.name ?? null, teamKey: team?.key ?? null, source: a.source, ruleName: a.ruleName, fallbackTeamKey: a.fallbackTeamKey ?? null };
 }

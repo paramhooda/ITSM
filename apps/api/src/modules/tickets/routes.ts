@@ -10,6 +10,7 @@ import * as views from './views';
 import * as approvals from './approvals';
 import * as major from './major';
 import { scopePreview } from './scope';
+import { assignmentPreview } from './assignment';
 import { loadTicket, loadTicketByNumber } from './common';
 import * as S from './schemas';
 
@@ -36,6 +37,11 @@ export default async function routes(app: FastifyInstance) {
   }));
   r.get('/tickets/problem-candidates', { preHandler: app.auth('tickets:read'), schema: { tags, querystring: z.object({ customerId: z.string().uuid().optional(), days: z.coerce.number().int().min(1).max(365).optional(), minCount: z.coerce.number().int().min(2).max(100).optional() }) } }, h((ctx, req) => list.problemCandidates(ctx, req.query as { customerId?: string; days?: number; minCount?: number })));
   r.post('/tickets/scope-preview', { preHandler: app.auth('tickets:create', 'tickets:read', 'portal:tickets'), schema: { tags, body: S.scopePreviewSchema } }, h((ctx, req) => scopePreview(ctx, req.body as z.infer<typeof S.scopePreviewSchema>)));
+  r.post('/tickets/assignment-preview', { preHandler: app.auth('tickets:create'), schema: { tags, body: S.assignmentPreviewSchema } }, h((ctx, req) => {
+    const body = req.body as S.AssignmentPreviewInput;
+    ctx.requireCustomer(body.customerId);
+    return assignmentPreview(ctx.tx, body);
+  }));
   r.post('/tickets/bulk', { preHandler: app.auth('tickets:update', 'tickets:assign', 'tickets:resolve'), schema: { tags, body: S.bulkSchema } }, h((ctx, req) => svc.bulkAction(ctx, req.body as z.infer<typeof S.bulkSchema>)));
   r.post('/tickets', { preHandler: app.auth('tickets:create', 'portal:tickets'), schema: { tags, body: S.createTicketSchema } }, h(async (ctx, req, reply) => {
     const ticket = await svc.createTicket(ctx, req.body as S.CreateTicketInput);

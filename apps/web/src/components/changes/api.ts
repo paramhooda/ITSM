@@ -108,6 +108,18 @@ export interface ChangeTemplate {
   changeType: ChangeType | string;
   categoryId: string | null;
   categoryLabel: string | null;
+  /** The change activity (a classification leaf under the category) a change raised from the template is classified on. */
+  subcategoryId: string | null;
+  subcategoryLabel: string | null;
+  /** `Service area › Category › Activity` as far as the template is classified; null when it carries no category. */
+  path: string | null;
+  /** A standard-change candidate of the change activity master (read from its activity's attributes) and its typical risk. */
+  candidate: boolean;
+  candidateRisk: RiskLevel | null;
+  /** A candidate the CAB has not activated yet, as opposed to a template an administrator retired. */
+  proposed: boolean;
+  /** Loaded by the seed under a key it knows: the key is stable and a delete writes a tombstone. */
+  system: boolean;
   serviceId: string | null;
   serviceName: string | null;
   riskId: string | null;
@@ -138,6 +150,22 @@ export interface TemplatesQuery {
   serviceId?: string;
   changeType?: string;
   preApproved?: boolean;
+  /** Only the proposals: inactive candidates from the change activity master (implies `all`). */
+  proposed?: boolean;
+}
+/** The whole table's figures, whatever the filters: the page's Show pill and the hint while no loaded candidate is active yet. */
+export interface TemplateCounts {
+  total: number;
+  active: number;
+  candidates: number;
+  candidatesActive: number;
+  proposed: number;
+}
+export interface TemplatesResponse {
+  items: ChangeTemplate[];
+  counts: TemplateCounts;
+  /** No loaded candidate is active yet: the CAB has the list to review. */
+  allInactive: boolean;
 }
 
 export interface CabMeeting {
@@ -220,7 +248,9 @@ export const changesApi = {
   createQuestion: (body: Record<string, unknown>) => post<RiskQuestion>('/changes/risk-questions', body),
   updateQuestion: (id: string, body: Record<string, unknown>) => patch<RiskQuestion>(`/changes/risk-questions/${id}`, body),
   deleteQuestion: (id: string) => del(`/changes/risk-questions/${id}`),
-  templates: (params: TemplatesQuery = {}) => get<{ items: ChangeTemplate[] }>('/changes/templates', params as Record<string, unknown>),
+  templates: (params: TemplatesQuery = {}) => get<TemplatesResponse>('/changes/templates', params as Record<string, unknown>),
+  /** Activate or deactivate several templates in one audited call (the CAB's decision on the candidates it reviewed). */
+  bulkActive: (ids: string[], isActive: boolean) => post<{ updated: number; isActive: boolean; ids: string[] }>('/changes/templates/bulk-active', { ids, isActive }),
   createTemplate: (body: Record<string, unknown>) => post<ChangeTemplate>('/changes/templates', body),
   updateTemplate: (id: string, body: Record<string, unknown>) => patch<ChangeTemplate>(`/changes/templates/${id}`, body),
   deleteTemplate: (id: string) => del(`/changes/templates/${id}`),
