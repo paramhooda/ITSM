@@ -11,6 +11,7 @@ import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { arrivalHeatmap, backlogAgeing, responsiveness, changeOutcomes, scopeTimezone } from '@/modules/reports/analytics';
 import { resolutionCompliance } from '@/modules/sla/compliance';
 import { q, one, num, pct, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, EMPTY, delta, toDay, addDays, clampDays, arrivalsWeek, attentionByCustomer, accountCounts } from './common';
+import { OTHER_LEAF_IDS } from '@/modules/tickets/classification';
 import { nocTotals, socTotals, amcTotals, type NocTotals, type SocTotals, type AmcTotals } from './totals';
 
 /**
@@ -233,7 +234,8 @@ export async function overview(ctx: Ctx, opts: { days?: number; customerId?: str
         count(*) FILTER (WHERE ${inRange(sql`t.created_at`, from, today)})::int AS opened_period, count(*) FILTER (WHERE ${inRange(sql`t.resolved_at`, from, today)})::int AS resolved_period,
         count(*) FILTER (WHERE ${inRange(sql`t.created_at`, prevFrom, prevTo)})::int AS opened_previous, count(*) FILTER (WHERE ${inRange(sql`t.resolved_at`, prevFrom, prevTo)})::int AS resolved_previous,
         count(*) FILTER (WHERE t.created_at < ${from}::date AND (t.resolved_at IS NULL OR t.resolved_at >= ${from}::date) AND (t.closed_at IS NULL OR t.closed_at >= ${from}::date))::int AS open_at_start,
-        count(*) FILTER (WHERE t.created_at >= current_date)::int AS opened_today
+        count(*) FILTER (WHERE t.created_at >= current_date)::int AS opened_today,
+        count(*) FILTER (WHERE ${openCond()} AND t.subcategory_id IN ${OTHER_LEAF_IDS})::int AS other
       FROM tickets t WHERE (${openCond()} OR t.created_at >= ${prevFrom}::date OR t.resolved_at >= ${prevFrom}::date OR t.closed_at >= ${prevFrom}::date OR (t.resolved_at IS NULL AND t.closed_at IS NULL)) ${fence}`);
     // SLA compliance: resolution clocks that ended in the period, by the one helper every dashboard shows (this period and the previous one).
     const sla = await resolutionCompliance(ctx, { from, to: today, fence, previous: { from: prevFrom, to: prevTo } });
@@ -268,6 +270,8 @@ export async function overview(ctx: Ctx, opts: { days?: number; customerId?: str
         slaCompliancePct: sla.compliancePct,
         resolutionMet: sla.met,
         resolutionBreached: sla.breached,
+        /** Open tickets whose leaf is a catalog's `Other` (the taxonomy review loop); a door to the list with `other=true`. */
+        other: num(live.other),
       },
       /** SLA compliance · Nd: resolution clocks that ended in the period (met and breached are doors: `slaOutcome` with `slaEndedFrom/To` = the period) and the open clocks now. */
       sla: { met: sla.met, breached: sla.breached, compliancePct: sla.compliancePct, previous: sla.previous, open: { atRisk: num(live.at_risk), breached: num(live.breached) } },

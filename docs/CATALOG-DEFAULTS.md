@@ -8,35 +8,35 @@ Everything loaded is a system default: a row an administrator edits in Administr
 
 ## Questions put to the owner and the answers taken
 
-The owner answered on 2026-12-02: "use best practices that an MSP & MSSP single service provider using a consolidated ITSM would do". Three defaults changed (Q6, Q10, Q11, marked *Amended*); the rest stand.
+The owner answered on 2026-12-02: "use best practices that an MSP & MSSP single service provider using a consolidated ITSM would do". Three defaults changed against the plan's first proposal (Q6, Q10, Q11, marked *Amended*); the rest stand. Every decision is data an administrator changes in Administration; the last column says where. The ones the IT team is most likely to meet on day one are Q1, Q3, Q11, Q22 and Q23.
 
-| # | Question | Answer taken |
-|---|---|---|
-| Q1 | Is a problem catalog expected? The third workbook is the change activity master. | No problem catalog is built. Problems classify on the incident tree; the picker makes the leaf optional for a problem. |
-| Q2 | Four SLA policies or three? Which is the default? | Four: Gold 24x7, Silver 24x7, Gold 9x5, Standard 9x5 (the default). Loaded in the SLA commit. |
-| Q3 | Do the two 9x5 policies run P1/P2 round the clock? | No. 9x5 means business hours on the policy calendar; 24x7 is the sold uplift. |
-| Q4 | Do "business days" follow the policy clock? | Yes: the fulfilment class runs on the policy's request clock (calendar days on the 24x7 pair). |
-| Q5 | How many teams? | 13 per-domain teams; the SOC owns EDR and vulnerability management; a separate Network Security & Firewall team. |
-| Q6 | Where do the Distributor Portal items route? | Amended: the Service Desk, as the commercial and account-operations intake; the source group is kept on the item. |
-| Q7 | End User Computing incidents: Service Desk or Microsoft 365 team? | The Service Desk, as first line. |
-| Q8 | Domain per root; are SOC requests and changes fenced like SOC incidents? | Security incidents are fenced (domain soc); security requests and changes load general so the desk and the NOC manager keep sight of them. |
-| Q9 | F4 "agreed date" and the five F1 rows with approval | Loaded as supplied: F4 runs a 10-business-day clock labelled "or agreed date"; F1 with approval starts at submission and pauses while the customer approves. |
-| Q10 | DNS and DHCP under Network and Managed Hosting; Endpoint Security under End User Computing and Security SOC | Amended: one active node per concept. The Network copies of DNS and DHCP and the End User Computing copy of Endpoint Security load inactive (listed below); they can be switched on in Option lists. |
-| Q11 | Should 33 standard changes be pre-approved on install? | Amended: nothing is pre-approved on an installation whose CAB has approved nothing. All 107 candidate templates load inactive; the demo activates the 33 non-destructive Low-risk ones. Loaded in the change commit. |
-| Q12 | The operational rows in the change master (start/stop VM, snapshots, licence activation) | Kept as change classification; not duplicated into the request catalog. |
-| Q13 | The approval anomalies and the request/change boundary inconsistencies | Loaded as supplied and listed for the IT team. |
-| Q14 | Spelling: & or and, UK or US | & for mains and subs; UK where the files disagree; product names and consistently spelled words untouched. |
-| Q15 | Product names in the activity taxonomy | Kept as supplied; the four synonym roots take the incident file's product-neutral label. |
-| Q16 | Keys | Master ids for leaves and items; path slugs for roots and categories. |
-| Q17 | Monitoring / NOC Team = Network Operations Team? | No: monitoring stays with the NOC, network operations with the Network Team. |
-| Q18 | Should the legacy categories be deleted? | A fresh database never has them; an upgraded installation deactivates the unused ones and gathers the referenced ones under "Legacy classification"; nothing is deleted. |
-| Q19 | Finding and alert leaves as incident types | Kept as supplied. |
-| Q20 | Warning threshold on Gold P1/P2 | 60 % (Gold), 70 % (Silver), 75 % elsewhere. |
-| Q21 | The one-to-many root pairs (Public Cloud vs Azure/AWS Cloud; Managed Hosting vs Server/Virtualization/Storage/Hardware) | Kept as separate roots; forms and filters are sliced per ticket type so no form shows both sides. |
-| Q22 | The nine platform workplace requests the masters do not contain | Kept, active and portal-visible, under End User Computing › Workplace. |
-| Q23 | Who approves the "Approval Required = Yes" items? | The customer organisation's approvers, with a fallback to Service manager approval when the organisation has none. |
-| Q24 | Which team owns the 28 commercial-first change activities? | The Service Desk, through one assignment rule. |
-| Q25 | Per-domain teams or a tiered NOC? | Per-domain, as the request master routes; the NOC owns monitoring and event management. |
+| # | Question | Decision taken | How to change it |
+|---|---|---|---|
+| Q1 | Is a problem catalog expected? The third workbook is the change activity master, not a problem master. | No problem catalog is built. Problems classify on the incident tree (the catalogs carry `problem` in *Offered to*); the picker makes the incident type optional for a problem, so a problem manager is never forced to pick a symptom. | A problem tree is one more set of service areas and categories offered to `problem` only, added on Option lists; no code change. |
+| Q2 | Four SLA policies or three, and which one is the default? | Four, named as listed: Gold 24x7, Silver 24x7, Gold 9x5 and Standard 9x5 ("Gold : 9x5" read as Gold 9x5). Standard 9x5 is the platform default. | The Default badge and the names on Administration → SLA policies. |
+| Q3 | Do the two 9x5 policies run P1 and P2 round the clock, as the old Standard SLA did? | No. 9x5 means business hours on the policy calendar for every priority; 24x7 is the sold uplift (Gold 24x7, Silver 24x7). A Gold 9x5 P1 logged Friday 17:55 is due to be acknowledged Monday 09:05, a Standard 9x5 one Monday 09:25. The IT team will meet this first. | Tick 24x7 on the P1 and P2 rows of the policy in the drawer (one click per row). |
+| Q4 | Do "business days" follow the policy clock? | Yes. The fulfilment class runs on the policy's request clock: 2 calendar days on the 24x7 pair ("2 days, 24x7"), 2 working days on the 9x5 pair ("2 bd") on the contract's or the policy's business calendar. | The hours, days and agreed-date flag on the class (Option lists → Fulfilment classes), or the 24x7 flag on the policy's request resolution row. |
+| Q5 | How many teams: 13, 14, 16 or 18? | 13 per-domain teams. The SOC absorbs Endpoint Security and Vulnerability Management; Server & Virtualization absorbs Identity / Active Directory and DNS / DHCP; Storage, Backup & DR is one team; DC Facilities & Field Services absorbs Datacenter Hardware; Network Security & Firewall is its own team. | Add a team on Administration → Teams, then re-route items by the Source group pill on the Catalog page and rules on Assignment rules. |
+| Q6 | Where do the six Public Cloud › Distributor Portal items (billing, renewals, subscriptions) route? | Amended: the Service Desk, as the commercial and account-operations intake, consistent with Q24. An MSP does not route billing and subscription work to an engineering queue; the desk owns the commercial step and reassigns the technical part to Cloud Services. The original group is kept on the item as its source group. | Edit the six items' team on the Catalog page (filter Source group = Cloud Licensing / Account Operations Team, Set team for the filtered items). |
+| Q7 | End User Computing incidents: Service Desk or Microsoft 365 team? | The Service Desk, as first line; the Mobile Device and Endpoint Security (EUC) catalogs route there too for consistency. | An override rule before the service-area rule on Assignment rules. |
+| Q8 | Which domain does each service area carry, and are SOC requests and changes fenced like SOC incidents? | Security SOC, Vulnerability Management and Endpoint Security are `soc` on the area and on their incident catalogs; their request and change subs load `general`, so the Service Desk can see a User Access Review it logged and the NOC manager sees SOC changes on the CAB list. End User Computing and ITSM Administration are `service_desk`; DC & Colocation, DC Facilities, Power & Electrical and Hardware are `amc`; the rest `noc`. | The Domain field on the area and on each category in Option lists (set `soc` on a sub to fence it). |
+| Q9 | The single F4 "agreed date" row and the five F1 rows that need approval | Loaded as supplied. F4 runs a 10-business-day clock labelled "or agreed date"; an F1 item with approval starts its 4-business-hour clock at submission and pauses while the customer's approval is awaited (the policy's default pause rule). A per-ticket agreed due date is not built. | The class metadata on Option lists; the approval workflow per item on the Catalog page. |
+| Q10 | DNS and DHCP catalogs under both Network and Managed Hosting; Endpoint Security under both End User Computing and Security SOC | Amended: one active node per concept, so reporting never splits a DNS fault across two areas. The Managed Hosting copies of DNS Incident and DHCP Incident stay active (DNS and DHCP are server services in the request and change masters too), the Network copies load inactive; the Security SOC copy of Endpoint Security Incident stays active (the SOC runs EDR), the End User Computing copy loads inactive. Inactive rows stay editable. | Include inactive on Option lists, then activate the copy. |
+| Q11 | Should the 33 Low-risk standard-change candidates be pre-approved on install, and what about the eight destructive ones? | Amended: nothing is pre-approved on an installation whose CAB has approved nothing. All 107 candidate templates load inactive: the 41 Low-risk ones ready to activate (`skip_approval` on), the 66 Medium-risk ones as proposals that need approval even when active. The demo activates the 33 non-destructive Low-risk ones as its CAB's decision; the eight destructive ones stay inactive in the demo too. | Activate on Administration → Change templates, one by one or for the filtered view; switch approval back on before activating a destructive one. |
+| Q12 | The operational rows in the change master (start or stop a VM, snapshots, licence activation, onboarding) | Kept as change classification and, where they are candidates, as templates; not duplicated into the request catalog. | Add catalog items on the Catalog page. |
+| Q13 | The approval anomalies and the request/change boundary inconsistencies in the masters | Loaded as supplied; the rows are listed in this document for the IT team to confirm. | The approval workflow is a field per item on the Catalog page. |
+| Q14 | Spelling: "&" or "and", UK or US | "&" for mains and subs (the request master's spelling); UK spelling where the files disagree with each other; product names and consistently spelled words untouched. | Labels are editable everywhere. |
+| Q15 | Product names in the activity taxonomy (GoAnywhere MFT, PRTG Platform, Fortra) | Kept as supplied in subs and leaves (the owner's content); the four synonym roots take the incident file's product-neutral label (Backup & Recovery, Monitoring & Tooling, Security SOC, Managed File Transfer). | Rename the row in Option lists. |
+| Q16 | Keys | The master ids are the keys of leaves and items (`inc_0001`, `n_0001`, `chg_0001`); roots and categories take path slugs. Keys are stable identifiers; labels are not. | Not changed: keys are immutable by design. |
+| Q17 | Is the Monitoring / NOC Team the same queue as the Network Operations Team? | No. Monitoring stays with the NOC (`noc`), Network Operations with the Network Team (`network`); they are different queues in the master. | Re-route on the Catalog page and Assignment rules. |
+| Q18 | Should the 32 legacy categories be deleted? | A fresh database never has them. On an upgraded installation they are never deleted: deactivated when unused, gathered under a Legacy classification root when tickets still reference them, the eight AMC ones kept under AMC & Field Service; the command `db:remap-legacy` moves historical tickets onto the new tree when an administrator chooses. | Option lists; the remap command (below). |
+| Q19 | Finding and alert leaves (vulnerability detections, RPO/RTO breach, temperature alerts) as incident types | Kept as supplied. | Deactivate the leaves in Option lists. |
+| Q20 | The warning threshold on Gold P1/P2 | 60 % of the target on Gold, 70 % on Silver, 75 % elsewhere. | Per target in the policy drawer. |
+| Q21 | The one-to-many root pairs: Public Cloud (requests, changes) against Azure Cloud and AWS Cloud (incidents); Managed Hosting (incidents) against Server, Virtualization, Storage and Hardware (requests, changes) | Kept as separate roots. Forms and filters are sliced per ticket type, so no form shows both sides; only cross-type views (Option lists, the report builder) list all 25. | Re-parent the subs under the chosen root in Option lists and deactivate the other. |
+| Q22 | The nine platform workplace requests (New User Onboarding, Software Installation, Access Request, Backup Restore, New Device, …) that the masters do not contain | Kept, active and portal-visible, under End User Computing › Workplace: the masters have no End User Computing request catalog, these are the requests a service desk raises most, and they are the only items that ship with forms. | Deactivate the nine on the Catalog page (a deletion is kept by a tombstone). |
+| Q23 | Who approves the 293 "Approval Required = Yes" items, in particular the internal review deliverables (Compliance Report ×24, User Access Review ×23)? | The customer organisation's approvers (the Customer approval workflow), as the master's "manual approval evidence" reads; when the organisation has no portal approver the request falls back to Service manager approval and the timeline says so. | The approval workflow per item on the Catalog page; the setting `approvals.customer_fallback_workflow_key`. |
+| Q24 | Which team owns the 28 commercial-first change activities (18 × Activate or Update Licence, link provisioning, client onboarding and POC, Cancel Subscription)? | The Service Desk, through the rule *Changes · Commercial-first activities*, because no commercial or account-management queue exists in the masters. | Re-route the rule on Assignment rules. |
+| Q25 | Operating model: per-domain teams (the master's assignment groups) or a tiered model where the NOC is first line for every infrastructure incident? | Per-domain, as the request master routes; the NOC owns monitoring, event management and the tickets the integrations raise, and its description says so. | Point the incident service-area rules at `noc` and add escalation rules to the second-line teams. |
 
 ## Sources
 
@@ -48,7 +48,7 @@ The owner answered on 2026-12-02: "use best practices that an MSP & MSSP single 
 
 The repository copies live under `apps/api/scripts/catalog/masters/`; the SHA-256 identifies the exact upload each data file was generated from.
 
-## What was loaded (classification trees, this commit)
+## What was loaded: the classification trees
 
 | Level | Option type | From the masters | Platform-added | On a fresh database |
 |---|---|---|---|---|
@@ -58,7 +58,7 @@ The repository copies live under `apps/api/scripts/catalog/masters/`; the SHA-25
 
 The 14 incident service areas and the 19 activity mains share one root list: five names are identical (Network, Database, Disaster Recovery, Microsoft 365, Vulnerability Management) and four are synonyms merged by rule N18 (Backup → Backup & Recovery; GoAnywhere MFT → Managed File Transfer; Monitoring → Monitoring & Tooling; SOC → Security SOC). The 153 activity subs are shared by the request and change masters: 56 appear in both, 53 only in the request master, 44 only in the change master. Each node carries `appliesTo` (which ticket types it is offered to), a `domain` and `metadata` with its source name and id.
 
-Also loaded: the four SLA policies and the fulfilment classes (the SLA commit), the 13 teams and the routing rules (the teams commit), the 498 request catalog items (the catalog commit, below) and the 107 standard-change candidate templates (the change commit, all inactive on install; appendix C).
+Also loaded, each in its own section below: the four SLA policies and the fulfilment classes, the 13 teams and the routing rules, the 498 request catalog items and the 107 standard-change candidate templates (all inactive on install; appendix C).
 
 ### Roots and domains
 
@@ -202,7 +202,7 @@ On an upgraded installation one more root may appear, `legacy` "Legacy classific
 - 107 standard-change candidates (41 Low-risk, 66 Medium-risk; 8 destructive Low-risk ones flagged, appendix C) are classification leaves and change templates (key `chg_NNNN` on both); the 28 commercial-first activities (appendix D) route to the Service Desk by one rule.
 - Finding and alert leaves (vulnerability detections, RPO/RTO breach, temperature alerts), vendor-specific leaf names, slashes in labels, the Issue/Failure suffix drift and the approval anomalies of the request master are the owner's content and load as supplied (Q13, Q19).
 
-## SLA policies and fulfilment classes (the SLA commit)
+## SLA policies and fulfilment classes
 
 Four SLA policies load by key as editable system defaults (`sla_policies.key`), inserted only when missing, so an administrator's edit, rename or deletion survives a restart. The 24x7 pair marks every target *24x7* so a contract's support-hours calendar cannot slow it down; the 9x5 pair runs every clock, P1 included, in working minutes on the policy's calendar (the contract's support-hours calendar when it has one), so a P1 logged Friday 17:55 is due to be acknowledged Monday 09:05 on Gold 9x5 and 09:25 on Standard 9x5. Standard 9x5 is the platform default only when no active default exists. On an upgraded installation the three legacy policies are keyed by name (stamp `catalog_keys_v1`), kept, and deactivated once when unused (stamp `legacy_policies_v1`); nothing is deleted. Every policy pauses the resolution and restoration clocks for the customer, a supplier, a scheduled change and an agreed hold; no change targets (changes are scheduled). Columns are minutes: working minutes of the calendar on the 9x5 pair (1 bh = 60, 1 bd = 540 on the seeded nine-hour calendar), calendar minutes on the 24x7 pair.
 
@@ -273,7 +273,7 @@ The request master's `Fulfillment Class` column (F1 80, F2 232, F3 185, F4 1 of 
 | `f3` | F3 · 5 business days | `{ days: 5 }` | 2,700 working minutes on the business calendar; 5 calendar days on a 24x7 policy |
 | `f4` | F4 · 10 business days / agreed date | `{ days: 10, agreedDate: true }` | 5,400 working minutes on the business calendar; the ticket says "or agreed date" wherever the target is shown |
 
-## Teams and routing (the teams commit)
+## Teams and routing
 
 Thirteen teams load on every start, inserted when missing by `teams.key` and never updated afterwards; the plan's per-domain operating model (Q5, Q17, Q25). Seven keys existed before this release (`service_desk`, `noc`, `network`, `soc`, `infra`, `cloud`, `field`; the last three renamed once by the stamp `team_names_v1` while they still carry the old seed name) and six are new. Type, mailbox and description are editable on Administration → Teams; a default team, or one that members, tickets, rules, catalog items, services or contract services reference, is deactivated instead of deleted, so it never resurrects with its members, shifts and rotas lost. The Network Security & Firewall team is typed `network`, not `security`, so it sits with the other network engineers on the NOC dashboard (`dashboards.noc_team_types`) and never on the SOC one.
 
@@ -295,7 +295,7 @@ Thirteen teams load on every start, inserted when missing by `teams.key` and nev
 
 ### The request master's assignment groups
 
-The 25 assignment groups of the request master fold onto the 13 teams as below; the catalog commit writes the team onto every request item and keeps the original group on the item as its source group. *Cloud Licensing / Account Operations Team* goes to the Service Desk as the commercial intake (Q6, amended by the owner), not to the cloud engineers.
+The 25 assignment groups of the request master fold onto the 13 teams as below; every request item carries the team its group folds onto and keeps the original group as its source group. *Cloud Licensing / Account Operations Team* goes to the Service Desk as the commercial intake (Q6, amended by the owner), not to the cloud engineers.
 
 | Assignment group | Team |
 |---|---|
@@ -370,7 +370,7 @@ The 25 assignment groups of the request master fold onto the 13 teams as below; 
 | 37 | Changes · ITSM Administration | Service Desk (`service_desk`) | change | 4 subs |
 | 38 | Changes · SAP Basis | SAP Basis Team (`sap`) | change | 11 subs |
 
-## Service request catalog (the catalog commit)
+## Service request catalog
 
 The 498 activities of the request master load as `catalog_items`, one per row, inserted when missing by key (the master id: `n_0001`, `m3_0333`) and never updated afterwards, so an administrator's edit survives every restart; a deleted item is tombstoned and never returns, deactivating keeps the row. Each item is grouped under its activity sub (Main › Sub) of the shared activity tree, carries the team its assignment group folds onto, the Customer approval workflow when the master says *Approval Required = Yes* (293 items; a missing or inactive workflow loads the item without approval and the seed log says so), the platform priority P3 (N9), its fulfilment class (N10) and, as metadata, the master id, the Child label (N14), the original assignment group (the *Source group* on the Catalog page) and the class. The nine platform workplace requests (`access_request`, `new_user`, ...) stay active and portal-visible under End User Computing › Workplace (Q22); a fresh database therefore holds 507 items.
 
@@ -492,12 +492,62 @@ The master's approval flags are the owner's content and load as given; the rows 
 | Deliverable with approval where siblings have none | VM-0451 | Vulnerability Management › Customer Lifecycle › Data Export › Customer Data Export | Yes | F3 |
 | Deliverable with approval where siblings have none | IA-0470 | ITSM Administration › Reports & Reviews › SLA › SLA Report | Yes | F2 |
 | Deliverable with approval where siblings have none | SB-0495 | SAP Basis › Reviews & Reports › Firefighter › Firefighter Log Report | Yes | F3 |
+| The one F4 row: 10 business days or an agreed date (Q9) | S-0388 | Security SOC › Investigation › Forensics › Forensic Investigation | Yes | F4 |
 
 Repeated activity names (17 names, 136 items) are kept: every list, picker and card shows the path, so "Compliance Report" reads as "Network › Firewall › Compliance Report".
 
 ## A note for reviewers on product names
 
-The data files name the owner's own products and platforms (Microsoft 365, AWS, Azure, GoAnywhere MFT, PRTG, Fortra) because the masters do. The repository rule "no model or vendor names" is the list of AI providers; the catalog data is not a violation of it.
+The data files name the owner's own products and platforms (Microsoft 365, AWS, Azure, GoAnywhere MFT, PRTG, Fortra, BitLocker, IIS) because the masters do. The repository rule "no model or vendor names in any file" is read as the names of AI models and AI vendors: the verification gate greps every changed file for those and nothing else, so a reviewer must not read the catalog data as a violation. Product names inside the loaded data are the owner's content and stay editable like every label.
+
+## The assistant on the tree and the Other loop
+
+Grady classifies a ticket in two steps so the prompt never carries the 1,470 leaves. The model sees the service areas and the categories offered to the ticket type (an incident: the masters' 14 areas and 80 catalogs plus the platform's AMC & Field Service root and its 8 categories, 15 and 88 on a fresh database, about 3,000 tokens) and returns one category key; the platform then chooses the incident type or activity inside that category by scoring the ticket's words against the leaf labels. When no leaf scores, the catalog's `Other` is proposed with the confidence capped at 60 and the rationale ending "No incident type matched; review the classification." (for a request or change: "No activity matched"); a scoring leaf always beats Other, and the word "other" alone never selects it. Triage on arrival auto-applies only at or above `ai.triage.auto_apply_confidence` (85 by default) and never a catalog's Other whatever the threshold, so an Other classification is only ever proposed, never applied without a person; on a ticket that already carries an incident type or activity no Other proposal is stored at all. On an upgraded installation the *Legacy classification* root and the categories under it are never offered to the model or chosen by the heuristic: people can still name them, a new ticket never lands on them. Without an AI provider the same rule runs on label tokens derived from the loaded tree, so the heuristic follows every edit an administrator makes.
+
+The 80 Other leaves are the taxonomy's feedback loop: the ticket list has a *Classified as Other* toggle (`/tickets?other=true`, under More, read back in the breadcrumb and kept by saved views), the Overview's *Open by type* panel shows "N open tickets classified as Other" as a door to that list with the same count, and the classify chip on the ticket, the new-ticket form and the triage strip mark an Other proposal in amber with the review sentence. A review report over the Other tickets is a follow-up (PRODUCT-REVIEW).
+
+Assistant lookups are capped and searchable: `list_options` returns at most 100 rows of a type, each with its parent and path, narrowed with `q` (a word of the key, label or description) or `parent` (the category whose subcategories, or the service area whose categories); `list_catalog_items` takes `q` over name and path (40 rows a page, with the total); a classification named by label that exists in several catalogs ("Performance Issue" 38 times, "Other" 80 times) is refused with up to 20 paths to choose from, and a miss lists at most 20 keys. The `sla_policy` tool prints every target in the units of the policy calendar and, per policy, the resolution each fulfilment class sets ("2 bd" on Standard 9x5, "2 days" on Gold 24x7).
+
+## Upgrading an installation: legacy classification and the remap command
+
+UAT starts on a fresh database, where nothing in this section applies. On an installation that started before the catalog masters became the defaults, the first start of the new version runs stamped upgrades once: the eight AMC categories move under *AMC & Field Service*, the nine workplace items under *End User Computing › Workplace*, the four shipped change templates and the stored integration rules point at the new catalogs, every legacy category or subcategory nothing references deactivates, and the ones tickets, services, scope lines, templates, rules or integrations still reference gather under a root *Legacy classification* so they stay reachable and readable in paths. Nothing is deleted and historical tickets keep their classification.
+
+Moving historical tickets onto the new tree rewrites their classification, so it is a command an administrator runs, never a side effect of a restart: `npm run db:remap-legacy -w apps/api` (from a source checkout; in the container `docker compose run --rm app remap-legacy`, the same entry bundled beside migrate and seed) prints, per table (tickets, services, scope items, catalog items, change templates, integrations), how many rows reference a legacy node, how many would move and how many cannot (a key without a target), and changes nothing; `npm run db:remap-legacy -w apps/api -- --apply` (`docker compose run --rm app remap-legacy --apply`) moves them through the two legacy maps (a legacy pair decides the catalog by its subcategory: `network/switch` becomes Network › Switch Incident › …), re-derives each moved ticket's domain from its new catalog so the SOC fence and the domain filter follow the classification (counted in the report), writes one audit row per changed record and one summary row (`catalog.legacy_remapped`), then settles the legacy rows: the ones nothing references any more deactivate and the Legacy classification root deactivates once it is empty. Run it with the API environment exported, after a backup, dry run first; a second run is harmless.
+
+## What the seed logs
+
+Every start logs one `catalog defaults:` line per keyed table with the number inserted; on a fresh database the numbers below are new, on every later start they read `0 new` and no stamp re-applies. The classification line counts the masters' rows only (the platform rows are seeded with the option lists).
+
+| Log line | On a fresh database |
+|---|---|
+| `catalog defaults: N classification options (N new): roots, categories, leaves from the masters` | 1,724 options: 24 roots, 233 categories, 1,467 leaves (+ 13 platform rows = 1,737 on the three lists) |
+| `catalog defaults: 3 calendars (N new), 4 SLA policies (N new)` | 3 calendars, 4 policies (Gold 24x7, Silver 24x7, Gold 9x5, Standard 9x5) |
+| `catalog defaults: 3 approval workflows (N new)` | 3 workflows (Customer approval, Service manager approval, CAB approval) |
+| `catalog defaults: 13 teams (N new)` | 13 teams |
+| `catalog defaults: 38 assignment rules (seeded once | already seeded)` | 38 rules, seeded once under the stamp `assignment_rules_v1` |
+| `catalog defaults: N request items (N new[, N deleted by an administrator and left out])` | 498 items (+ the nine platform workplace items seeded with the option lists) |
+| `catalog defaults: N standard-change candidate templates (N new, loaded inactive until the CAB activates them[, N deleted …])` | 107 templates (+ the four shipped templates) |
+
+## Flagged rows for the IT team
+
+Everything below is loaded as supplied (or, for the inactive copies, as the owner amended) and listed so the UAT team can confirm or change it in Administration. Each row set links to the table that lists the rows.
+
+| Row set | Rows | Where | Listed |
+|---|---|---|---|
+| Destructive Low-risk standard-change candidates (delete backup data, repositories, snapshots; upgrade the backup software), inactive in the demo too | 8 | Administration → Change templates | appendix C, *Flagged destructive* |
+| Low-risk candidates ready to activate (inactive on install, activated in the demo) | 33 | Administration → Change templates | appendix C, *Ready to activate* |
+| Medium-risk candidates loaded as proposals (approval required even when active) | 66 | Administration → Change templates (Show: Proposed) | appendix C |
+| F1 (4 business hours) request items that require approval | 5 | Catalog page, approval workflow per item | *Approval anomalies* |
+| Creations without approval | 6 | Catalog page | *Approval anomalies* |
+| Deliverables with approval whose sibling reports have none | 14 | Catalog page | *Approval anomalies* |
+| The one F4 row (10 business days or an agreed date) | 1 | Catalog page; the class on Option lists | *Approval anomalies* |
+| SD-WAN activities added in the owner's review (`Status = Added V1`; the only rows with a conditional commercial dependency; the SD-WAN software upgrade is Medium risk where the other device firmware upgrades are High) | 22 | Option lists → Subcategories, Network › SD-WAN | appendix E |
+| Commercial-first change activities routed to the Service Desk (Q24) | 28 | Assignment rules, *Changes · Commercial-first activities* | appendix D |
+| Child Category facet mis-assignments by keyword in the change master (the facet is a tag, never a level; the survey quoted 40, the rule flags 38) | 38 | Option lists → Subcategories (`metadata.facet`) | appendix F |
+| Duplicate catalogs loaded inactive (Q10) | 3 | Option lists → Categories, Include inactive | *Loaded inactive* |
+| Same leaf label in several catalogs of one area | 58 | Option lists → Subcategories | appendix B |
+| Other incident types, one per catalog | 80 | Tickets list, *Classified as Other*; the Overview count | appendix A |
+| Portal-hidden internal items (N16) | 30 | Catalog page, Portal pill | *Portal-hidden items* |
 
 ## Appendix A: the `Other` leaves
 
@@ -735,7 +785,7 @@ Every candidate loads as a `change_templates` row with `is_active = false` (Q11,
 | `chg_0508` | CHG-0508 | Public Cloud › AWS › Delete EBS Snapshot |
 | `chg_0530` | CHG-0530 | Public Cloud › Microsoft Azure › Delete Azure Snapshot |
 
-## Appendix D: commercial-first change activities (Q24: routed to the Service Desk by one rule in the teams commit)
+## Appendix D: commercial-first change activities (Q24: routed to the Service Desk by one rule)
 
 | Id | Path |
 |---|---|
@@ -767,3 +817,77 @@ Every candidate loads as a `change_templates` row with `is_active = false` (Q11,
 | CHG-0623 | Vulnerability Management › Scanner Platform › Activate or Update Licence |
 | CHG-0636 | ITSM Administration › Platform › Activate or Update Licence |
 | CHG-0660 | SAP Basis › System Administration › Activate or Update Licence |
+
+## Appendix E: the SD-WAN activities added in the review
+
+22 activities carry `Status = Added V1` in the change master (the review added the SD-WAN sub; their `Original S.No` is blank). They load like every other activity under Network › SD-WAN; the owner may want to add the rows the six other network device subs carry (licence activation, authentication, MFA, management access, logging) and to look at the Medium risk of the software upgrades.
+
+| Id | Path | Risk | Standard candidate | Commercial dependency |
+|---|---|---|---|---|
+| CHG-0680 | Network › SD-WAN › Deploy SD-WAN Edge | medium | conditional | conditional |
+| CHG-0681 | Network › SD-WAN › Modify SD-WAN Edge Configuration | medium | conditional | conditional |
+| CHG-0682 | Network › SD-WAN › Decommission SD-WAN Edge | high | no | conditional |
+| CHG-0683 | Network › SD-WAN › Configure Transport or TLOC | medium | conditional | conditional |
+| CHG-0684 | Network › SD-WAN › Modify Transport or TLOC | medium | conditional | conditional |
+| CHG-0685 | Network › SD-WAN › Modify Overlay Tunnel Configuration | medium | conditional | conditional |
+| CHG-0686 | Network › SD-WAN › Modify SD-WAN Routing | medium | conditional | conditional |
+| CHG-0687 | Network › SD-WAN › Modify Application-Aware Routing Policy | medium | conditional | conditional |
+| CHG-0688 | Network › SD-WAN › Modify Centralised Policy | medium | conditional | conditional |
+| CHG-0689 | Network › SD-WAN › Modify Localised Policy | medium | conditional | conditional |
+| CHG-0690 | Network › SD-WAN › Modify SLA Class | medium | conditional | conditional |
+| CHG-0691 | Network › SD-WAN › Modify SD-WAN QoS | medium | conditional | conditional |
+| CHG-0692 | Network › SD-WAN › Configure Direct Internet Access | medium | conditional | conditional |
+| CHG-0693 | Network › SD-WAN › Modify Underlay Configuration | medium | conditional | conditional |
+| CHG-0694 | Network › SD-WAN › Configure SD-WAN High Availability | medium | conditional | conditional |
+| CHG-0695 | Network › SD-WAN › SD-WAN Failover Test | high | conditional | conditional |
+| CHG-0696 | Network › SD-WAN › Upgrade SD-WAN Edge Software | medium | conditional | conditional |
+| CHG-0697 | Network › SD-WAN › Upgrade SD-WAN Controller Software | medium | conditional | conditional |
+| CHG-0698 | Network › SD-WAN › Rotate SD-WAN Certificates | medium | conditional | conditional |
+| CHG-0699 | Network › SD-WAN › Restore SD-WAN Configuration | medium | conditional | conditional |
+| CHG-0700 | Network › SD-WAN › SD-WAN Hardening | medium | conditional | conditional |
+| CHG-0701 | Network › SD-WAN › Mitigate SD-WAN Vulnerability | medium | conditional | conditional |
+
+## Appendix F: Child Category facet mis-assignments (RF-14)
+
+The change master's Child Category is a 14-value cross-cutting facet, loaded as a tag (`metadata.facet`, N12), never as a tree level or a routing input. The validation flags an activity whose name carries a keyword of one facet while the row carries another (the first keyword whose facet the row does not carry; 38 rows). Some are the keyword's own noise (an access point is not Access & Privilege; a decommissioned router is lifecycle, not routing); the rest are the owner's to fix in the master or to leave, since nothing in the product depends on the facet.
+
+| Id | Path | Facet in the master | Keyword suggests |
+|---|---|---|---|
+| CHG-0005 | Network › Firewall › Create NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0006 | Network › Firewall › Modify NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0007 | Network › Firewall › Delete NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0026 | Network › Firewall › Configure Geo-IP Restriction | Configuration & Platform | NAT & Addressing |
+| CHG-0031 | Network › Firewall › Configure Firewall HA | Policy, Rule & Security | HA, DR & Resilience |
+| CHG-0038 | Network › Firewall › Enable Firewall SNMP | Policy, Rule & Security | Monitoring, Logging & Integration |
+| CHG-0039 | Network › Firewall › Restore Firewall Configuration | Policy, Rule & Security | Backup, Restore & Recovery |
+| CHG-0041 | Network › Firewall › Schedule Firewall Reboot | Policy, Rule & Security | Maintenance & Housekeeping |
+| CHG-0060 | Network › Router › Configure Gateway Redundancy | Routing & Connectivity | HA, DR & Resilience |
+| CHG-0066 | Network › Router › Create NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0067 | Network › Router › Modify NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0068 | Network › Router › Delete NAT Rule | Policy, Rule & Security | NAT & Addressing |
+| CHG-0071 | Network › Router › Decommission Tunnel | Deployment & Lifecycle | Routing & Connectivity |
+| CHG-0085 | Network › Router › Enable Router SNMP | Routing & Connectivity | Monitoring, Logging & Integration |
+| CHG-0086 | Network › Router › Restore Router Configuration | Routing & Connectivity | Backup, Restore & Recovery |
+| CHG-0088 | Network › Router › Schedule Router Reboot | Routing & Connectivity | Maintenance & Housekeeping |
+| CHG-0090 | Network › Router › Deploy New Router | Deployment & Lifecycle | Routing & Connectivity |
+| CHG-0091 | Network › Router › Decommission Router | Deployment & Lifecycle | Routing & Connectivity |
+| CHG-0092 | Network › Router › Router Hardening | Routing & Connectivity | Policy, Rule & Security |
+| CHG-0110 | Network › Switch › Configure Gateway Redundancy | Routing & Connectivity | HA, DR & Resilience |
+| CHG-0151 | Network › Access Point › Deploy New Access Point | Deployment & Lifecycle | Access & Privilege |
+| CHG-0152 | Network › Access Point › Decommission Access Point | Deployment & Lifecycle | Access & Privilege |
+| CHG-0227 | Network › IDS & DDoS › Enable IDS and DDoS Monitoring | Policy, Rule & Security | Monitoring, Logging & Integration |
+| CHG-0258 | Server › OS Administration › Restart Service | Service & Application Administration | Maintenance & Housekeeping |
+| CHG-0264 | Server › OS Administration › Configure NTP | Configuration & Platform | NAT & Addressing |
+| CHG-0294 | Server › DNS & DHCP › Configure DHCP Failover | NAT & Addressing | HA, DR & Resilience |
+| CHG-0298 | Server › Web Server › Restart Web Service | Service & Application Administration | Maintenance & Housekeeping |
+| CHG-0318 | Virtualization › Virtual Machine › Migrate Across Cluster or Storage | Deployment & Lifecycle | HA, DR & Resilience |
+| CHG-0408 | Hardware › iLO & iDRAC › Enable Hardware Monitoring | HA, DR & Resilience | Monitoring, Logging & Integration |
+| CHG-0465 | Disaster Recovery › Drills › Schedule Non-disruptive Drill | Configuration & Platform | HA, DR & Resilience |
+| CHG-0466 | Disaster Recovery › Drills › Schedule Disruptive Drill | Configuration & Platform | HA, DR & Resilience |
+| CHG-0519 | Public Cloud › AWS › Mitigate AWS Finding | Configuration & Platform | Policy, Rule & Security |
+| CHG-0533 | Public Cloud › Microsoft Azure › Enable Azure Monitor Access | Monitoring, Logging & Integration | Access & Privilege |
+| CHG-0541 | Public Cloud › Microsoft Azure › Mitigate Azure Finding | Configuration & Platform | Policy, Rule & Security |
+| CHG-0549 | Microsoft 365 › Tenant & Security › Configure MFA Policy | Policy, Rule & Security | Certificates & Authentication |
+| CHG-0554 | Microsoft 365 › Tenant & Security › Mitigate Tenant Finding | Configuration & Platform | Policy, Rule & Security |
+| CHG-0562 | Managed File Transfer › Services & Security › Modify IP Allowlist | Configuration & Platform | NAT & Addressing |
+| CHG-0650 | SAP Basis › Patching & Upgrades › Apply Support Package | Configuration & Platform | Firmware, Patch & Upgrade |

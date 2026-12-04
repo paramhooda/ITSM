@@ -9,6 +9,9 @@ import { customerEntitlements, recordConsumption } from '@/modules/contracts/ent
 import { customerScope } from '@/modules/contracts/scope';
 import { slaCompliance, listPolicies, type ComplianceGroupBy } from '@/modules/sla/policies';
 import { resolutionCompliance } from '@/modules/sla/compliance';
+import { fulfilmentClassOf } from '@/modules/sla/engine';
+import { optionsOfType } from '@/modules/tickets/common';
+import { formatTarget, fulfilmentClassMinutes, fulfilmentWords } from '@/lib/calendar';
 import { custCond, socCond } from '@/modules/dashboards/common';
 import { toDay, addDays } from '@/modules/reports/dates';
 import { define } from './types';
@@ -211,7 +214,7 @@ export const CONTRACTS: ReturnType<typeof define>[] = [
   define({
     name: 'sla_policy',
     toolset: 'contracts',
-    description: 'SLA policies and their targets (response and resolution minutes per priority, calendar, pause statuses, where they are used). Portal users see the policies that apply to their contracts.',
+    description: 'SLA policies and their targets (response and resolution per priority in the units of the policy calendar, the request fulfilment classes and the resolution each sets under the policy, calendar, pause statuses, where they are used). Portal users see the policies that apply to their contracts.',
     inputSchema: z.object({ name: z.string().max(200).optional().describe('Policy name to narrow to') }),
     requires: ['contracts:read'],
     portal: ['portal:contracts'],
@@ -228,6 +231,19 @@ export const CONTRACTS: ReturnType<typeof define>[] = [
         const r = input.name.toLowerCase();
         items = items.filter((p) => p.name.toLowerCase().includes(r));
       }
+      // The request fulfilment classes (F1–F4): a request raised from a catalog item resolves on its item's class, printed here on each policy's request clock.
+      const classes = (await optionsOfType(ctx.tx, 'fulfilment_class')).map(fulfilmentClassOf).filter((c): c is NonNullable<typeof c> => !!c);
+      const requestTargets = (p: (typeof items)[number]) => {
+        const resolution = p.targets.find((t) => t.ticketType === 'request' && t.metric === 'resolution');
+        const calendarTime = !!(resolution?.calendarTime || p.calendarIs24x7);
+        const dayMinutes = calendarTime ? 1440 : p.dayMinutes;
+        return {
+          note: resolution
+            ? `A request raised from a catalog item resolves on the item's fulfilment class (hours plus days × the ${calendarTime ? '24-hour' : `${Math.round((dayMinutes / 60) * 10) / 10}-hour working`} day of this policy's request clock), not on the priority rows; a request without an item follows the policy's request resolution of ${formatTarget(resolution.minutes, dayMinutes, calendarTime)}.`
+            : 'This policy sets no request resolution target; a request raised from a catalog item still resolves on the item\'s fulfilment class.',
+          classes: classes.map((c) => ({ class: c.label, key: c.key, resolution: formatTarget(fulfilmentClassMinutes(c, dayMinutes), dayMinutes, calendarTime), words: fulfilmentWords(c, calendarTime), ...(c.agreedDate ? { agreedDate: true } : {}) })),
+        };
+      };
       return {
         items: items.slice(0, 20).map((p) => ({
           name: p.name,
@@ -239,6 +255,7 @@ export const CONTRACTS: ReturnType<typeof define>[] = [
           // The clock the minutes count on: "bh"/"bd" are business hours and days of the policy calendar, so a 1,620-minute P3 on a 9x5 policy is "3 bd", not 27 hours.
           clock: p.calendarIs24x7 || p.dayMinutes >= 1440 ? '24x7 calendar time' : `business hours, ${Math.round((p.dayMinutes / 60) * 10) / 10}-hour working day (bh = business hours, bd = business days)`,
           targets: p.targetSummary.map((t) => ({ priority: t.priorityLabel, response: t.responseText, resolution: t.resolutionText, responseMinutes: t.response, resolutionMinutes: t.resolution })),
+          requests: requestTargets(p),
           pauseStatuses: p.pauseStatuses.map((s) => s.label),
           ...(isCustomerUser(ctx) ? {} : { usage: p.usage, link: `/admin/sla/${p.id}` }),
         })),

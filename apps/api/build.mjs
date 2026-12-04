@@ -4,7 +4,7 @@ import { rmSync } from 'node:fs';
 rmSync('dist', { recursive: true, force: true });
 
 await build({
-  entryPoints: ['src/index.ts', 'src/worker.ts', 'src/migrate.ts', 'src/seed.ts'],
+  entryPoints: ['src/index.ts', 'src/worker.ts', 'src/migrate.ts', 'src/seed.ts', 'src/remap-legacy.ts'],
   outdir: 'dist',
   bundle: true,
   platform: 'node',

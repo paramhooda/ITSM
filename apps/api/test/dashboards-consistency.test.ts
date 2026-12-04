@@ -607,6 +607,8 @@ describe('dashboard numbers reproduce on the list they open', () => {
           row('desk.kpis.atRisk', k.atRisk!, { ...base, sla: 'at_risk' }),
           row('desk.kpis.unassigned', k.unassigned!, { ...base, assignee: 'unassigned' }),
           row('desk.kpis.major', k.major!, { ...base, isMajor: true }),
+          // The Other count line: open tickets whose leaf is a catalog's Other, a door to the list's "Classified as Other" chip.
+          row('desk.kpis.other', k.other!, { ...base, other: true }),
           row('desk.kpis.openedInPeriod', k.openedInPeriod!, { customerId, status: 'any', ...period(d) }),
           row('desk.kpis.resolvedInPeriod', k.resolvedInPeriod!, { customerId, status: 'any', ...resolvedIn(d) }),
           row('desk.kpis.openedToday', k.openedToday!, { customerId, status: 'any', createdFrom: toDay(new Date()) }),

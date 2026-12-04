@@ -1,8 +1,16 @@
 /**
  * Unit tests for the assistant's guard helpers: untrusted-content wrapping,
- * secret scrubbing and settings parsing. No database.
+ * secret scrubbing and settings parsing (no database), and the one database
+ * guard on the option resolver: its error messages never list more than 20
+ * keys or paths of the 1,470-leaf tree.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { withSystem, closeDb, schema } from '../src/db/client';
+import { runAs } from '../src/core/context';
+import { loadPrincipal } from '../src/core/principal';
+import { config } from '../src/config';
+import { resolveOption } from '../src/modules/ai/helpers';
 import { sanitizeText, wrapUntrusted, stripMarkers, UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../src/modules/ai/untrusted';
 import { redactKeys, scrubResult, compactForTrace, inputHash } from '../src/modules/ai/redact';
 import { parseAiSettings, DEFAULT_AI_SETTINGS, featureEnabled, assertAssistantEnabled } from '../src/modules/ai/guards';
@@ -87,5 +95,34 @@ describe('settings', () => {
     expect(wa.disabledFeatures).toEqual(['whatsapp_assistant']);
     expect(featureEnabled(wa, 'whatsapp_assistant')).toBe(false);
     expect(featureEnabled(DEFAULT_AI_SETTINGS, 'whatsapp_assistant')).toBe(true);
+  });
+});
+
+describe('resolveOption on the loaded tree (database)', () => {
+  afterAll(async () => {
+    await closeDb();
+  });
+
+  it('lists at most 20 keys on a miss and at most 20 paths on an ambiguous label, and points at list_options', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const principal = (await loadPrincipal(adm.id))!;
+    const run = <T>(fn: Parameters<typeof runAs<T>>[2]) => runAs(principal, { requestId: 'test-ai-guards' }, fn);
+    const failure = (p: Promise<unknown>): Promise<string> => p.then(() => 'resolved without an error', (e: Error) => e.message);
+    const miss = await failure(run((ctx) => resolveOption(ctx, 'ticket_subcategory', `no-such-leaf-${Date.now()}`)));
+    expect(miss).toMatch(/^Unknown ticket subcategory /);
+    const listed = miss.slice(miss.indexOf('Valid values: ') + 'Valid values: '.length).split(' and ')[0]!.split(', ');
+    expect(listed.length).toBeLessThanOrEqual(20);
+    expect(miss).toMatch(/and \d+ more; use list_options to browse the list$/);
+    // "Other" exists under 80 catalogs: ambiguous without a parent, named as paths, 20 at most.
+    const ambiguous = await failure(run((ctx) => resolveOption(ctx, 'ticket_subcategory', 'Other', { ticketType: 'incident' })));
+    expect(ambiguous).toMatch(/^Ticket subcategory "Other" is ambiguous: /);
+    expect(ambiguous.match(/›/g)!.length).toBeLessThanOrEqual(40);
+    expect(ambiguous.split(', ').length).toBeLessThanOrEqual(21);
+    expect(ambiguous).toMatch(/and \d+ more\. Ask the user which one they mean, or give the parent\.$/);
+    // With the parent the same label resolves to one leaf.
+    const [firewall] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(eq(schema.configOptions.key, 'network__firewall_incident')).limit(1));
+    const other = await run((ctx) => resolveOption(ctx, 'ticket_subcategory', 'Other', { parentId: firewall.id }));
+    expect(other?.parentId).toBe(firewall.id);
+    expect((other?.metadata as { other?: boolean }).other).toBe(true);
   });
 });

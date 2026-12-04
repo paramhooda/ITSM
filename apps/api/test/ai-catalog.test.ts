@@ -209,6 +209,49 @@ describe('prompt builder', () => {
   });
 });
 
+describe('list_options on the classification tree', () => {
+  it('q narrows the 1,470 leaves to a page of at most 100 rows with their parents and paths; parent lists one node\'s children', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const principal = (await loadPrincipal(adm.id))!;
+    const tool = ALL_TOOLS.find((t) => t.name === 'list_options')!;
+    expect(tool.inputSchema.safeParse({ type: 'ticket_subcategory', q: 'firewall', parent: 'Firewall Incident' }).success).toBe(true);
+    type Row = { key: string; label: string; parent?: string | null; parentLabel?: string | null; path?: string };
+    type Out = { type: string; total: number; truncated?: boolean; note?: string; parent?: { key: string; label: string }; items: Row[] };
+    const run = (input: Record<string, unknown>) => runAs(principal, { requestId: 'test-ai-options' }, (ctx) => tool.run(ctx as never, input)) as Promise<Out>;
+    // The whole leaf list is capped and says so.
+    const all = await run({ type: 'ticket_subcategory' });
+    expect(all.items).toHaveLength(100);
+    expect(all.total).toBeGreaterThan(1400);
+    expect(all.truncated).toBe(true);
+    expect(all.note).toMatch(/Narrow with q or parent/);
+    // q: every firewall leaf, each with its parent catalog and its path.
+    const fw = await run({ type: 'ticket_subcategory', q: 'firewall' });
+    expect(fw.items.length).toBeGreaterThan(0);
+    expect(fw.items.length).toBeLessThanOrEqual(100);
+    expect(fw.total).toBe(fw.items.length);
+    for (const i of fw.items) {
+      expect(i.parent, i.key).toBeTruthy();
+      expect(i.parentLabel, i.key).toBeTruthy();
+      expect(i.path, i.key).toMatch(/ › .+ › /);
+    }
+    expect(fw.items.some((i) => i.key === 'inc_0072' && i.label === 'Firewall Down' && i.parent === 'network__firewall_incident' && i.path === 'Network › Firewall Incident › Firewall Down')).toBe(true);
+    // parent: the leaves of one catalog, by the parent's label; "Other" is among them and sorted last.
+    const under = await run({ type: 'ticket_subcategory', parent: 'Firewall Incident' });
+    expect(under.parent).toEqual({ key: 'network__firewall_incident', label: 'Firewall Incident' });
+    expect(under.items.every((i) => i.parent === 'network__firewall_incident')).toBe(true);
+    expect(under.items.length).toBeGreaterThan(5);
+    expect(under.items[under.items.length - 1]!.label).toBe('Other');
+    // parent and q together; a root's categories through the same parameter.
+    const down = await run({ type: 'ticket_subcategory', parent: 'network__firewall_incident', q: 'down' });
+    expect(down.items.map((i) => i.key)).toContain('inc_0072');
+    const cats = await run({ type: 'ticket_category', parent: 'Network' });
+    expect(cats.items.every((i) => i.parent === 'network')).toBe(true);
+    expect(cats.items.some((i) => i.key === 'network__firewall_incident')).toBe(true);
+    // An option list without a parent list refuses the parameter instead of returning nothing.
+    await expect(run({ type: 'ticket_priority', parent: 'x' })).rejects.toThrow(/no parent list/);
+  });
+});
+
 describe('list_catalog_items on the loaded request catalog', () => {
   afterAll(async () => {
     await closeDb();

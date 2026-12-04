@@ -507,6 +507,21 @@ assert(standardCandidates.filter((c) => c.risk === 'low' && !c.destructive).leng
 for (const id of R.DESTRUCTIVE_LOW_RISK_CANDIDATES) assert(standardCandidates.some((c) => c.id === id && c.risk === 'low'), `${id} is not a Low-risk candidate`);
 const commercialFirst = chgLeaves.filter((l) => l.metadata.processRoute === 'commercial_first').map((l) => ({ id: l.metadata.sourceId, key: l.key, path: chgPath(l) }));
 assert(commercialFirst.length === 28, `expected 28 commercial-first activities, got ${commercialFirst.length}`);
+// RF-14: facet mis-assignments by keyword (the facet is a tag, N12; the list is for the IT team's data-fix list).
+const facetMisassignments = chgLeaves.flatMap((l) => {
+  // The survey's rule: the first keyword whose facet the row does not carry flags it (a row may satisfy an earlier keyword's facet and still be flagged by a later one).
+  const rule = R.FACET_CHECKS.find(([re, facet]) => re.test(l.label) && facet !== l.metadata.facet);
+  return rule ? [{ id: l.metadata.sourceId, key: l.key, path: chgPath(l), facet: l.metadata.facet, expected: rule[1] }] : [];
+});
+assert(facetMisassignments.length === 38, `expected 38 facet mis-assignments by keyword (the survey rounded them to 40), got ${facetMisassignments.length}`);
+// The 22 SD-WAN activities the review added (`Status = Added V1`), the only rows with `Commercial Dependency = Conditional`.
+const sdwanIds = new Set(chgFile.rows.filter((r) => r.Status === R.SDWAN_ADDED_STATUS).map((r) => r['Change ID']));
+const sdwanAdditions = chgLeaves.filter((l) => sdwanIds.has(l.metadata.sourceId)).map((l) => ({ id: l.metadata.sourceId, key: l.key, path: chgPath(l), risk: l.metadata.risk, standardCandidate: l.metadata.standardCandidate, commercialDependency: l.metadata.commercialDependency }));
+assert(sdwanAdditions.length === 22, `expected 22 SD-WAN additions, got ${sdwanAdditions.length}`);
+assert(sdwanAdditions.every((s) => s.path.startsWith('Network › SD-WAN › ')), 'the SD-WAN additions are not all under Network › SD-WAN');
+// The one F4 (10 business days / agreed date) request item (Q9).
+const f4Items = requestItems.filter((x) => x.metadata.fulfilmentClass === 'F4').map((x) => ({ id: x.metadata.sourceId, key: x.key, path: `${x.description} › ${x.name}`, approval: x.approval ? 'Yes' : 'No' }));
+assert(f4Items.length === 1, `expected one F4 request item, got ${f4Items.length}`);
 
 const platformAdded = [
   { type: 'ticket_service_area', key: 'amc_field', label: 'AMC & Field Service', why: 'root for the eight AMC categories the field module raises preventive-maintenance requests under (pm.ticket_category_key)' },
@@ -562,7 +577,7 @@ const report = {
       assignmentGroups: Object.fromEntries([...requestGroups].sort((a, b) => b[1] - a[1])),
       approvalAnomalies: Object.values(approvalAnomalies).reduce((n, list) => n + list.length, 0),
     },
-    change: { standardCandidates: standardCandidates.length, lowRiskCandidates: standardCandidates.filter((c) => c.risk === 'low').length, mediumRiskCandidates: standardCandidates.filter((c) => c.risk === 'medium').length, destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES.length, commercialFirst: commercialFirst.length, sdwanAdditions: chgFile.rows.filter((r) => r.Status === 'Added V1').length },
+    change: { standardCandidates: standardCandidates.length, lowRiskCandidates: standardCandidates.filter((c) => c.risk === 'low').length, mediumRiskCandidates: standardCandidates.filter((c) => c.risk === 'medium').length, destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES.length, commercialFirst: commercialFirst.length, sdwanAdditions: sdwanAdditions.length, facetMisassignments: facetMisassignments.length },
   },
   roots: rootRows.map((r) => ({ key: r.key, label: r.label, domain: r.domain, appliesTo: r.appliesTo, source: r.metadata.source, sourceNames: r.metadata.sourceNames })),
   mergedRoots: rootRows.filter((r) => r.metadata.source === 'both').map((r) => ({ key: r.key, label: r.label, sourceNames: r.metadata.sourceNames, synonym: r.metadata.sourceNames.length > 1 })),
@@ -588,6 +603,8 @@ const report = {
     destructiveLowRisk: standardCandidates.filter((c) => c.destructive).map((c) => c.key),
     readyToActivate: standardCandidates.filter((c) => c.risk === 'low' && !c.destructive).map((c) => c.key),
   },
+  // The flagged rows the report lists for the IT team (RF-10, RF-14, data-validation 2.4 and 5): loaded as supplied, never changed by the platform.
+  flagged: { facetMisassignments, sdwanAdditions, f4Items },
   request: {
     portalHidden: portalHidden.map((key) => {
       const x = requestItems.find((i) => i.key === key);

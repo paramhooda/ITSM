@@ -131,7 +131,8 @@
       "mediumRiskCandidates": 66,
       "destructiveLowRisk": 8,
       "commercialFirst": 28,
-      "sdwanAdditions": 22
+      "sdwanAdditions": 22,
+      "facetMisassignments": 38
     }
   },
   "roots": [
@@ -2957,6 +2958,462 @@
       "chg_0529",
       "chg_0535",
       "chg_0647"
+    ]
+  },
+  "flagged": {
+    "facetMisassignments": [
+      {
+        "id": "CHG-0005",
+        "key": "chg_0005",
+        "path": "Network › Firewall › Create NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0006",
+        "key": "chg_0006",
+        "path": "Network › Firewall › Modify NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0007",
+        "key": "chg_0007",
+        "path": "Network › Firewall › Delete NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0026",
+        "key": "chg_0026",
+        "path": "Network › Firewall › Configure Geo-IP Restriction",
+        "facet": "Configuration & Platform",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0031",
+        "key": "chg_0031",
+        "path": "Network › Firewall › Configure Firewall HA",
+        "facet": "Policy, Rule & Security",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0038",
+        "key": "chg_0038",
+        "path": "Network › Firewall › Enable Firewall SNMP",
+        "facet": "Policy, Rule & Security",
+        "expected": "Monitoring, Logging & Integration"
+      },
+      {
+        "id": "CHG-0039",
+        "key": "chg_0039",
+        "path": "Network › Firewall › Restore Firewall Configuration",
+        "facet": "Policy, Rule & Security",
+        "expected": "Backup, Restore & Recovery"
+      },
+      {
+        "id": "CHG-0041",
+        "key": "chg_0041",
+        "path": "Network › Firewall › Schedule Firewall Reboot",
+        "facet": "Policy, Rule & Security",
+        "expected": "Maintenance & Housekeeping"
+      },
+      {
+        "id": "CHG-0060",
+        "key": "chg_0060",
+        "path": "Network › Router › Configure Gateway Redundancy",
+        "facet": "Routing & Connectivity",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0066",
+        "key": "chg_0066",
+        "path": "Network › Router › Create NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0067",
+        "key": "chg_0067",
+        "path": "Network › Router › Modify NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0068",
+        "key": "chg_0068",
+        "path": "Network › Router › Delete NAT Rule",
+        "facet": "Policy, Rule & Security",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0071",
+        "key": "chg_0071",
+        "path": "Network › Router › Decommission Tunnel",
+        "facet": "Deployment & Lifecycle",
+        "expected": "Routing & Connectivity"
+      },
+      {
+        "id": "CHG-0085",
+        "key": "chg_0085",
+        "path": "Network › Router › Enable Router SNMP",
+        "facet": "Routing & Connectivity",
+        "expected": "Monitoring, Logging & Integration"
+      },
+      {
+        "id": "CHG-0086",
+        "key": "chg_0086",
+        "path": "Network › Router › Restore Router Configuration",
+        "facet": "Routing & Connectivity",
+        "expected": "Backup, Restore & Recovery"
+      },
+      {
+        "id": "CHG-0088",
+        "key": "chg_0088",
+        "path": "Network › Router › Schedule Router Reboot",
+        "facet": "Routing & Connectivity",
+        "expected": "Maintenance & Housekeeping"
+      },
+      {
+        "id": "CHG-0090",
+        "key": "chg_0090",
+        "path": "Network › Router › Deploy New Router",
+        "facet": "Deployment & Lifecycle",
+        "expected": "Routing & Connectivity"
+      },
+      {
+        "id": "CHG-0091",
+        "key": "chg_0091",
+        "path": "Network › Router › Decommission Router",
+        "facet": "Deployment & Lifecycle",
+        "expected": "Routing & Connectivity"
+      },
+      {
+        "id": "CHG-0092",
+        "key": "chg_0092",
+        "path": "Network › Router › Router Hardening",
+        "facet": "Routing & Connectivity",
+        "expected": "Policy, Rule & Security"
+      },
+      {
+        "id": "CHG-0110",
+        "key": "chg_0110",
+        "path": "Network › Switch › Configure Gateway Redundancy",
+        "facet": "Routing & Connectivity",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0151",
+        "key": "chg_0151",
+        "path": "Network › Access Point › Deploy New Access Point",
+        "facet": "Deployment & Lifecycle",
+        "expected": "Access & Privilege"
+      },
+      {
+        "id": "CHG-0152",
+        "key": "chg_0152",
+        "path": "Network › Access Point › Decommission Access Point",
+        "facet": "Deployment & Lifecycle",
+        "expected": "Access & Privilege"
+      },
+      {
+        "id": "CHG-0227",
+        "key": "chg_0227",
+        "path": "Network › IDS & DDoS › Enable IDS and DDoS Monitoring",
+        "facet": "Policy, Rule & Security",
+        "expected": "Monitoring, Logging & Integration"
+      },
+      {
+        "id": "CHG-0258",
+        "key": "chg_0258",
+        "path": "Server › OS Administration › Restart Service",
+        "facet": "Service & Application Administration",
+        "expected": "Maintenance & Housekeeping"
+      },
+      {
+        "id": "CHG-0264",
+        "key": "chg_0264",
+        "path": "Server › OS Administration › Configure NTP",
+        "facet": "Configuration & Platform",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0294",
+        "key": "chg_0294",
+        "path": "Server › DNS & DHCP › Configure DHCP Failover",
+        "facet": "NAT & Addressing",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0298",
+        "key": "chg_0298",
+        "path": "Server › Web Server › Restart Web Service",
+        "facet": "Service & Application Administration",
+        "expected": "Maintenance & Housekeeping"
+      },
+      {
+        "id": "CHG-0318",
+        "key": "chg_0318",
+        "path": "Virtualization › Virtual Machine › Migrate Across Cluster or Storage",
+        "facet": "Deployment & Lifecycle",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0408",
+        "key": "chg_0408",
+        "path": "Hardware › iLO & iDRAC › Enable Hardware Monitoring",
+        "facet": "HA, DR & Resilience",
+        "expected": "Monitoring, Logging & Integration"
+      },
+      {
+        "id": "CHG-0465",
+        "key": "chg_0465",
+        "path": "Disaster Recovery › Drills › Schedule Non-disruptive Drill",
+        "facet": "Configuration & Platform",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0466",
+        "key": "chg_0466",
+        "path": "Disaster Recovery › Drills › Schedule Disruptive Drill",
+        "facet": "Configuration & Platform",
+        "expected": "HA, DR & Resilience"
+      },
+      {
+        "id": "CHG-0519",
+        "key": "chg_0519",
+        "path": "Public Cloud › AWS › Mitigate AWS Finding",
+        "facet": "Configuration & Platform",
+        "expected": "Policy, Rule & Security"
+      },
+      {
+        "id": "CHG-0533",
+        "key": "chg_0533",
+        "path": "Public Cloud › Microsoft Azure › Enable Azure Monitor Access",
+        "facet": "Monitoring, Logging & Integration",
+        "expected": "Access & Privilege"
+      },
+      {
+        "id": "CHG-0541",
+        "key": "chg_0541",
+        "path": "Public Cloud › Microsoft Azure › Mitigate Azure Finding",
+        "facet": "Configuration & Platform",
+        "expected": "Policy, Rule & Security"
+      },
+      {
+        "id": "CHG-0549",
+        "key": "chg_0549",
+        "path": "Microsoft 365 › Tenant & Security › Configure MFA Policy",
+        "facet": "Policy, Rule & Security",
+        "expected": "Certificates & Authentication"
+      },
+      {
+        "id": "CHG-0554",
+        "key": "chg_0554",
+        "path": "Microsoft 365 › Tenant & Security › Mitigate Tenant Finding",
+        "facet": "Configuration & Platform",
+        "expected": "Policy, Rule & Security"
+      },
+      {
+        "id": "CHG-0562",
+        "key": "chg_0562",
+        "path": "Managed File Transfer › Services & Security › Modify IP Allowlist",
+        "facet": "Configuration & Platform",
+        "expected": "NAT & Addressing"
+      },
+      {
+        "id": "CHG-0650",
+        "key": "chg_0650",
+        "path": "SAP Basis › Patching & Upgrades › Apply Support Package",
+        "facet": "Configuration & Platform",
+        "expected": "Firmware, Patch & Upgrade"
+      }
+    ],
+    "sdwanAdditions": [
+      {
+        "id": "CHG-0680",
+        "key": "chg_0680",
+        "path": "Network › SD-WAN › Deploy SD-WAN Edge",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0681",
+        "key": "chg_0681",
+        "path": "Network › SD-WAN › Modify SD-WAN Edge Configuration",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0682",
+        "key": "chg_0682",
+        "path": "Network › SD-WAN › Decommission SD-WAN Edge",
+        "risk": "high",
+        "standardCandidate": "no",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0683",
+        "key": "chg_0683",
+        "path": "Network › SD-WAN › Configure Transport or TLOC",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0684",
+        "key": "chg_0684",
+        "path": "Network › SD-WAN › Modify Transport or TLOC",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0685",
+        "key": "chg_0685",
+        "path": "Network › SD-WAN › Modify Overlay Tunnel Configuration",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0686",
+        "key": "chg_0686",
+        "path": "Network › SD-WAN › Modify SD-WAN Routing",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0687",
+        "key": "chg_0687",
+        "path": "Network › SD-WAN › Modify Application-Aware Routing Policy",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0688",
+        "key": "chg_0688",
+        "path": "Network › SD-WAN › Modify Centralised Policy",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0689",
+        "key": "chg_0689",
+        "path": "Network › SD-WAN › Modify Localised Policy",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0690",
+        "key": "chg_0690",
+        "path": "Network › SD-WAN › Modify SLA Class",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0691",
+        "key": "chg_0691",
+        "path": "Network › SD-WAN › Modify SD-WAN QoS",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0692",
+        "key": "chg_0692",
+        "path": "Network › SD-WAN › Configure Direct Internet Access",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0693",
+        "key": "chg_0693",
+        "path": "Network › SD-WAN › Modify Underlay Configuration",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0694",
+        "key": "chg_0694",
+        "path": "Network › SD-WAN › Configure SD-WAN High Availability",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0695",
+        "key": "chg_0695",
+        "path": "Network › SD-WAN › SD-WAN Failover Test",
+        "risk": "high",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0696",
+        "key": "chg_0696",
+        "path": "Network › SD-WAN › Upgrade SD-WAN Edge Software",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0697",
+        "key": "chg_0697",
+        "path": "Network › SD-WAN › Upgrade SD-WAN Controller Software",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0698",
+        "key": "chg_0698",
+        "path": "Network › SD-WAN › Rotate SD-WAN Certificates",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0699",
+        "key": "chg_0699",
+        "path": "Network › SD-WAN › Restore SD-WAN Configuration",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0700",
+        "key": "chg_0700",
+        "path": "Network › SD-WAN › SD-WAN Hardening",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      },
+      {
+        "id": "CHG-0701",
+        "key": "chg_0701",
+        "path": "Network › SD-WAN › Mitigate SD-WAN Vulnerability",
+        "risk": "medium",
+        "standardCandidate": "conditional",
+        "commercialDependency": "conditional"
+      }
+    ],
+    "f4Items": [
+      {
+        "id": "S-0388",
+        "key": "s_0388",
+        "path": "Security SOC › Investigation › Forensics › Forensic Investigation",
+        "approval": "Yes"
+      }
     ]
   },
   "request": {

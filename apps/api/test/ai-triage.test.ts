@@ -122,10 +122,61 @@ describe('the heuristic on the loaded tree (no provider)', () => {
     expect(backup.heuristic.subcategoryKey).toBeTruthy();
     expect(backup.heuristic.labels.subcategory).toBe('Backup Job Failure');
     expect(backup.heuristic.confidence).toBeGreaterThanOrEqual(50);
-    // The per-catalog "Other" is never the heuristic's pick, even when the text says "other".
+    // The per-catalog "Other" is the leaf only when no incident type scores: then it is flagged, capped at 60 and carries the review sentence; the word "other" alone never selects it.
     const other = await gather(`Other firewall problem ${S}`, 'Something else is wrong with the firewall, not sure what.');
     expect(other.heuristic.categoryKey).toBe('network__firewall_incident');
-    expect(other.heuristic.labels.subcategory).not.toBe('Other');
+    expect(other.heuristic.labels.subcategory).toBe('Other');
+    expect(other.heuristic.other).toBe(true);
+    expect(other.heuristic.confidence).toBeLessThanOrEqual(sug.OTHER_CONFIDENCE_CAP);
+    expect(other.heuristic.rationale).toContain('No incident type matched; review the classification.');
+    // A scoring leaf always wins over Other, whatever the text says.
+    const down = await gather(`Other: firewall down ${S}`, 'The firewall is down and unreachable.');
+    expect(down.heuristic.labels.subcategory).toBe('Firewall Down');
+    expect(down.heuristic.other).toBe(false);
+    // Half of a leaf's distinctive words is a match ("send" reaches Email Send Issue from a title alone), capped so triage proposes rather than applies it.
+    const send = await gather(`Exchange users cannot send mail since 9am ${S}`, '');
+    expect(send.heuristic.categoryKey).toBe('microsoft_365__exchange_online_incident');
+    expect(send.heuristic.labels.subcategory).toBe('Email Send Issue');
+    expect(send.heuristic.other).toBe(false);
+    expect(send.heuristic.confidence).toBeLessThanOrEqual(sug.PARTIAL_LEAF_CONFIDENCE_CAP);
+  });
+
+  it('prefers a leaf with a distinctive word over the catalog\'s generic leaf, which stands in only when nothing else matches', async () => {
+    // "Access Issue" under Azure Identity & Access Incident repeats its parents' words: it must not beat Conditional Access Issue or Privileged Access Issue.
+    const conditional = await gather(`Conditional access policy is blocking users from signing in to Azure ${S}`, '');
+    expect(conditional.heuristic.labels.path).toBe('Azure Cloud › Azure Identity & Access Incident › Conditional Access Issue');
+    const privileged = await gather(`Privileged access to the Azure subscription stopped working for the admins ${S}`, '');
+    expect(privileged.heuristic.labels.path).toBe('Azure Cloud › Azure Identity & Access Incident › Privileged Access Issue');
+    // With nothing more specific in the words, the generic leaf is proposed (a half match, capped so triage never applies it) rather than Other.
+    const rack = await gather(`We need more rack space in the cage ${S}`, '');
+    expect(rack.heuristic.labels.path).toBe('DC & Colocation › Rack & Space Incident › Rack Space Issue');
+    expect(rack.heuristic.other).toBe(false);
+    expect(rack.heuristic.confidence).toBeLessThanOrEqual(sug.PARTIAL_LEAF_CONFIDENCE_CAP);
+  });
+
+  it('never proposes the Legacy classification root or a category under it on an upgraded installation', async () => {
+    // The upgrade's situation (seed/catalog/legacy.ts): a referenced legacy category, active and offered to every type, gathered under the `legacy` root.
+    const built = await withSystem(async (tx) => {
+      const [root] = await tx.insert(schema.configOptions).values({ type: 'ticket_service_area', key: 'legacy', label: 'Legacy classification', domain: 'general', sortOrder: 9990, isSystem: true, appliesTo: ['incident', 'problem'], metadata: { source: 'platform' } }).onConflictDoNothing().returning();
+      const rootId = root?.id ?? (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_service_area'), eq(schema.configOptions.key, 'legacy'))))[0]!.id;
+      await tx.update(schema.configOptions).set({ isActive: true }).where(eq(schema.configOptions.id, rootId));
+      const [cat] = await tx.insert(schema.configOptions).values({ type: 'ticket_category', key: `legacy_widget_${S}`, label: 'Widget Outage', parentId: rootId, domain: 'noc', isSystem: true, appliesTo: [] }).returning();
+      return { rootId, cat: cat!, createdRoot: !!root };
+    });
+    try {
+      // Words that only the legacy category's label carries: without the exclusion it would win outright.
+      const g = await gather(`Widget outage at the branch ${S}`, 'The widget is in outage since 08:00.');
+      expect(g.options.roots.some((r) => r.key === 'legacy')).toBe(false);
+      expect(g.options.categories.some((c) => c.key === built.cat.key)).toBe(false);
+      expect(g.cats.some((c) => c.id === built.cat.id)).toBe(false);
+      expect(g.heuristic.categoryKey).not.toBe(built.cat.key);
+      expect(g.heuristic.labels.root).not.toBe('Legacy classification');
+    } finally {
+      await withSystem(async (tx) => {
+        await tx.delete(schema.configOptions).where(eq(schema.configOptions.id, built.cat.id));
+        if (built.createdRoot) await tx.delete(schema.configOptions).where(eq(schema.configOptions.id, built.rootId));
+      });
+    }
   });
 
   it('slices the options by ticket type: a change sees the activity subs, an incident the catalogs', async () => {
@@ -138,10 +189,90 @@ describe('the heuristic on the loaded tree (no provider)', () => {
     expect(incident.heuristic.categoryKey).toBe('network__firewall_incident');
     expect(incident.heuristic.labels.subcategory).toBe('Firewall Down');
     expect(incident.cats.some((c) => c.key === 'network__firewall')).toBe(false);
-    // The model sees leaves for the likeliest categories only, never the whole tree.
-    const withLeaves = incident.options.categories.filter((c) => (c as { subcategories?: unknown[] }).subcategories);
-    expect(withLeaves.length).toBeLessThanOrEqual(10);
-    expect(withLeaves.some((c) => c.key === 'network__firewall_incident')).toBe(true);
+    // Two-step: the model sees the roots and the categories of the slice and never a leaf.
+    expect(incident.options.roots.length).toBeGreaterThanOrEqual(10);
+    expect(incident.options.roots.some((r) => r.key === 'network')).toBe(true);
+    expect(incident.options.roots.some((r) => r.key === 'legacy')).toBe(false);
+    expect(incident.options.categories.length).toBeGreaterThanOrEqual(80);
+    expect(incident.options.categories.every((c) => !('subcategories' in c))).toBe(true);
+    expect(JSON.stringify(incident.options)).not.toContain('inc_0072');
+    expect(change.options.categories.every((c) => !('subcategories' in c))).toBe(true);
+  });
+});
+
+describe('the two-step classification with a provider', () => {
+  const FIREWALL_CATALOG = 'network__firewall_incident';
+  /** A provider that names a category only (as the prompt asks) with the given confidence, whatever the ticket says. */
+  const categoryOnly = (categoryKey: string, confidence: number, subcategoryKey: string | null = null): AiProvider => ({
+    name: 'fake',
+    model: 'fake-1',
+    chat: async () => json({ categoryKey, subcategoryKey, impactKey: 'medium', urgencyKey: 'medium', priorityKey: null, confidence, rationale: 'The ticket is about the firewall' }),
+  });
+  const classify = (title: string, description: string) => asAdmin((ctx) => sug.classifyDraft(ctx, { title, description, type: 'incident' }));
+
+  it('chooses the leaf inside the model\'s category by label scoring', async () => {
+    ai.setProviderForTests(categoryOnly(FIREWALL_CATALOG, 91));
+    try {
+      const r = await classify(`Firewall down at the branch ${S}`, 'The HQ firewall is down since 08:00, nothing passes.');
+      expect(r.aiGenerated).toBe(true);
+      expect(r.categoryKey).toBe(FIREWALL_CATALOG);
+      expect(r.labels.subcategory).toBe('Firewall Down');
+      expect(r.other).toBe(false);
+      expect(r.confidence).toBe(91);
+      expect(r.labels.path).toBe('Network › Firewall Incident › Firewall Down');
+      expect(r.rationale).not.toContain('review the classification');
+    } finally {
+      ai.setProviderForTests(null);
+    }
+  });
+
+  it('accepts a half-matched leaf inside the model\'s category and caps the confidence below the auto-apply default', async () => {
+    ai.setProviderForTests(categoryOnly('microsoft_365__exchange_online_incident', 95));
+    try {
+      const r = await classify(`Exchange users cannot send mail since 9am ${S}`, '');
+      expect(r.labels.path).toBe('Microsoft 365 › Exchange Online Incident › Email Send Issue');
+      expect(r.other).toBe(false);
+      expect(r.confidence).toBe(sug.PARTIAL_LEAF_CONFIDENCE_CAP);
+      expect(r.rationale).not.toContain('review the classification');
+    } finally {
+      ai.setProviderForTests(null);
+    }
+  });
+
+  it('proposes the catalog\'s Other only when no leaf matches, capped at 60 with the review sentence', async () => {
+    ai.setProviderForTests(categoryOnly(FIREWALL_CATALOG, 95));
+    try {
+      const r = await classify(`Something odd ${S}`, 'Not sure what is going on, the appliance behaves strangely.');
+      expect(r.categoryKey).toBe(FIREWALL_CATALOG);
+      expect(r.labels.subcategory).toBe('Other');
+      expect(r.other).toBe(true);
+      expect(r.confidence).toBe(sug.OTHER_CONFIDENCE_CAP);
+      expect(r.rationale).toBe('The ticket is about the firewall. No incident type matched; review the classification.');
+      // Below the auto-apply threshold (at least 50, default 85), so triage proposes it and never applies it.
+      expect(r.confidence).toBeLessThan(85);
+    } finally {
+      ai.setProviderForTests(null);
+    }
+  });
+
+  it('honours a leaf the model names when it belongs to the category, and ignores one that does not', async () => {
+    ai.setProviderForTests(categoryOnly(FIREWALL_CATALOG, 80, 'inc_0072'));
+    try {
+      const r = await classify(`Appliance trouble ${S}`, 'Nothing in the words points at a type.');
+      expect(r.labels.subcategory).toBe('Firewall Down');
+      expect(r.other).toBe(false);
+    } finally {
+      ai.setProviderForTests(null);
+    }
+    ai.setProviderForTests(categoryOnly(FIREWALL_CATALOG, 80, 'inc_0256'));
+    try {
+      const r = await classify(`Appliance trouble ${S}`, 'Nothing in the words points at a type.');
+      // inc_0256 is a backup leaf, not a firewall one: label scoring decides, and nothing scores.
+      expect(r.labels.subcategory).toBe('Other');
+      expect(r.other).toBe(true);
+    } finally {
+      ai.setProviderForTests(null);
+    }
   });
 });
 
@@ -173,6 +304,41 @@ describe('triage on arrival', () => {
       expect((await suggestionsFor(t.id)).filter((r) => r.kind === 'classification')).toHaveLength(1);
     } finally {
       ai.setProviderForTests(null);
+    }
+  });
+
+  it('never applies a catalog\'s Other, whatever the threshold, and stores no Other proposal on a ticket that already carries a type', async () => {
+    // A provider sure about the firewall catalog for words no incident type carries: the leaf is Other at the cap of 60.
+    const firewall: AiProvider = { name: 'fake', model: 'fake-1', chat: async () => json({ categoryKey: 'network__firewall_incident', subcategoryKey: null, impactKey: 'medium', urgencyKey: 'medium', priorityKey: null, confidence: 99, rationale: 'The appliance is the firewall' }) };
+    ai.setProviderForTests(firewall);
+    await setSetting('ai.triage.auto_apply_confidence', 50);
+    try {
+      const t = await newTicket(`Appliance behaves strangely ${S}`, { description: 'Not sure what is going on.', sourceId: ids.engineerSrc });
+      const out = await triageTicket(t.id);
+      expect(out.classification?.status).toBe('proposed');
+      expect(out.classification?.confidence).toBe(sug.OTHER_CONFIDENCE_CAP);
+      expect(out.classification?.labels.subcategory).toBe('Other');
+      const [row] = await withSystem((tx) => tx.select({ categoryId: schema.tickets.categoryId }).from(schema.tickets).where(eq(schema.tickets.id, t.id)));
+      expect(row!.categoryId).toBeNull();
+      const cls = (await suggestionsFor(t.id)).find((r) => r.kind === 'classification')!;
+      expect(cls.status).toBe('proposed');
+      expect(cls.payload.other).toBe(true);
+      // A ticket a person classified down to the incident type: the Other in the same catalog is nothing to review, so no classification proposal is stored.
+      const rule = await withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_subcategory'), eq(schema.configOptions.key, 'inc_0072'))).limit(1))[0]!.id);
+      const cat = await withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_category'), eq(schema.configOptions.key, 'network__firewall_incident'))).limit(1))[0]!.id);
+      const classified = await newTicket(`Firewall problem at the branch ${S}`, { description: 'Something is off.', sourceId: ids.engineerSrc, categoryId: cat, subcategoryId: rule });
+      const out2 = await triageTicket(classified.id);
+      expect(out2.skipped).toBeUndefined();
+      expect(out2.classification).toBeUndefined();
+      expect((await suggestionsFor(classified.id)).some((r) => r.kind === 'classification')).toBe(false);
+      const [kept] = await withSystem((tx) => tx.select({ subcategoryId: schema.tickets.subcategoryId }).from(schema.tickets).where(eq(schema.tickets.id, classified.id)));
+      expect(kept!.subcategoryId).toBe(rule);
+      const tl = await asAdmin((ctx) => timeline(ctx, classified.id));
+      const act = tl.items.find((i) => i.kind === 'activity' && (i as { type?: string }).type === 'ai') as { summary?: string } | undefined;
+      expect(act?.summary).toContain('classification kept');
+    } finally {
+      ai.setProviderForTests(null);
+      await setSetting('ai.triage.auto_apply_confidence', DEFAULT_TRIAGE_SETTINGS.autoApplyConfidence);
     }
   });
 

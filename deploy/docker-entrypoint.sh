@@ -4,6 +4,7 @@
 #   worker  -> start background job workers (SLA timers, notifications, reports, discovery...)
 #   migrate -> run migrations only
 #   seed    -> seed defaults/demo data only
+#   remap-legacy [--apply] -> move historical classification onto the catalog tree (dry run without --apply)
 set -e
 cd /app/apps/api
 case "${1:-server}" in
@@ -20,6 +21,10 @@ case "${1:-server}" in
     ;;
   seed)
     exec node dist/seed.js
+    ;;
+  remap-legacy)
+    shift
+    exec node dist/remap-legacy.js "$@"
     ;;
   *)
     exec "$@"

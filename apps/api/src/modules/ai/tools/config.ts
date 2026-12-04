@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { sql, asc } from 'drizzle-orm';
+import { OPTION_PARENT_TYPES, type OptionType } from '@itsm/shared';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
+import { ValidationError } from '@/core/errors';
 import { listOptions, listConfig, listSettings, getPriorityMatrix, optionsByIds, CONFIG_TABLES } from '@/modules/config/service';
+import { classificationPath, isClassificationType } from '@/modules/tickets/classification';
 import { teamDirectory } from '@/modules/iam/service';
 import { listServices } from '@/modules/services/service';
 import { listItems as listCatalogItems } from '@/modules/catalog/service';
 import { customerScope } from '@/modules/contracts/scope';
 import { define } from './types';
-import { isCustomerUser, resolveCustomerId } from '../helpers';
+import { isCustomerUser, resolveCustomerId, resolveOption } from '../helpers';
 
 /**
  * Configuration lookups: the real option lists, teams, services, catalog
@@ -24,14 +27,22 @@ export const settingVisible = (key: string) => !HIDDEN_SETTING_PREFIXES.some((p)
 export const RULE_KINDS = { assignment: 'assignment-rules', escalation: 'escalation-rules', notification: 'notification-rules', approval: 'approval-workflows', template: 'notification-templates' } as const;
 export type RuleKind = keyof typeof RULE_KINDS;
 
+/** Rows a tree listing returns at most; the tool says how to narrow when more match. */
+const LIST_OPTIONS_CAP = 100;
+
 const stripTimestamps = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k]) => !['createdAt', 'updatedAt', 'createdBy', 'updatedBy'].includes(k)));
 
 export const CONFIG: ReturnType<typeof define>[] = [
   define({
     name: 'list_options',
     toolset: 'config',
-    description: 'Option lists (ticket_priority, ticket_status, ticket_category, ticket_subcategory, ticket_impact, ticket_urgency, asset_status, asset_category, field_visit_type, contract_type, entitlement_type…) with their keys and labels. Without a type: every list with its size.',
-    inputSchema: z.object({ type: z.string().max(60).optional(), includeInactive: z.boolean().optional() }),
+    description: 'Option lists (ticket_priority, ticket_status, ticket_service_area, ticket_category, ticket_subcategory, ticket_impact, ticket_urgency, asset_status, asset_category, field_visit_type, contract_type, entitlement_type…) with their keys and labels. Without a type: every list with its size. The classification tree is large (about 240 categories and 1,470 subcategories), so narrow it with q (a word of the key, label or description) or parent (the category whose subcategories, or the service area whose categories, to list); at most 100 rows come back, each with its parent and path.',
+    inputSchema: z.object({
+      type: z.string().max(60).optional(),
+      q: z.string().max(100).optional().describe('Narrows to options whose key, label or description contains this text'),
+      parent: z.string().max(200).optional().describe('For a tree list: the parent option (key, id or label) whose children to list, e.g. the category "Firewall Incident" for its incident types'),
+      includeInactive: z.boolean().optional(),
+    }),
     requires: [],
     portal: null,
     action: false,
@@ -40,11 +51,39 @@ export const CONFIG: ReturnType<typeof define>[] = [
         const rows = await ctx.tx.select({ type: schema.configOptions.type, count: sql<number>`count(*)::int` }).from(schema.configOptions).groupBy(schema.configOptions.type).orderBy(asc(schema.configOptions.type));
         return { types: rows };
       }
-      const rows = await listOptions(ctx, input.type, !!input.includeInactive);
-      const byId = new Map(rows.map((o) => [o.id, o.key]));
-      return { type: input.type, items: rows.slice(0, 100).map((o) => ({ key: o.key, label: o.label, isActive: o.isActive, ...(o.statusCategory ? { statusCategory: o.statusCategory } : {}), ...(o.parentId ? { parent: byId.get(o.parentId) ?? null } : {}), ...(o.description ? { description: o.description } : {}) })), link: '/admin/options' };
+      let rows = await listOptions(ctx, input.type, !!input.includeInactive);
+      const parentType = OPTION_PARENT_TYPES[input.type as OptionType] ?? null;
+      let parent: { id: string; key: string; label: string } | null = null;
+      if (input.parent) {
+        if (!parentType) throw new ValidationError(`${input.type.replace(/_/g, ' ')} options have no parent list; leave parent out`);
+        parent = await resolveOption(ctx, parentType, input.parent);
+        rows = rows.filter((o) => o.parentId === parent!.id);
+      }
+      const r = input.q?.trim().toLowerCase();
+      if (r) rows = rows.filter((o) => o.key.toLowerCase().includes(r) || o.label.toLowerCase().includes(r) || (o.description ?? '').toLowerCase().includes(r));
+      const total = rows.length;
+      const page = rows.slice(0, LIST_OPTIONS_CAP);
+      // Parents are rows of the parent list (a category's parent is a service area), so they are looked up by id; a tree node also carries its path.
+      const parents = parentType ? await optionsByIds(ctx, page.map((o) => o.parentId).filter((x): x is string => !!x)) : new Map<string, { key: string; label: string }>();
+      const paths = isClassificationType(input.type) ? await classificationPath(ctx.tx, page.map((o) => o.id)) : null;
+      return {
+        type: input.type,
+        total,
+        ...(parent ? { parent: { key: parent.key, label: parent.label } } : {}),
+        ...(total > page.length ? { truncated: true, note: `${total} options match; showing the first ${page.length}. Narrow with q or parent.` } : {}),
+        items: page.map((o) => ({
+          key: o.key,
+          label: o.label,
+          isActive: o.isActive,
+          ...(o.statusCategory ? { statusCategory: o.statusCategory } : {}),
+          ...(o.parentId ? { parent: parents.get(o.parentId)?.key ?? null, parentLabel: parents.get(o.parentId)?.label ?? null } : {}),
+          ...(paths?.get(o.id) ? { path: paths.get(o.id)!.pathLabel } : {}),
+          ...(o.description ? { description: o.description } : {}),
+        })),
+        link: '/admin/options',
+      };
     },
-    summary: (input, result) => (input.type ? `Listed ${(result as { items: unknown[] }).items.length} ${input.type.replace(/_/g, ' ')} options` : `Listed ${(result as { types: unknown[] }).types.length} option lists`),
+    summary: (input, result) => (input.type ? `Listed ${(result as { items: unknown[] }).items.length} ${input.type.replace(/_/g, ' ')} options${input.parent ? ` under ${input.parent}` : ''}${input.q ? ` matching "${input.q}"` : ''}` : `Listed ${(result as { types: unknown[] }).types.length} option lists`),
   }),
 
   define({

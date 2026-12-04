@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Sparkles, Check, X } from 'lucide-react';
+import { Sparkles, Check, X, AlertTriangle } from 'lucide-react';
 import { Button, ProgressBar } from '@/components/ui';
 import { aiApi, type DraftClassification } from './api';
 
@@ -13,12 +13,19 @@ import { aiApi, type DraftClassification } from './api';
 export function ClassifyDraftButton({ title, description, customerId, type, onApply }: { title: string; description: string; customerId?: string; type?: string; onApply: (r: DraftClassification) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const askedForRef = useRef<string>('');
   const suggest = useMutation({
-    mutationFn: () => aiApi.classifyDraft({ title: title.trim(), description: description.trim() || null, customerId: customerId || undefined, type }),
+    mutationFn: () => {
+      askedForRef.current = `${type ?? ''}\n${title.trim()}\n${description.trim()}`;
+      return aiApi.classifyDraft({ title: title.trim(), description: description.trim() || null, customerId: customerId || undefined, type });
+    },
     onSuccess: () => setOpen(true),
     onError: (e: Error) => toast.error(e.message),
   });
 
+  // A suggestion is for the words it was asked about: once the title, description or type changes, the next click asks again instead of re-opening the old answer.
+  const askedFor = `${type ?? ''}\n${title.trim()}\n${description.trim()}`;
+  const stale = !!suggest.data && askedForRef.current !== askedFor;
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -34,7 +41,7 @@ export function ClassifyDraftButton({ title, description, customerId, type, onAp
 
   return (
     <div className="relative" ref={ref}>
-      <Button size="sm" variant="ghost" icon={<Sparkles className="h-3.5 w-3.5" />} loading={suggest.isPending} disabled={title.trim().length < 3} title={title.trim().length < 3 ? 'Enter a title first' : 'Suggest category, impact, urgency and priority from the title and description'} onClick={() => (r && !open ? setOpen(true) : suggest.mutate())}>
+      <Button size="sm" variant="ghost" icon={<Sparkles className="h-3.5 w-3.5" />} loading={suggest.isPending} disabled={title.trim().length < 3} title={title.trim().length < 3 ? 'Enter a title first' : 'Suggest category, impact, urgency and priority from the title and description'} onClick={() => (r && !open && !stale ? setOpen(true) : suggest.mutate())}>
         Suggest category & priority
       </Button>
       {open && r && (
@@ -52,7 +59,12 @@ export function ClassifyDraftButton({ title, description, customerId, type, onAp
             <div className="flex-1"><ProgressBar pct={r.confidence} tone={r.confidence >= 70 ? 'good' : r.confidence >= 40 ? 'warn' : 'bad'} /></div>
             <span>{r.confidence}%</span>
           </div>
-          <div className="text-[12px] text-muted">{r.rationale}</div>
+          {r.other && (
+            <div className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11.5px] text-amber-800" data-testid="classify-other">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> Classified as Other: review the classification
+            </div>
+          )}
+          <div className="text-[12px] text-muted" data-testid="classify-rationale">{r.rationale}</div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-subtle">{r.aiGenerated ? 'AI suggestion' : 'Rule-based suggestion'}</span>
             <div className="flex items-center gap-1.5">

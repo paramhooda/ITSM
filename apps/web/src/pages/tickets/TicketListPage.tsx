@@ -413,8 +413,7 @@ export default function TicketListPage() {
       case 'slaEndedTo': return state.slaOutcome && addApplied('slaOutcome', `Resolution SLA ${state.slaOutcome === 'met' ? 'met' : 'breached'}: ${dateRangeLabel(state.slaEndedFrom, state.slaEndedTo)}`, ['slaOutcome', 'slaEndedFrom', 'slaEndedTo']);
       case 'isMajor': return state.isMajor === 'true' && addApplied('isMajor', 'Major incidents');
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
-      // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback); reached from the assistant and
-      // from links today, the filter toggle and the Overview count arrive with the assistant commit.
+      // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback): the toggle under More, the Overview's count line and the assistant all arrive here.
       case 'other': return state.other === 'true' && addApplied('other', 'Classified as Other');
       case 'changeType': return state.changeType && addApplied('changeType', `Change type: ${CHANGE_TYPE_OPTIONS.find((o) => o.value === state.changeType)?.label ?? state.changeType}`);
       case 'riskLevel': return state.riskLevel && addApplied('riskLevel', `Risk: ${RISK_LEVEL_OPTIONS.find((o) => o.value === state.riskLevel)?.label ?? state.riskLevel}`);
@@ -519,6 +518,12 @@ export default function TicketListPage() {
           }
           checked={state.isMajor === 'true'}
           onChange={(v) => set({ isMajor: v ? 'true' : undefined })}
+        />
+        <FilterToggle
+          label="Classified as Other"
+          hint="Tickets whose incident type is a catalog's Other: nothing in the tree matched, so the classification wants a review"
+          checked={state.other === 'true'}
+          onChange={(v) => set({ other: v ? 'true' : undefined })}
         />
       </FilterGroup>
       {applied.length > 0 && (

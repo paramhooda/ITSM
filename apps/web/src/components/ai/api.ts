@@ -210,6 +210,8 @@ export interface ClassificationResult extends Base {
   priorityId: string | null;
   confidence: number;
   rationale: string;
+  /** The leaf is a catalog's `Other`: nothing in the ticket's words matched an incident type or activity, the confidence is capped and the rationale ends with the review sentence. */
+  other?: boolean;
   labels: Record<'category' | 'subcategory' | 'impact' | 'urgency' | 'priority', string | null> & { root?: string | null; path?: string | null };
   current?: { categoryId: string | null; subcategoryId: string | null; impactId: string | null; urgencyId: string | null; priorityId: string | null };
 }

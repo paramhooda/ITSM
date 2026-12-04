@@ -191,7 +191,12 @@ export function TicketAiPanel({ ticket }: { ticket: TicketDetail }) {
               <div className="flex-1"><ProgressBar pct={c.confidence} tone={c.confidence >= 70 ? 'good' : c.confidence >= 40 ? 'warn' : 'bad'} /></div>
               <span>{c.confidence}%</span>
             </div>
-            <div className="text-[12px] text-muted">{c.rationale}</div>
+            {c.other && (
+              <div className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11.5px] text-amber-800" data-testid="classify-other">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> Classified as Other: review the classification
+              </div>
+            )}
+            <div className="text-[12px] text-muted" data-testid="classify-rationale">{c.rationale}</div>
             <div className="flex items-center justify-between gap-2">
               <Source r={c} />
               <Decision id={c.suggestionId} acceptLabel="Apply" accepting={applyClassification.isPending} onAccept={() => applyClassification.mutate(c)} />

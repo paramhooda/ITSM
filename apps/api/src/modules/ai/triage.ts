@@ -110,13 +110,19 @@ export async function triageTicket(ticketId: string): Promise<TriageOutcome> {
     const out: TriageOutcome = { ticketId, knowledge };
     const lines: string[] = [];
 
-    if (g.gathered) {
-      const { result, aiGenerated } = await finishClassification(ctx, g.gathered, llm);
+    const classification = g.gathered ? await finishClassification(ctx, g.gathered, llm) : null;
+    if (classification && classification.result.other && row.subcategoryId) {
+      // A catalog's Other means nothing matched the words; on a ticket that already carries an incident type or activity
+      // (a person, a template or an integration set it) there is nothing to review, so no proposal is stored and nothing shows.
+      lines.push('classification kept (nothing matched better than the type already set)');
+    } else if (classification) {
+      const { result, aiGenerated } = classification;
       const current = { categoryId: row.categoryId, subcategoryId: row.subcategoryId, impactId: row.impactId, urgencyId: row.urgencyId, priorityId: row.priorityId };
       // Applied without a person: category (and subcategory) when the ticket arrived without one and the model is sure;
       // impact and urgency only when unset. Priority is never changed automatically: it moves SLA targets.
+      // A catalog's Other is always a proposal, whatever the threshold: it says nothing matched, so a person decides.
       const patch: Record<string, string> = {};
-      if (result.confidence >= g.triage.autoApplyConfidence && !row.categoryId && result.categoryId) {
+      if (result.confidence >= g.triage.autoApplyConfidence && !row.categoryId && result.categoryId && !result.other) {
         patch.categoryId = result.categoryId;
         if (result.subcategoryId) patch.subcategoryId = result.subcategoryId;
         if (!row.impactId && result.impactId) patch.impactId = result.impactId;

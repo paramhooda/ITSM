@@ -110,7 +110,16 @@ function fallbackSummary(d: Detail, items: TimelineItems): z.infer<typeof summar
 // ---------------------------------------------------------------- classification
 
 const classificationSchema = z.object({ categoryKey: z.string().nullable(), subcategoryKey: z.string().nullable(), impactKey: z.string().nullable(), urgencyKey: z.string().nullable(), priorityKey: z.string().nullable(), confidence: z.number().min(0).max(100), rationale: z.string().max(600) });
-export type Classification = z.infer<typeof classificationSchema> & { categoryId: string | null; subcategoryId: string | null; impactId: string | null; urgencyId: string | null; priorityId: string | null; labels: Record<string, string | null> };
+export type Classification = z.infer<typeof classificationSchema> & {
+  categoryId: string | null;
+  subcategoryId: string | null;
+  impactId: string | null;
+  urgencyId: string | null;
+  priorityId: string | null;
+  /** The leaf is the catalog's `Other`: nothing under the category matched the words of the ticket, the confidence is capped and the rationale says to review it. */
+  other: boolean;
+  labels: Record<string, string | null>;
+};
 
 /**
  * The no-model heuristic follows the loaded tree instead of a hard-coded keyword
@@ -120,15 +129,36 @@ export type Classification = z.infer<typeof classificationSchema> & { categoryId
  * edit to a label changes what the heuristic finds and the Microsoft 365, Azure,
  * AWS, SAP Basis, MFT and DC & Colocation areas are covered from the first build.
  */
-const LABEL_STOP_WORDS = new Set(['and', 'the', 'for', 'with', 'issue', 'issues', 'incident', 'incidents', 'other', 'non', 'or', 'to', 'in', 'on', 'of', 'at', 'is', 'by', 'an', 'as', 'if', 'it', 'be', 'no', 'up', 'do', 'us', 'we', 'my', 'vs']);
+const LABEL_STOP_WORDS = new Set(['and', 'the', 'for', 'with', 'issue', 'issues', 'incident', 'incidents', 'other', 'non', 'not', 'or', 'to', 'in', 'on', 'of', 'at', 'is', 'by', 'an', 'as', 'if', 'it', 'be', 'no', 'up', 'do', 'us', 'we', 'my', 'vs']);
 /** Heuristic confidence: 35 plus 7 per weighted token hit, 10 for a leaf, capped at 90; only a title that hits several words of one node reaches the auto-apply threshold. */
 const CONFIDENCE_PER_POINT = 7;
 const CATEGORY_TOKEN_WEIGHT = 2;
 const ROOT_TOKEN_WEIGHT = 1.5;
 const LEAF_TOKEN_WEIGHT = 1;
 const PHRASE_BONUS = 2;
-/** Leaves offered to the model for the likeliest categories only; the two-step prompt of a later commit replaces this cap. */
-const MODEL_LEAF_CATEGORIES = 10;
+/**
+ * The `Other` cap: a classification whose leaf is a catalog's `Other` never
+ * reads surer than this, so it always reads as a proposal for review (triage
+ * never applies an Other whatever `ai.triage.auto_apply_confidence` says, and
+ * stores none for a ticket that already carries a leaf: `triage.ts`).
+ */
+export const OTHER_CONFIDENCE_CAP = 60;
+/**
+ * A leaf is accepted when at least half of its distinctive words (the label
+ * minus the words of its category and service area) appear in the ticket:
+ * "cannot send mail" reaches "Email Send Issue" on "send" alone. Such a
+ * half match never reads surer than this, so the default auto-apply threshold
+ * (85) proposes it for a person to confirm; a full match keeps the model's or
+ * the heuristic's own confidence.
+ */
+export const PARTIAL_LEAF_SCORE = 0.5;
+export const PARTIAL_LEAF_CONFIDENCE_CAP = 75;
+/** A catalog's generic leaf (its label repeats its parents' words) stands in for the category when nothing more specific matched: a half match, below any leaf with a distinctive hit. */
+const GENERIC_LEAF_SCORE = PARTIAL_LEAF_SCORE;
+/** The platform root the upgrade gathers referenced legacy categories under (`seed/catalog/legacy.ts`): kept for historical tickets, never proposed for a new one. */
+const LEGACY_ROOT_KEY = 'legacy';
+/** The sentence the chip shows when the leaf is `Other`: nothing under the category matched, a person should look. */
+export const otherRationale = (type: string | null | undefined) => `No ${type === 'request' || type === 'change' ? 'activity' : 'incident type'} matched; review the classification.`;
 
 /** Phrases and words ending in "!" count double (strong signal). */
 const HIGH_IMPACT = ['all users', 'everyone', 'entire!', 'whole site', 'site down', 'outage!', 'multiple users', 'several users', 'many users', 'department', 'company-wide', 'production!', 'all sites', 'business stopped', 'team'];
@@ -153,18 +183,59 @@ const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+|(?<=[a-z])(
 const textStems = (text: string) => new Set(words(text).map(stem));
 /** The discriminating stems of a label: its words without the ones every label shares. */
 const labelStems = (label: string) => new Set(words(label).filter((w) => !LABEL_STOP_WORDS.has(w)).map(stem));
-/** Fraction of the label's significant words whose stem appears in the text (0..1), weighted ×2 to be comparable with phrase hits. */
-function scoreLabel(stems: Set<string>, label: string) {
-  const ws = [...labelStems(label)];
-  if (!ws.length) return 0;
+/**
+ * The label's significant words whose stem appears in the text: `score` is the
+ * fraction (0..1), weighted ×2 for a full match to be comparable with phrase
+ * hits, `hits` the count. `exclude` drops the words the label shares with its
+ * parents (a leaf "Firewall Down" under "Firewall Incident" is distinctive by
+ * "down" alone). A label left with no distinctive word ("Access Issue" under
+ * "Azure Identity & Access Incident") is `generic`: its parents' words chose
+ * the category and cannot also choose the leaf, so it scores nothing here.
+ */
+function scoreLabel(stems: Set<string>, label: string, exclude?: Set<string>): { score: number; hits: number; generic: boolean } {
+  const all = [...labelStems(label)];
+  const ws = exclude ? all.filter((w) => !exclude.has(w)) : all;
+  if (!ws.length) return { score: 0, hits: 0, generic: true };
   const hits = ws.filter((w) => stems.has(w)).length;
-  return hits === ws.length ? 2 : hits > 0 ? hits / ws.length : 0;
+  return { score: hits === ws.length ? 2 : hits > 0 ? hits / ws.length : 0, hits, generic: false };
 }
 /** The phrase a label stands for in running text: the label without the word every incident catalog ends with. */
 const phraseOf = (label: string) => label.toLowerCase().replace(/\s+incidents?$/, '').trim();
 const isOtherLeaf = (o: OptionRow) => (o.metadata as { other?: unknown } | null)?.other === true;
 /** Which ticket types an option applies to: an empty `appliesTo` means every type. */
 const appliesTo = (o: Pick<OptionRow, 'appliesTo'>, type: string | null | undefined) => !type || !o.appliesTo.length || o.appliesTo.includes(type);
+
+/**
+ * The leaf step, the same for the heuristic and for the model's category: the
+ * leaves of the category scored by phrase and label-word hits against the title
+ * and description, the words of the category and its service area not counting
+ * for a leaf (they chose the category); the best one when at least half of its
+ * distinctive words are in the text (`partial` below a full match, which caps
+ * the confidence). A leaf whose label only repeats its parents' words (the
+ * catalog's generic leaf, "Access Issue" under "Azure Identity & Access
+ * Incident") scores as a half match on its own, so it is proposed, never
+ * applied, and any leaf with a distinctive word in the text beats it: ties are
+ * broken by the number of distinctive words matched before the sort order.
+ * When no leaf scores, the catalog's `Other` (where the catalog has one) is the
+ * honest answer and is flagged so the confidence is capped and the rationale
+ * asks for a review. A scoring leaf always wins over `Other`, whatever the
+ * text says.
+ */
+export function chooseLeaf(leaves: OptionRow[], text: string, stems: Set<string>, parentLabels: (string | null | undefined)[] = []): { leaf: OptionRow; score: number; other: boolean; partial: boolean } | null {
+  const exclude = new Set(parentLabels.flatMap((l) => (l ? [...labelStems(l)] : [])));
+  const scored = leaves
+    .filter((s) => !isOtherLeaf(s))
+    .map((s) => {
+      const label = scoreLabel(stems, s.label, exclude);
+      const phrase = scoreKeywords(text, [s.label.toLowerCase()]);
+      return { s, hits: label.hits, score: phrase + (label.generic ? GENERIC_LEAF_SCORE : label.score) };
+    })
+    .sort((a, b) => b.score - a.score || b.hits - a.hits || a.s.sortOrder - b.s.sortOrder);
+  const best = scored[0];
+  if (best && best.score >= PARTIAL_LEAF_SCORE) return { leaf: best.s, score: best.score, other: false, partial: best.score < 1 };
+  const other = leaves.find(isOtherLeaf);
+  return other ? { leaf: other, score: 0, other: true, partial: false } : null;
+}
 
 async function priorityFromMatrix(ctx: Ctx, impactId: string | null, urgencyId: string | null) {
   if (!impactId || !urgencyId) return null;
@@ -184,8 +255,10 @@ export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
   const [roots, categories, subcategories, impacts, urgencies, priorities] = await Promise.all([optionsOfType(ctx.tx, 'ticket_service_area'), optionsOfType(ctx.tx, 'ticket_category'), optionsOfType(ctx.tx, 'ticket_subcategory'), optionsOfType(ctx.tx, 'ticket_impact'), optionsOfType(ctx.tx, 'ticket_urgency'), optionsOfType(ctx.tx, 'ticket_priority')]);
   const active = (o: OptionRow) => o.isActive;
   const type = input.type ?? null;
-  const rootById = new Map(roots.filter(active).map((r) => [r.id, r]));
-  const cats = categories.filter(active).filter((c) => appliesTo(c, type));
+  // The `Legacy classification` root and the categories under it are historical: people can still name them (pickers, resolveOption), the assistant never proposes them for a new ticket.
+  const legacyRootIds = new Set(roots.filter((r) => r.key === LEGACY_ROOT_KEY).map((r) => r.id));
+  const rootById = new Map(roots.filter((r) => active(r) && !legacyRootIds.has(r.id)).map((r) => [r.id, r]));
+  const cats = categories.filter(active).filter((c) => appliesTo(c, type) && !(c.parentId && legacyRootIds.has(c.parentId)));
   const catIds = new Set(cats.map((c) => c.id));
   const subs = subcategories.filter(active).filter((s) => appliesTo(s, type) && (!s.parentId || catIds.has(s.parentId)));
   const leavesOf = new Map<string, OptionRow[]>();
@@ -209,10 +282,12 @@ export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
   };
   const scored = cats.map((c) => ({ c, score: scoreCategory(c) })).sort((a, b) => b.score - a.score || a.c.sortOrder - b.c.sortOrder);
   const bestCat = scored[0] && scored[0].score > 0 ? scored[0].c : null;
-  // The leaf inside the chosen category: phrase and word hits; a catalog's `Other` is never the heuristic's pick.
-  const sub = bestCat ? (leavesOf.get(bestCat.id) ?? []).filter((s) => !isOtherLeaf(s)).map((s) => ({ s, score: scoreKeywords(text, [s.label.toLowerCase()]) + scoreLabel(stems, s.label) })).sort((a, b) => b.score - a.score)[0] : undefined;
-  const bestSub = sub && sub.score >= 1 ? sub.s : null;
+  // The leaf inside the chosen category: the shared leaf step (a scoring leaf, else the catalog's `Other` for review).
   const bestRoot = bestCat ? rootLabelOf(bestCat) : null;
+  const pick = bestCat ? chooseLeaf(leavesOf.get(bestCat.id) ?? [], text, stems, [bestCat.label, bestRoot]) : null;
+  const bestSub = pick?.leaf ?? null;
+  const other = pick?.other ?? false;
+  const partial = pick?.partial ?? false;
   const impactScore = scoreKeywords(text, HIGH_IMPACT) - scoreKeywords(text, LOW_IMPACT);
   const urgencyScore = scoreKeywords(text, HIGH_URGENCY) - scoreKeywords(text, LOW_URGENCY);
   const pickLevel = (opts: OptionRow[], s: number) => {
@@ -232,24 +307,29 @@ export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
     impactKey: impact?.key ?? null,
     urgencyKey: urgency?.key ?? null,
     priorityKey: priority?.key ?? null,
-    confidence: Math.min(90, Math.round(35 + (scored[0]?.score ?? 0) * CONFIDENCE_PER_POINT + (bestSub ? 10 : 0))),
-    rationale: bestCat ? `Words match "${[bestRoot, bestCat.label, bestSub?.label].filter(Boolean).join(' › ')}"; impact ${impact?.key ?? '-'} × urgency ${urgency?.key ?? '-'} → ${priority?.label ?? 'default priority'} from the priority matrix.` : 'No category words matched; priority inputs default to medium.',
+    confidence: Math.min(other ? OTHER_CONFIDENCE_CAP : partial ? PARTIAL_LEAF_CONFIDENCE_CAP : 90, Math.round(35 + (scored[0]?.score ?? 0) * CONFIDENCE_PER_POINT + (bestSub && !other ? 10 : 0))),
+    rationale: bestCat
+      ? `Words match "${[bestRoot, bestCat.label, other ? null : bestSub?.label].filter(Boolean).join(' › ')}". ${other ? `${otherRationale(type)} ` : ''}Impact ${impact?.key ?? '-'} × urgency ${urgency?.key ?? '-'} → ${priority?.label ?? 'default priority'} from the priority matrix.`
+      : 'No category words matched; priority inputs default to medium.',
     categoryId: bestCat?.id ?? null,
     subcategoryId: bestSub?.id ?? null,
     impactId: impact?.id ?? null,
     urgencyId: urgency?.id ?? null,
     priorityId: priority?.id ?? null,
+    other,
     labels: { root: bestRoot, category: bestCat?.label ?? null, subcategory: bestSub?.label ?? null, path: bestCat ? [bestRoot, bestCat.label, bestSub?.label].filter(Boolean).join(' › ') : null, impact: impact?.label ?? null, urgency: urgency?.label ?? null, priority: priority?.label ?? null },
   };
-  // The model sees every category of the slice with its root, and the leaves of the likeliest categories only (the whole tree would cost ten thousand tokens a call).
-  const withLeaves = new Set(scored.slice(0, MODEL_LEAF_CATEGORIES).map((x) => x.c.id));
+  // Two-step classification: the model sees the roots and the categories of the type's slice (an incident on a fresh database: the masters' 14 areas and 80 catalogs plus the AMC & Field Service root and its 8 categories, about 3k tokens) and no leaf;
+  // the leaf is chosen here, inside the model's category, by the same label scoring the heuristic uses (the whole tree would cost ten thousand tokens a call).
+  const usedRoots = new Set(cats.map((c) => c.parentId).filter((id): id is string => !!id));
   const options = {
-    categories: cats.map((c) => ({ key: c.key, label: c.label, root: rootLabelOf(c), domain: c.domain, ...(withLeaves.has(c.id) ? { subcategories: (leavesOf.get(c.id) ?? []).map((s) => ({ key: s.key, label: s.label })) } : {}) })),
+    roots: [...rootById.values()].filter((r) => usedRoots.has(r.id)).map((r) => ({ key: r.key, label: r.label })),
+    categories: cats.map((c) => ({ key: c.key, label: c.label, root: rootLabelOf(c), domain: c.domain })),
     impact: impacts.filter(active).map((o) => ({ key: o.key, label: o.label })),
     urgency: urgencies.filter(active).map((o) => ({ key: o.key, label: o.label })),
     priority: priorities.filter(active).map((o) => ({ key: o.key, label: o.label })),
   };
-  return { input, heuristic, options, roots: [...rootById.values()], cats, subs, impacts, urgencies, priorities, impact, urgency, priority };
+  return { input, heuristic, options, roots: [...rootById.values()], cats, subs, leavesOf, text, stems, impacts, urgencies, priorities, impact, urgency, priority };
 }
 
 /** Step 2 (model, no transaction): the provider's pick from the real option keys; null when disabled or unusable. */
@@ -258,13 +338,26 @@ export async function classifyLlm(g: Gathered) {
   return llmJson(CLASSIFY_SYSTEM, JSON.stringify({ ticket: { type: g.input.type ?? 'incident', title: g.input.title, description: trunc(g.input.description, 4000) }, options: g.options }), (v) => classificationSchema.parse(v), { maxTokens: 400 });
 }
 
-/** Step 3 (database): resolve the model's keys against the options and the priority matrix, or keep the heuristic. */
+/**
+ * Step 3 (database): resolve the model's category against the options, choose the
+ * leaf inside it by label scoring (the model saw no leaves; a leaf key it names
+ * anyway is honoured when it is one of the category's), resolve impact and
+ * urgency through the priority matrix, or keep the heuristic. A leaf that is the
+ * catalog's `Other` caps the confidence and appends the review sentence.
+ */
 export async function finishClassification(ctx: Ctx, g: Gathered, llm: Awaited<ReturnType<typeof classifyLlm>>): Promise<{ result: Classification; aiGenerated: boolean }> {
   if (!llm) return { result: g.heuristic, aiGenerated: false };
-  const { cats, subs, impacts, urgencies, priorities } = g;
+  const { cats, impacts, urgencies, priorities } = g;
   const cat = cats.find((c) => c.key === llm.data.categoryKey) ?? null;
   const rootLabel = cat?.parentId ? g.roots.find((r) => r.id === cat.parentId)?.label ?? null : null;
-  const subc = cat ? subs.find((s) => s.parentId === cat.id && s.key === llm.data.subcategoryKey) ?? null : null;
+  const leaves = cat ? g.leavesOf.get(cat.id) ?? [] : [];
+  const named = llm.data.subcategoryKey ? leaves.find((s) => s.key === llm.data.subcategoryKey) ?? null : null;
+  const pick = named ? { leaf: named, other: isOtherLeaf(named), partial: false } : cat ? chooseLeaf(leaves, g.text, g.stems, [cat.label, rootLabel]) : null;
+  const subc = pick?.leaf ?? null;
+  const other = pick?.other ?? false;
+  const partial = pick?.partial ?? false;
+  const review = otherRationale(g.input.type);
+  const rationale = other && !llm.data.rationale.includes(review) ? `${llm.data.rationale.replace(/\s+$/, '').replace(/([^.!?])$/, '$1.')} ${review}`.slice(0, 600) : llm.data.rationale;
   const imp = impacts.find((o) => o.key === llm.data.impactKey && o.isActive) ?? g.impact;
   const urg = urgencies.find((o) => o.key === llm.data.urgencyKey && o.isActive) ?? g.urgency;
   const prio = (await priorityFromMatrix(ctx, imp?.id ?? null, urg?.id ?? null)) ?? priorities.find((p) => p.key === llm.data.priorityKey && p.isActive) ?? g.priority;
@@ -276,13 +369,14 @@ export async function finishClassification(ctx: Ctx, g: Gathered, llm: Awaited<R
       impactKey: imp?.key ?? null,
       urgencyKey: urg?.key ?? null,
       priorityKey: prio?.key ?? null,
-      confidence: Math.round(llm.data.confidence),
-      rationale: llm.data.rationale,
+      confidence: Math.min(other ? OTHER_CONFIDENCE_CAP : partial ? PARTIAL_LEAF_CONFIDENCE_CAP : 100, Math.round(llm.data.confidence)),
+      rationale,
       categoryId: cat?.id ?? null,
       subcategoryId: subc?.id ?? null,
       impactId: imp?.id ?? null,
       urgencyId: urg?.id ?? null,
       priorityId: prio?.id ?? null,
+      other,
       labels: { root: rootLabel, category: cat?.label ?? null, subcategory: subc?.label ?? null, path: cat ? [rootLabel, cat.label, subc?.label].filter(Boolean).join(' › ') : null, impact: imp?.label ?? null, urgency: urg?.label ?? null, priority: prio?.label ?? null },
     },
   };
@@ -917,4 +1011,4 @@ export async function decide(ctx: Ctx, suggestionId: string, status: 'accepted' 
 }
 
 export type { TicketRow };
-export const _internal = { fallbackSummary, fallbackDraft, splitSteps, tokens, jaccard, labelStems, textStems };
+export const _internal = { fallbackSummary, fallbackDraft, splitSteps, tokens, jaccard, labelStems, textStems, chooseLeaf, isOtherLeaf };

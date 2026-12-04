@@ -16,7 +16,7 @@ const DAY = 86_400_000;
 interface Chip {
   key: string;
   kind: Kind | 'done';
-  tone: 'info' | 'good';
+  tone: 'info' | 'good' | 'warn';
   text: string;
   detail?: string | null;
   suggestion?: StoredSuggestion;
@@ -25,7 +25,7 @@ interface Chip {
   link?: { to: string; label: string } | null;
 }
 
-const TONE = { info: 'bg-brand-50 text-brand-700 border-brand-200', good: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+const TONE = { info: 'bg-brand-50 text-brand-700 border-brand-200', good: 'bg-emerald-50 text-emerald-700 border-emerald-200', warn: 'bg-amber-50 text-amber-800 border-amber-200' };
 
 /**
  * What triage on arrival proposed for this ticket, under the attention strip:
@@ -66,11 +66,18 @@ export function TriageChips({ ticket, canUpdate, canAssign, canLink }: { ticket:
           continue;
         }
         if (s.status !== 'proposed' || !canUpdate) continue;
+        // A catalog's `Other` means no incident type or activity matched the words: amber, so the engineer reviews before applying; the rationale (on hover) ends with the review sentence.
+        const other = p.other === true;
+        // A catalog's Other never displaces an incident type a person, a template or an integration already set, in this catalog or another: there is nothing to review on a classified ticket (the API stores no such proposal; older rows are hidden here).
+        if (other && ticket.subcategory?.id) continue;
+        // The chip names every field Apply would change: the whole path when the category differs, the type alone when only the leaf does.
+        const path = labels.path ?? [labels.category, labels.subcategory].filter(Boolean).join(' › ');
         const parts: string[] = [];
-        if (p.categoryId && p.categoryId !== ticket.category?.id) parts.push(`category ${labels.path ?? [labels.category, labels.subcategory].filter(Boolean).join(' › ')}`);
+        if (p.categoryId && p.categoryId !== ticket.category?.id) parts.push(`category ${path}`);
+        else if (p.subcategoryId && p.subcategoryId !== ticket.subcategory?.id) parts.push(`type ${labels.subcategory ?? path}`);
         if (p.priorityId && p.priorityId !== ticket.priority?.id && labels.priority) parts.push(`priority ${labels.priority}`);
         if (!parts.length) continue;
-        out.push({ key: s.id, kind, tone: 'info', text: `Grady suggests ${parts.join(' and ')}${conf}`, detail: s.rationale, suggestion: s, applyLabel: 'Apply' });
+        out.push({ key: s.id, kind, tone: other ? 'warn' : 'info', text: `Grady suggests ${parts.join(' and ')}${conf}${other ? ' · review the classification' : ''}`, detail: s.rationale, suggestion: s, applyLabel: 'Apply' });
       } else if (kind === 'assignment') {
         if (s.status !== 'proposed' || !canAssign) continue;
         const userId = typeof p.userId === 'string' ? p.userId : null;

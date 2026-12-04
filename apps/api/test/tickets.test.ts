@@ -4,7 +4,7 @@ import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, type Principal } from '../src/core/principal';
 import { createTicket, changeStatus, resolveTicket, getTicket } from '../src/modules/tickets/service';
-import { listTickets } from '../src/modules/tickets/list';
+import { listTickets, countTickets } from '../src/modules/tickets/list';
 import { addComment, timeline } from '../src/modules/tickets/activity';
 import { slaSummary, calendarOf } from '../src/modules/sla/engine';
 import { listQuery } from '../src/modules/ai/helpers';
@@ -15,7 +15,7 @@ import { addWorkingMinutes } from '../src/lib/calendar';
  * (DATABASE_URL etc.) with migrations and the default seed applied.
  */
 const suffix = Math.random().toString(36).slice(2, 8);
-const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', m365Root: '', defaultPolicy: '', gold24x7: '' };
+const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', firewallOther: '', m365Root: '', defaultPolicy: '', gold24x7: '' };
 let admin: Principal;
 const createdTicketIds: string[] = [];
 
@@ -38,6 +38,8 @@ beforeAll(async () => {
     ids.networkRoot = await optionId(tx, 'ticket_service_area', 'network');
     ids.firewall = await optionId(tx, 'ticket_category', 'network__firewall_incident');
     ids.firewallDown = await optionId(tx, 'ticket_subcategory', 'inc_0072');
+    const [fwOther] = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.parentId, ids.firewall), sql`${schema.configOptions.metadata} @> '{"other": true}'::jsonb`)).limit(1);
+    ids.firewallOther = fwOther!.id;
     ids.m365Root = await optionId(tx, 'ticket_service_area', 'microsoft_365');
     const [policy] = await tx.select({ id: schema.slaPolicies.id, key: schema.slaPolicies.key }).from(schema.slaPolicies).where(eq(schema.slaPolicies.isDefault, true)).limit(1);
     if (!policy) throw new Error('default SLA policy missing (seed not applied?)');
@@ -157,6 +159,20 @@ describe('tickets + SLA engine', () => {
     // Not classified as a catalog's "Other".
     const other = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, other: true, pageSize: 50 })));
     expect(other.items.map((i) => i.id)).not.toContain(ticketId);
+  });
+
+  it('the Other filter lists exactly the tickets whose leaf is a catalog\'s Other, with the path, and counts the same', async () => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Something odd on the firewall ${suffix}`, description: 'Unclear', priorityId: ids.p4, categoryId: ids.firewall, subcategoryId: ids.firewallOther }));
+    createdTicketIds.push(t.id);
+    const other = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, other: true, pageSize: 50 })));
+    expect(other.items.map((i) => i.id)).toEqual([t.id]);
+    expect(other.items[0]).toMatchObject({ pathLabel: 'Network › Firewall Incident', subcategoryId: ids.firewallOther, categoryLabel: 'Firewall Incident' });
+    expect(await asAdmin((ctx) => countTickets(ctx, { customerId: ids.customerId, other: true }))).toBe(1);
+    // The same leaf through the category filter, and the flag combined with the catalog.
+    const combined = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, other: true, categoryId: ids.firewall, pageSize: 50 })));
+    expect(combined.items.map((i) => i.id)).toEqual([t.id]);
+    const elsewhere = await asAdmin((ctx) => listTickets(ctx, listQuery({ customerId: ids.customerId, other: true, categoryId: ids.m365Root, pageSize: 50 })));
+    expect(elsewhere.items).toEqual([]);
   });
 
   it('ignores an unknown status category such as the Any status chip (statusCategory=any) instead of failing the query', async () => {

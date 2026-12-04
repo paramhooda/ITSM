@@ -47,6 +47,8 @@ export interface TicketListLink {
   csat?: 'rated' | 'low' | 'pending' | 'unrated' | null;
   knownError?: boolean | null;
   isMajor?: boolean | null;
+  /** Only tickets whose leaf is a catalog's `Other` (the taxonomy review loop: the Overview's count line and the list's "Classified as Other" chip). */
+  other?: boolean | null;
   /** Period bounds as YYYY-MM-DD days (inclusive) or timestamps. */
   createdFrom?: string | null;
   createdTo?: string | null;
@@ -96,6 +98,7 @@ export function ticketListQuery(link: TicketListLink): string {
   put('csat', link.csat);
   if (link.knownError) put('knownError', 'true');
   if (link.isMajor) put('isMajor', 'true');
+  if (link.other) put('other', 'true');
   put('createdFrom', link.createdFrom);
   put('createdTo', link.createdTo);
   put('resolvedFrom', link.resolvedFrom);

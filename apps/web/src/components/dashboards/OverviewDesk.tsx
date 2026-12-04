@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Select } from '@/components/ui';
+import { cn } from '@/lib/utils';
 import { fmtDate, fmtDuration, fmtNumber, fmtPct } from '@/lib/format';
 import { PRIORITY_LEVEL_COLORS } from '@/lib/statusColors';
 import { ticketListPath, type TicketListLink } from '@itsm/shared';
@@ -65,6 +66,13 @@ export function OpenByTypePanel({ desk, open, className }: { desk: Desk; open: T
           ))}
         </div>
       )}
+      {/* The taxonomy's review queue: open tickets whose incident type is a catalog's `Other`; the same count the list's "Classified as Other" chip reproduces. */}
+      <div className={cn('text-[12px] text-muted', breached.length > 0 ? 'mt-2' : 'mt-4 pt-3 border-t border-default')}>
+        <Link to={ticketListPath({ ...open, other: true })} className="hover:text-default hover:underline underline-offset-2" data-testid="other-door">
+          <span className="tnum font-medium text-default">{fmtNumber(desk.kpis.other)}</span> open {desk.kpis.other === 1 ? 'ticket' : 'tickets'} classified as Other
+        </Link>
+        {desk.kpis.other > 0 && <span> · review the classification</span>}
+      </div>
     </Panel>
   );
 }

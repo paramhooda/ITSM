@@ -145,6 +145,8 @@ export interface DeskKpis {
   slaCompliancePct: number | null;
   resolutionMet: number;
   resolutionBreached: number;
+  /** Open tickets whose incident type is a catalog's `Other`: the taxonomy's review queue, a door to the list with `other=true`. */
+  other: number;
 }
 
 export interface OverviewDesk {

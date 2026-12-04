@@ -195,3 +195,29 @@ export const FULFILMENT_CLASSES = {
 
 /** The eight destructive Low-risk standard-change candidates the survey flagged (Q11); listed in the report, consumed in commit 5. */
 export const DESTRUCTIVE_LOW_RISK_CANDIDATES = ['CHG-0412', 'CHG-0421', 'CHG-0422', 'CHG-0321', 'CHG-0359', 'CHG-0508', 'CHG-0530', 'CHG-0423'];
+
+/**
+ * RF-14: the change master's Child Category is a facet assigned by hand and
+ * often against its own vocabulary. The validation flags an activity whose
+ * name carries one of these keywords while its facet is not the one the
+ * keyword names (the first keyword whose facet the row does not carry flags
+ * it; the survey's "40 flagged by keyword"). A few are the keyword's own noise
+ * (an access point is not Access & Privilege); the list is a review list for
+ * the IT team, and the facet loads as a tag (N12), never as a level, so the
+ * product does not depend on it.
+ */
+export const FACET_CHECKS = [
+  [/reboot|restart|shutdown|power off|power on|start or stop/i, 'Maintenance & Housekeeping'],
+  [/restore/i, 'Backup, Restore & Recovery'],
+  [/snmp|monitoring|log forwarding|logging/i, 'Monitoring, Logging & Integration'],
+  [/\bha\b|failover|failback|replication|cluster|redundancy|drill/i, 'HA, DR & Resilience'],
+  [/deploy new|decommission|onboard|offboard|migrate/i, 'Deployment & Lifecycle'],
+  [/certificate|authentication|mfa|pgp|rotate/i, 'Certificates & Authentication'],
+  [/firmware|patch|upgrade|kernel|support package/i, 'Firmware, Patch & Upgrade'],
+  [/harden|mitigate|vulnerab|finding/i, 'Policy, Rule & Security'],
+  [/route|routing|tunnel|bgp|interface|cross-connect|vrf|peer/i, 'Routing & Connectivity'],
+  [/\bnat\b|dns|dhcp|ntp|addressing|ip /i, 'NAT & Addressing'],
+  [/access|privilege|permission/i, 'Access & Privilege'],
+];
+/** The workbook's own marker of the 22 SD-WAN rows added in the review (`Status = Added V1`, `Original S.No` blank); listed in the report, loaded like every other activity. */
+export const SDWAN_ADDED_STATUS = 'Added V1';
