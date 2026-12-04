@@ -6,7 +6,8 @@
  *   src/seed/catalog/data/incident-tree.json      14 roots -> 80 catalogs -> 766 incident types
  *   src/seed/catalog/data/activity-tree.json      10 activity-only roots -> 153 subs shared by requests and changes
  *   src/seed/catalog/data/change-activities.json  701 change activities with the master's attributes as metadata
- *   src/seed/catalog/data/report.json             counts, normalisations, duplicates, inactive rows, platform rows
+ *   src/seed/catalog/data/request-items.json      498 request catalog items with sub, team, approval, class, visibility and form kind
+ *   src/seed/catalog/data/report.json             counts, normalisations, duplicates, inactive rows, platform rows, request items
  *   docs/CATALOG-DEFAULTS.md                      the validation report rendered from report.json
  *
  * Usage: node scripts/catalog/generate-defaults.mjs [folder]   (default: scripts/catalog/masters)
@@ -23,11 +24,14 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from './rules.mjs';
+import { FORMS, FORM_KINDS, formKindFor } from './forms.mjs';
 import { writeReport } from './write-report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const folder = path.resolve(process.argv[2] ?? path.join(here, 'masters'));
 const outDir = path.resolve(here, '../../src/seed/catalog/data');
+/** The hand-maintained routing table (assignment group -> team key), read for the items' teams and checked here. */
+const teamsMap = JSON.parse(readFileSync(path.join(outDir, 'teams-map.json'), 'utf8'));
 const docsFile = path.resolve(here, '../../../../docs/CATALOG-DEFAULTS.md');
 
 const fail = (msg) => {
@@ -362,13 +366,98 @@ const allCategories = [...incCategoryRows, ...activitySubRows];
   assert(leafKeys.size === 1467, `expected 1467 distinct leaf keys, got ${leafKeys.size}`);
 }
 R.SPELLING.forEach((rule, i) => {
-  const byFile = { inc: 0, chg: 0 };
+  const byFile = { inc: 0, chg: 0, req: 0 };
   for (const h of spellingHits[i].hits) byFile[h.file]++;
-  for (const f of ['inc', 'chg']) {
+  for (const f of ['inc', 'chg', 'req']) {
     const want = rule.expected[f] ?? 0;
     assert(byFile[f] === want, `${rule.id}: expected ${want} replacement(s) in ${f}, made ${byFile[f]}`);
   }
 });
+
+// ---------------------------------------------------------------- request catalog items (N4, N9, N11, N14, N16, N17)
+
+const requestItems = [];
+const portalHidden = [];
+const formsApplied = Object.fromEntries(Object.keys(FORM_KINDS).map((k) => [k, []]));
+const groupFolds = [];
+reqFile.rows.forEach((r, i) => {
+  const id = r['Activity ID'];
+  const key = R.requestKey(id);
+  assert(R.KEY_RE.test(key) && key.length <= R.KEY_MAX, `${id}: key "${key}" is not a slug`);
+  const main = r['Main Category'];
+  const rootLabel = rootLabelOfMain(main);
+  const root = rootByLabel.get(rootLabel);
+  assert(root, `${id}: main "${main}" has no root`);
+  const sub = R.governance(r['Sub Category']);
+  const subKey = subKeyOf(root.key, sub);
+  const subRow = subs.get(subKey);
+  assert(subRow && subRow.metadata.requestSub, `${id}: sub ${subKey} is not a request sub of the activity tree`);
+  const name = spell(r.Activity, 'req', id);
+  const group = r['Assignment Group'];
+  const folded = R.GROUP_FOLD[group] ?? group;
+  if (folded !== group) groupFolds.push({ id, from: group, to: folded });
+  const team = teamsMap.groups[folded];
+  assert(team, `${id}: assignment group "${folded}" is not in teams-map.json`);
+  const cls = R.FULFILMENT_CLASSES[r['Fulfillment Class']];
+  assert(cls, `${id}: unknown fulfilment class "${r['Fulfillment Class']}"`);
+  const hidden = R.isPortalHidden(main, r['Sub Category']);
+  const formKind = formKindFor(name);
+  const metadata = { sourceId: id, child: r['Child Category'], assignmentGroup: group, fulfilmentClass: r['Fulfillment Class'] };
+  if (hidden) {
+    metadata.portalHiddenBy = 'N16';
+    portalHidden.push(key);
+  }
+  if (formKind) {
+    metadata.formBy = 'N17';
+    formsApplied[formKind].push(key);
+  }
+  requestItems.push({
+    key,
+    name,
+    description: `${rootLabel} › ${sub} › ${r['Child Category']}`,
+    sub: subKey,
+    team,
+    approval: r['Approval Required'] === 'Yes',
+    class: cls.key,
+    portalVisible: !hidden,
+    formKind,
+    sortOrder: (i + 1) * 10,
+    metadata,
+  });
+});
+assert(requestItems.length === 498, `expected 498 request items, got ${requestItems.length}`);
+assert(new Set(requestItems.map((x) => x.key)).size === 498, 'request item keys are not unique');
+assert(portalHidden.length === R.PORTAL_HIDDEN.expected, `N16: expected ${R.PORTAL_HIDDEN.expected} portal-hidden items, got ${portalHidden.length}`);
+assert(groupFolds.length === 1 && groupFolds[0].id === 'N-0094', `N4: expected the one fold of N-0094, got ${JSON.stringify(groupFolds)}`);
+const formsAppliedCount = Object.values(formsApplied).reduce((n, keys) => n + keys.length, 0);
+assert(formsAppliedCount >= 200 && formsAppliedCount <= 350, `N17: expected between 200 and 350 items with a generic form, got ${formsAppliedCount}`);
+for (const [kind, fields] of Object.entries(FORMS)) {
+  const keys = new Set();
+  for (const f of fields) {
+    assert(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(f.key) && f.label && ['text', 'textarea', 'number', 'select', 'date', 'boolean', 'email'].includes(f.type), `form kind ${kind}: field ${f.key} is malformed`);
+    assert(!keys.has(f.key.toLowerCase()), `form kind ${kind}: field key ${f.key} repeats`);
+    keys.add(f.key.toLowerCase());
+    if (f.type === 'select') assert(Array.isArray(f.options) && f.options.length && new Set(f.options).size === f.options.length, `form kind ${kind}: select ${f.key} needs distinct options`);
+  }
+  assert(formsApplied[kind].length > 0, `form kind ${kind} is applied to no item`);
+}
+// Q13: the approval anomalies, resolved to rows and checked against the master's flags.
+const reqById = new Map(reqFile.rows.map((r) => [r['Activity ID'], r]));
+const itemById = new Map(requestItems.map((x) => [x.metadata.sourceId, x]));
+const anomalyRow = (id, what) => {
+  const r = reqById.get(id);
+  assert(r, `Q13: ${what} names ${id}, which is not in the request master`);
+  const item = itemById.get(id);
+  return { id, key: item.key, path: `${item.description} › ${item.name}`, approval: r['Approval Required'], class: r['Fulfillment Class'] };
+};
+const approvalAnomalies = {
+  creationsWithoutApproval: R.APPROVAL_ANOMALIES.creationsWithoutApproval.map((id) => anomalyRow(id, 'creationsWithoutApproval')),
+  f1WithApproval: R.APPROVAL_ANOMALIES.f1WithApproval.map((id) => anomalyRow(id, 'f1WithApproval')),
+  reportsWithApproval: reqFile.rows.filter((r) => R.APPROVAL_ANOMALIES.reportsWithApproval.includes(r.Activity) && r['Approval Required'] === 'Yes').map((r) => anomalyRow(r['Activity ID'], 'reportsWithApproval')),
+};
+for (const a of approvalAnomalies.creationsWithoutApproval) assert(a.approval === 'No', `Q13: ${a.id} is listed as a creation without approval but requires approval`);
+for (const a of approvalAnomalies.f1WithApproval) assert(a.approval === 'Yes' && a.class === 'F1', `Q13: ${a.id} is listed as F1 with approval but is ${a.class} / ${a.approval}`);
+assert(approvalAnomalies.reportsWithApproval.length >= 10, 'Q13: the governance deliverables with approval were not found');
 
 // ---------------------------------------------------------------- report data
 
@@ -440,6 +529,12 @@ const normalisations = R.RULES.map((rule) => {
     case 'N13': entry.applied = chgLeaves.length; break;
     case 'N15': entry.applied = incLeafRows.length + chgLeaves.length; break;
     case 'N18': entry.applied = Object.keys(R.SYNONYM_ROOTS).length; entry.merged = Object.entries(R.SYNONYM_ROOTS).map(([from, to]) => ({ activityMain: from, root: to })); break;
+    case 'N4': entry.applied = groupFolds.length; entry.labels = groupFolds.map((g) => `${g.id}: ${g.from} → ${g.to}`); break;
+    case 'N9': entry.applied = requestItems.length; entry.note = 'Default Priority "Normal" on every row becomes p3'; break;
+    case 'N11': entry.applied = requestItems.filter((x) => x.approval).length; entry.note = `${requestItems.filter((x) => x.approval).length} items take the customer_approval workflow by key; ${requestItems.filter((x) => !x.approval).length} none`; break;
+    case 'N14': entry.applied = requestItems.length; entry.note = `${new Set(requestItems.map((x) => x.metadata.child)).size} distinct child labels kept as metadata.child`; break;
+    case 'N16': entry.applied = portalHidden.length; entry.labels = [...R.PORTAL_HIDDEN.mains.map((m) => `${m} (every sub)`), ...R.PORTAL_HIDDEN.subs.map(([m, sub]) => `${m} › ${sub}`)]; break;
+    case 'N17': entry.applied = formsAppliedCount; entry.labels = Object.entries(formsApplied).map(([kind, keys]) => `${FORM_KINDS[kind].title} ${keys.length}`); break;
     default: entry.applied = null; entry.note = `applied when commit ${rule.appliesIn} loads its rows`;
   }
   return entry;
@@ -454,7 +549,18 @@ const report = {
     totals: { roots: rootRows.length + platformCounts.roots, categories: allCategories.length + platformCounts.categories, leaves: incLeafRows.length + chgLeaves.length + platformCounts.leaves },
     incident: { areas: incidentAreas.length, catalogs: incCategoryRows.length, types: incLeafRows.length, other: otherLeaves.length, inactiveCatalogs: R.INACTIVE_CATEGORY_KEYS.length, inactiveTypes: incLeafRows.filter((l) => l.inactive).length },
     activity: { mains: requestMains.length, subs: activitySubRows.length, shared, requestOnly, changeOnly, changeActivities: chgLeaves.length },
-    request: { items: reqFile.rows.length, approval: requestApproval, classes: requestClasses, assignmentGroups: Object.fromEntries([...requestGroups].sort((a, b) => b[1] - a[1])) },
+    request: {
+      items: reqFile.rows.length,
+      approval: requestApproval,
+      approvals: requestItems.filter((x) => x.approval).length,
+      classes: requestClasses,
+      portalHidden: portalHidden.length,
+      formsApplied: formsAppliedCount,
+      formsByKind: Object.fromEntries(Object.entries(formsApplied).map(([k, keys]) => [k, keys.length])),
+      teams: Object.fromEntries([...requestItems.reduce((m, x) => m.set(x.team, (m.get(x.team) ?? 0) + 1), new Map())].sort((a, b) => b[1] - a[1])),
+      assignmentGroups: Object.fromEntries([...requestGroups].sort((a, b) => b[1] - a[1])),
+      approvalAnomalies: Object.values(approvalAnomalies).reduce((n, list) => n + list.length, 0),
+    },
     change: { standardCandidates: standardCandidates.length, lowRiskCandidates: standardCandidates.filter((c) => c.risk === 'low').length, mediumRiskCandidates: standardCandidates.filter((c) => c.risk === 'medium').length, destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES.length, commercialFirst: commercialFirst.length, sdwanAdditions: chgFile.rows.filter((r) => r.Status === 'Added V1').length },
   },
   roots: rootRows.map((r) => ({ key: r.key, label: r.label, domain: r.domain, appliesTo: r.appliesTo, source: r.metadata.source, sourceNames: r.metadata.sourceNames })),
@@ -476,6 +582,16 @@ const report = {
     commercialFirst,
     destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES,
   },
+  request: {
+    portalHidden: portalHidden.map((key) => {
+      const x = requestItems.find((i) => i.key === key);
+      return { key, id: x.metadata.sourceId, path: `${x.description} › ${x.name}` };
+    }),
+    forms: Object.fromEntries(Object.entries(FORM_KINDS).map(([kind, def]) => [kind, { title: def.title, fields: def.fields.map((f) => `${f.label}${f.required ? '' : ' (optional)'}`), items: formsApplied[kind].length, names: [...new Set(requestItems.filter((x) => x.formKind === kind).map((x) => x.name))].sort() }])),
+    groupFolds,
+    approvalAnomalies,
+    repeatedNames: [...requestItems.reduce((m, x) => m.set(x.name, (m.get(x.name) ?? 0) + 1), new Map())].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, items: n })),
+  },
 };
 
 // ---------------------------------------------------------------- write
@@ -495,12 +611,20 @@ const activityTree = {
   categories: strip(activitySubRows),
 };
 const changeActivities = { _source: chgFile.source, rules: ['N1', 'N2', 'N3', 'N5', 'N6', 'N12', 'N13', 'N15'], leaves: chgLeaves };
+const requestItemsFile = {
+  _source: reqFile.source,
+  rules: ['N1', 'N3', 'N4', 'N5', 'N6', 'N9', 'N10', 'N11', 'N14', 'N15', 'N16', 'N17', 'N18'],
+  /** Form kind -> fields (forms.mjs); the seed copies the fields of an item's `formKind` onto `form_schema`. */
+  forms: FORMS,
+  items: requestItems,
+};
 
 mkdirSync(outDir, { recursive: true });
 const write = (name, data) => writeFileSync(path.join(outDir, name), `${JSON.stringify(data, null, 2)}\n`);
 write('incident-tree.json', incidentTree);
 write('activity-tree.json', activityTree);
 write('change-activities.json', changeActivities);
+write('request-items.json', requestItemsFile);
 write('report.json', report);
 writeFileSync(docsFile, writeReport(report));
 
@@ -509,4 +633,5 @@ console.log(`  roots       ${report.counts.options.roots} from the masters + ${p
 console.log(`  categories  ${report.counts.options.categories} (${incCategoryRows.length} incident catalogs + ${activitySubRows.length} activity subs: ${shared} shared, ${requestOnly} request-only, ${changeOnly} change-only) + ${platformCounts.categories} platform = ${report.counts.totals.categories}`);
 console.log(`  leaves      ${report.counts.options.leaves} (${incLeafRows.length} incident types, ${otherLeaves.length} Other; ${chgLeaves.length} change activities) + ${platformCounts.leaves} platform = ${report.counts.totals.leaves}`);
 console.log(`  inactive    ${R.INACTIVE_CATEGORY_KEYS.length} catalogs, ${report.counts.incident.inactiveTypes} types (Q10)`);
-console.log(`  wrote ${['incident-tree.json', 'activity-tree.json', 'change-activities.json', 'report.json'].join(', ')} to ${path.relative(process.cwd(), outDir)} and ${path.relative(process.cwd(), docsFile)}`);
+console.log(`  requests    ${requestItems.length} items: ${report.counts.request.approvals} with approval, classes ${Object.entries(requestClasses).sort().map(([k, v]) => `${k} ${v}`).join(' / ')}, ${portalHidden.length} portal-hidden (N16), ${formsAppliedCount} with a generic form (N17), ${report.counts.request.approvalAnomalies} approval anomalies listed (Q13)`);
+console.log(`  wrote ${['incident-tree.json', 'activity-tree.json', 'change-activities.json', 'request-items.json', 'report.json'].join(', ')} to ${path.relative(process.cwd(), outDir)} and ${path.relative(process.cwd(), docsFile)}`);

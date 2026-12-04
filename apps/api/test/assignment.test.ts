@@ -204,15 +204,15 @@ describe('request routing and the strategies', () => {
   it("item_team_first (the default) applies the item's team; rules_first lets a customer-scoped rule beat it and keeps the item's team over the fallback", async () => {
     const [rule] = await withSystem((tx) => tx.insert(schema.assignmentRules).values({ name: `Customer ${S} requests`, sortOrder: -100, conditions: { ticketTypes: ['request'], customerIds: [ids.customer] }, teamId: ids.rrTeam, strategy: 'team', isActive: true }).returning());
     ids.custRule = rule!.id;
-    const byItem = await raise({ type: 'request', title: `Item first ${S}`, catalogItemId: ids.item });
+    const byItem = await raise({ type: 'request', title: `Item first ${S}`, catalogItemId: ids.item, formData: { details: 'routing test' } });
     expect(byItem.assignedTeamId).toBe(ids.itemTeam);
     await withSetting('tickets.request_routing', 'rules_first', async () => {
-      const byRule = await raise({ type: 'request', title: `Rules first ${S}`, catalogItemId: ids.item });
+      const byRule = await raise({ type: 'request', title: `Rules first ${S}`, catalogItemId: ids.item, formData: { details: 'routing test' } });
       expect(byRule.assignedTeamId).toBe(ids.rrTeam);
       expect((await activities(byRule.id)).some((a) => a.summary.includes(`rule "Customer ${S} requests"`))).toBe(true);
       // With the rule off, no rule matches: the item's team applies, not the fallback.
       await withSystem((tx) => tx.update(schema.assignmentRules).set({ isActive: false }).where(eq(schema.assignmentRules.id, rule!.id)));
-      const noRule = await raise({ type: 'request', title: `Rules first, none match ${S}`, catalogItemId: ids.item });
+      const noRule = await raise({ type: 'request', title: `Rules first, none match ${S}`, catalogItemId: ids.item, formData: { details: 'routing test' } });
       expect(noRule.assignedTeamId).toBe(ids.itemTeam);
     });
   });

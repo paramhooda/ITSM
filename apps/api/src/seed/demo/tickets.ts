@@ -129,7 +129,7 @@ function assigneeFor(rng: Rng, teamKey: string, cls: ClassificationRef | null, c
     case 'm365':
       return rng.weighted([['joseph', 0.7], ['meera', 0.3]]);
     case 'sap':
-      return 'nandini';
+      return rng.weighted([['nandini', 0.7], ['arjun', 0.2], ['deepak', 0.1]]);
     case 'mft':
       return 'joseph';
     case 'soc':
@@ -282,10 +282,10 @@ function buildPlans(state: DemoState): Plan[] {
       // certificate expiry, the maintenance window) has a filled example whatever the draw sequence: a customer that buys the
       // template's service takes the templates not yet seen before drawing by weight.
       const owed = REQUEST_TEMPLATES.find((r) => !seenRequestTemplates.has(r.key) && (!r.serviceKey || covered.has(r.serviceKey)));
-      const t = owed ?? rng.weighted(REQUEST_TEMPLATES.map((r): [RequestTemplate, number] => [r, (r.key === 'maintenance_window' && !cust.domains.amc ? 0.2 : r.weight) * (r.serviceKey && !covered.has(r.serviceKey) ? 0.12 : 1)]));
+      const t = owed ?? rng.weighted(REQUEST_TEMPLATES.map((r): [RequestTemplate, number] => [r, (r.key === 'mount_hardware' && !cust.domains.amc ? 0.2 : r.weight) * (r.serviceKey && !covered.has(r.serviceKey) ? 0.12 : 1)]));
       seenRequestTemplates.add(t.key);
       const site = pickSite(rng, cust, null);
-      const ci = pickCi(rng, cust, site, t.catalogKey === 'config_change' ? ['firewall', 'network_switch'] : t.catalogKey === 'certificate_renewal' ? ['application'] : []);
+      const ci = pickCi(rng, cust, site, t.ciTypes ?? []);
       const sourceKey = rng.weighted(t.sources.map(([k, w]): [string, number] => [k, w]));
       const req = requesterOf(sourceKey);
       const catalog = state.refs.catalogItem(t.catalogKey);
@@ -293,7 +293,10 @@ function buildPlans(state: DemoState): Plan[] {
       const open = rng.chance(0.12);
       const createdAt = sampleCreatedAt(rng, now, open, false, worksWeekends);
       const svc = t.serviceKey ? state.services.get(t.serviceKey) : null;
-      const teamKey = svc?.teamKey ?? 'service_desk';
+      // A request is fulfilled by its catalog item's team (the request master's assignment group folded onto the thirteen teams),
+      // which is what the product writes on a request raised through the portal; the two Workplace items carry no team and
+      // follow the service's team, else the Service Desk.
+      const teamKey = catalog.teamId ? state.refs.teamKey(catalog.teamId) : (svc?.teamKey ?? 'service_desk');
       const outcome: Outcome = !open ? 'resolved' : rng.weighted([['new', 0.25], ['in_progress', 0.6], ['pending_customer', 0.15]]);
       const approvalDecision = hasApproval ? (open && rng.chance(0.4) ? 'pending' : rng.chance(0.08) ? 'rejected' : 'approved') : null;
       const assigneeKey = outcome === 'new' || approvalDecision === 'pending' || approvalDecision === 'rejected' ? null : assigneeFor(rng, teamKey, svc?.classification ?? null, cust);

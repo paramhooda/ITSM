@@ -638,20 +638,60 @@ export interface SavedView {
   isOwner: boolean;
 }
 
+/** A request type as `GET /catalog/items` lists it for staff (a customer user gets the same row without the internal fields). */
 export interface CatalogItem {
   id: string;
   key?: string;
   name: string;
+  /** "Main › Sub › Child" on a loaded default; whatever the administrator wrote otherwise. */
   description?: string | null;
   fulfilmentClassId?: string | null;
   fulfilmentClassLabel?: string | null;
+  /** The item's own form as stored (empty for most loaded defaults); `effectiveFormSchema` is what a request must fill. */
   formSchema: CatalogField[];
+  /** The item's own form, or the one required Details field when it has none. */
+  effectiveFormSchema?: CatalogField[];
   categoryId?: string | null;
   ticketCategoryId?: string | null;
+  ticketCategoryLabel?: string | null;
+  /** `[rootLabel, subLabel]` of the activity sub, or `[subLabel]` for a parentless category. */
+  ticketCategoryPath?: string[] | null;
+  rootId?: string | null;
+  rootLabel?: string | null;
   defaultPriorityId?: string | null;
+  defaultPriorityLabel?: string | null;
   serviceId?: string | null;
+  serviceName?: string | null;
+  teamId?: string | null;
+  teamName?: string | null;
   approvalWorkflowId?: string | null;
+  approvalWorkflowName?: string | null;
+  /** The assignment group of the master row a loaded default came from (staff only). */
+  sourceGroup?: string | null;
+  portalVisible?: boolean;
+  isActive?: boolean;
+  sortOrder?: number;
 }
+
+/**
+ * The field a request on a form-less item must fill, as the API's `effectiveFormSchema` returns it; kept here only
+ * for a row that arrived without the projection (an older cache), so the form is never empty on the screen while
+ * the API would refuse the request.
+ */
+export const DETAILS_FIELD: CatalogField = { key: 'details', label: 'Details', type: 'textarea', required: true, helpText: 'What exactly is needed, for which system, user or site, and by when' };
+
+/** The fields a request on the item asks for: its own form, or the one Details field. */
+export const effectiveFormOf = (item: Pick<CatalogItem, 'formSchema' | 'effectiveFormSchema'> | null | undefined): CatalogField[] => (item ? item.effectiveFormSchema ?? (item.formSchema?.length ? item.formSchema : [DETAILS_FIELD]) : []);
+
+/** True when every required field of the form has a value. */
+export const formComplete = (fields: CatalogField[], data: Record<string, unknown>) => fields.every((f) => !f.required || (data[f.key] !== undefined && data[f.key] !== null && data[f.key] !== '' && !(typeof data[f.key] === 'string' && !(data[f.key] as string).trim())));
+
+/** "Main › Sub" for a catalog row, from the path the API projects or the labels the row carries. */
+export const catalogPathOf = (item: Pick<CatalogItem, 'ticketCategoryPath' | 'rootLabel' | 'ticketCategoryLabel'> | null | undefined): string => {
+  if (!item) return '';
+  const parts = item.ticketCategoryPath?.length ? item.ticketCategoryPath : [item.rootLabel, item.ticketCategoryLabel].filter((x): x is string => !!x);
+  return parts.join(' › ');
+};
 
 export interface CatalogField {
   key: string;

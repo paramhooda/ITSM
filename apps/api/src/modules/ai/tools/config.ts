@@ -6,7 +6,6 @@ import { listOptions, listConfig, listSettings, getPriorityMatrix, optionsByIds,
 import { teamDirectory } from '@/modules/iam/service';
 import { listServices } from '@/modules/services/service';
 import { listItems as listCatalogItems } from '@/modules/catalog/service';
-import { portalCatalog } from '@/modules/portal/service';
 import { customerScope } from '@/modules/contracts/scope';
 import { define } from './types';
 import { isCustomerUser, resolveCustomerId } from '../helpers';
@@ -104,15 +103,26 @@ export const CONFIG: ReturnType<typeof define>[] = [
     portal: ['portal:tickets'],
     action: false,
     run: async (ctx, input) => {
-      if (isCustomerUser(ctx)) {
-        const res = await portalCatalog(ctx);
-        const items = res.items.filter((i) => !input.q || i.name.toLowerCase().includes(input.q.toLowerCase()));
-        return { items: items.slice(0, 40).map((i) => ({ id: i.id, key: i.key, name: i.name, description: i.description, category: i.categoryLabel, service: i.serviceName, requiresApproval: i.requiresApproval, defaultPriority: i.defaultPriorityLabel, fields: ((i.formSchema ?? []) as { key: string; label?: string; type?: string; required?: boolean }[]).map((f) => ({ key: f.key, label: f.label ?? f.key, type: f.type ?? 'text', required: !!f.required })) })), link: '/portal/tickets/new' };
-      }
+      // One fenced list for both: a customer user sees the active, portal-visible items offered to their organisation; `q` matches the name and the path (Main › Sub › Child, the description of a loaded item).
       const customerId = await resolveCustomerId(ctx, input.customer);
-      const res = await listCatalogItems(ctx, { q: input.q, customerId, active: true });
+      const res = await listCatalogItems(ctx, isCustomerUser(ctx) ? { q: input.q } : { q: input.q, customerId, active: true });
       const items = res.items as unknown as Record<string, unknown>[];
-      return { items: items.slice(0, 40).map((i) => ({ id: i.id, key: i.key, name: i.name, description: i.description, category: i.categoryLabel ?? null, service: i.serviceName ?? null, requiresApproval: !!i.approvalWorkflowId, defaultPriority: i.defaultPriorityLabel ?? null, portalVisible: i.portalVisible, fields: ((i.formSchema ?? []) as { key: string; label?: string; type?: string; required?: boolean }[]).map((f) => ({ key: f.key, label: f.label ?? f.key, type: f.type ?? 'text', required: !!f.required })) })), link: '/admin/catalog' };
+      const fieldsOf = (i: Record<string, unknown>) => ((i.effectiveFormSchema ?? i.formSchema ?? []) as { key: string; label?: string; type?: string; required?: boolean }[]).map((f) => ({ key: f.key, label: f.label ?? f.key, type: f.type ?? 'text', required: !!f.required }));
+      const rows = items.slice(0, 40).map((i) => ({
+        id: i.id,
+        key: i.key,
+        name: i.name,
+        description: i.description,
+        path: Array.isArray(i.ticketCategoryPath) ? (i.ticketCategoryPath as string[]).join(' › ') : null,
+        category: i.categoryLabel ?? null,
+        service: i.serviceName ?? null,
+        requiresApproval: !!i.approvalWorkflowId,
+        fulfilmentClass: i.fulfilmentClassLabel ?? null,
+        defaultPriority: i.defaultPriorityLabel ?? null,
+        ...(isCustomerUser(ctx) ? {} : { team: i.teamName ?? null, portalVisible: i.portalVisible }),
+        fields: fieldsOf(i),
+      }));
+      return { items: rows, total: items.length, link: isCustomerUser(ctx) ? '/portal/tickets/new' : '/admin/catalog' };
     },
     summary: (_i, result) => `Listed ${(result as { items: unknown[] }).items.length} catalog items`,
   }),

@@ -7,9 +7,9 @@
  * the loaded rows in Administration, never these rules.
  *
  * Rules that act on the request catalog *items* (N4 team fold, N9 priority,
- * N10 fulfilment class, N11 approval, N16 portal visibility, N17 forms) are
- * defined here so the generator has one place for every rule, but they are
- * only applied when the items load (commit 4); the `appliesIn` field says so.
+ * N10 fulfilment class, N11 approval, N14 child label, N16 portal visibility,
+ * N17 forms) are defined here as well, so the generator has one place for every
+ * rule; `appliesIn` records the commit that first applied each.
  */
 
 /** Rule register: id, one-line statement, which commit applies it. */
@@ -147,8 +147,43 @@ export const EXCLUDED_COLUMNS = {
   change: ['Recommended Change Type', 'Implementation Boundary', 'Review Action', 'Review Notes', 'Status', 'Original S.No', 'CAB Condition'],
 };
 
-/** N4 (applied in commit 4): request assignment group -> the group it is the same team as. */
+/** N4: request assignment group -> the group it is the same team as (both resolve to one team; the item keeps the group it was supplied with). */
 export const GROUP_FOLD = { 'Network Security Team': 'Network Security / Firewall Team' };
+
+/** N6/N15: the request master id as the catalog item key (`N-0001` -> `n_0001`, `M3-0333` -> `m3_0333`; the number is global across prefixes). */
+export const requestKey = (id) => id.toLowerCase().replace(/-/g, '_');
+
+/**
+ * N16: the request items that load portal-hidden (`portal_visible = false`): the
+ * MSP's internal lifecycle and tool administration, not something a customer
+ * orders. By main, or by (main, sub) pair, matched on the master's own names
+ * before N18; the generator asserts the count. The Catalog page's Portal pill
+ * flips any of them back.
+ */
+export const PORTAL_HIDDEN = {
+  mains: ['ITSM Administration'],
+  subs: [
+    ['Endpoint Security', 'Customer Lifecycle'],
+    ['Vulnerability Management', 'Customer Lifecycle'],
+    ['SOC', 'SOC Customer'],
+    ['Public Cloud', 'Distributor Portal'],
+  ],
+  expected: 30,
+};
+export const isPortalHidden = (main, sub) => PORTAL_HIDDEN.mains.includes(main) || PORTAL_HIDDEN.subs.some(([m, s]) => m === main && s === sub);
+
+/**
+ * Q13: the approval anomalies the validation survey flagged (data-validation 2.3
+ * and 5), loaded as supplied and listed for the IT team: creations the master
+ * leaves without approval, F1 (4 business hours) rows that require approval,
+ * and governance deliverables with approval whose sibling reports have none.
+ * Ids for the first two; names for the third (the generator resolves them).
+ */
+export const APPROVAL_ANOMALIES = {
+  creationsWithoutApproval: ['S-0140', 'S-0141', 'S-0390', 'S-0392', 'IA-0455', 'N-0005'],
+  f1WithApproval: ['M3-0335', 'M3-0342', 'ES-0414', 'ES-0415', 'SB-0481'],
+  reportsWithApproval: ['Vulnerability Report', 'Vulnerability Trend Report', 'Billing Report', 'SLA Report', 'Access Log Report', 'Transfer Audit Report', 'Incident Report', 'Log Report', 'Firefighter Log Report', 'Monitoring Audit Evidence', 'Export VM', 'Customer Data Export'],
+};
 
 /** N10 (applied in commit 2): fulfilment class -> the target stored once on the class option. */
 export const FULFILMENT_CLASSES = {

@@ -1,10 +1,12 @@
-import { eq, and, asc, sql, inArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, asc, sql, inArray, getTableColumns, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
 import { isCustomerUser } from '@/core/authz';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
+import { classificationPath } from '@/modules/tickets/classification';
 
 /**
  * Service request catalog: request types with their own forms, approvals, SLA
@@ -71,8 +73,32 @@ export interface ListFilters {
   portal?: boolean;
   customerId?: string;
   categoryId?: string;
+  /** Items whose ticket category (the activity sub) sits under this classification root (`ticket_service_area`). */
+  rootId?: string;
+  /** Items whose ticket category is this sub. */
+  ticketCategoryId?: string;
+  /** The assignment group of the request master the item was loaded from (`metadata.assignmentGroup`), the Source group pill. */
+  sourceGroup?: string;
+  teamId?: string;
   active?: boolean;
   q?: string;
+  /** Only these rows (the portal's item route narrows the fenced list to the one picked); an empty array matches nothing. */
+  ids?: string[];
+}
+
+/**
+ * The one field every form-less item asks (N17): a request never arrives with
+ * only a summary. Shown by the portal and the staff form whenever an item's
+ * `formSchema` is empty, and required by `validateFormData` through
+ * `effectiveFormSchema`; an administrator who wants other fields gives the
+ * item a form of its own, which replaces it.
+ */
+export const DETAILS_FIELD: FormField = { key: 'details', label: 'Details', type: 'textarea', required: true, helpText: 'What exactly is needed, for which system, user or site, and by when' };
+
+/** The fields a request on this item must fill: the item's own form, or the implicit Details field when it has none. */
+export function effectiveFormSchema(fields: unknown): FormField[] {
+  const own = Array.isArray(fields) ? (fields as FormField[]) : [];
+  return own.length ? own : [DETAILS_FIELD];
 }
 
 const KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
@@ -142,6 +168,11 @@ async function assertRefs(ctx: Ctx, input: Partial<CatalogItemInput>) {
   }
 }
 
+/** The ticket category (activity sub) joined for the root filter and the path. */
+const ticketCategory = alias(schema.configOptions, 'ticket_category_option');
+/** The sub's service area (Main), joined for the list's order: Main › Sub › item in the masters' order, so the Workplace nine sit together under End User Computing instead of interleaving with the firewall items by bare sort order. */
+const rootArea = alias(schema.configOptions, 'root_area_option');
+
 const itemColumns = () => ({
   ...getTableColumns(schema.catalogItems),
   categoryLabel: schema.configOptions.label,
@@ -157,6 +188,8 @@ function baseQuery(ctx: Ctx) {
     .select(itemColumns())
     .from(schema.catalogItems)
     .leftJoin(schema.configOptions, eq(schema.configOptions.id, schema.catalogItems.categoryId))
+    .leftJoin(ticketCategory, eq(ticketCategory.id, schema.catalogItems.ticketCategoryId))
+    .leftJoin(rootArea, eq(rootArea.id, ticketCategory.parentId))
     .leftJoin(schema.slaPolicies, eq(schema.slaPolicies.id, schema.catalogItems.slaPolicyId))
     .leftJoin(schema.teams, eq(schema.teams.id, schema.catalogItems.teamId))
     .leftJoin(schema.approvalWorkflows, eq(schema.approvalWorkflows.id, schema.catalogItems.approvalWorkflowId))
@@ -165,27 +198,51 @@ function baseQuery(ctx: Ctx) {
 
 const offeredTo = (customerId: string) => sql`(cardinality(${schema.catalogItems.customerIds}) = 0 OR ${customerId}::uuid = ANY(${schema.catalogItems.customerIds}))`;
 
-type LabelledRow = { ticketCategoryId: string | null; defaultPriorityId: string | null; fulfilmentClassId: string | null };
+type LabelledRow = { ticketCategoryId: string | null; defaultPriorityId: string | null; fulfilmentClassId: string | null; formSchema: Record<string, unknown>[]; metadata: Record<string, unknown> | null };
 
-async function loadOptionLabels(ctx: Ctx, rows: LabelledRow[]) {
-  const ids = [...new Set(rows.flatMap((r) => [r.ticketCategoryId, r.defaultPriorityId, r.fulfilmentClassId]).filter((x): x is string => !!x))];
-  if (!ids.length) return new Map<string, string>();
-  const opts = await ctx.tx.select({ id: schema.configOptions.id, label: schema.configOptions.label }).from(schema.configOptions).where(inArray(schema.configOptions.id, ids));
-  return new Map(opts.map((o) => [o.id, o.label]));
+interface ItemLabels {
+  options: Map<string, string>;
+  /** The ticket category's chain: `[rootLabel, subLabel]`, or `[subLabel]` for a parentless category. */
+  paths: Map<string, { rootId: string | null; rootLabel: string | null; path: string[] }>;
 }
 
-/** The option labels a row carries by id: the ticket category, the default priority and the fulfilment class. */
-function withLabels<T extends LabelledRow>(r: T, labels: Map<string, string>) {
+async function loadOptionLabels(ctx: Ctx, rows: LabelledRow[]): Promise<ItemLabels> {
+  const ids = [...new Set(rows.flatMap((r) => [r.defaultPriorityId, r.fulfilmentClassId]).filter((x): x is string => !!x))];
+  const opts = ids.length ? await ctx.tx.select({ id: schema.configOptions.id, label: schema.configOptions.label }).from(schema.configOptions).where(inArray(schema.configOptions.id, ids)) : [];
+  const chain = await classificationPath(ctx.tx, rows.map((r) => r.ticketCategoryId));
+  const paths = new Map<string, { rootId: string | null; rootLabel: string | null; path: string[] }>();
+  for (const [id, node] of chain) {
+    const root = node.ancestors[0] ?? null;
+    paths.set(id, { rootId: root?.id ?? null, rootLabel: root?.label ?? null, path: [...node.ancestors.map((a) => a.label), node.label] });
+  }
+  return { options: new Map(opts.map((o) => [o.id, o.label])), paths };
+}
+
+/**
+ * What a row carries beyond its columns: the option labels (ticket category,
+ * default priority, fulfilment class), the ticket category's path as
+ * `[rootLabel, subLabel]` with the root id (the Main and Category columns and
+ * the portal's grouping), the source group of a loaded default, and the form a
+ * request on it must fill (the item's own or the implicit Details field).
+ */
+function withLabels<T extends LabelledRow>(r: T, labels: ItemLabels) {
+  const chain = r.ticketCategoryId ? labels.paths.get(r.ticketCategoryId) : undefined;
   return {
     ...r,
-    ticketCategoryLabel: r.ticketCategoryId ? labels.get(r.ticketCategoryId) ?? null : null,
-    defaultPriorityLabel: r.defaultPriorityId ? labels.get(r.defaultPriorityId) ?? null : null,
-    fulfilmentClassLabel: r.fulfilmentClassId ? labels.get(r.fulfilmentClassId) ?? null : null,
+    ticketCategoryLabel: chain ? chain.path[chain.path.length - 1] ?? null : null,
+    ticketCategoryPath: chain?.path ?? null,
+    rootId: chain?.rootId ?? null,
+    rootLabel: chain?.rootLabel ?? null,
+    defaultPriorityLabel: r.defaultPriorityId ? labels.options.get(r.defaultPriorityId) ?? null : null,
+    fulfilmentClassLabel: r.fulfilmentClassId ? labels.options.get(r.fulfilmentClassId) ?? null : null,
+    sourceGroup: typeof r.metadata?.assignmentGroup === 'string' ? (r.metadata.assignmentGroup as string) : null,
+    effectiveFormSchema: effectiveFormSchema(r.formSchema),
   };
 }
 
-export async function listItems(ctx: Ctx, f: ListFilters = {}) {
-  const conds = [];
+/** The WHERE of a list: the viewer's fence and the filters; shared by the list and the bulk team action so both see the same rows. */
+function listConditions(ctx: Ctx, f: ListFilters): SQL[] {
+  const conds: SQL[] = [];
   const customerUser = isCustomerUser(ctx.user);
   if (customerUser) {
     if (!ctx.user.customerId) throw new ForbiddenError('Customer context required');
@@ -199,17 +256,49 @@ export async function listItems(ctx: Ctx, f: ListFilters = {}) {
     if (f.active !== undefined) conds.push(eq(schema.catalogItems.isActive, f.active));
   }
   if (f.categoryId) conds.push(eq(schema.catalogItems.categoryId, f.categoryId));
+  if (f.ticketCategoryId) conds.push(eq(schema.catalogItems.ticketCategoryId, f.ticketCategoryId));
+  // A root names every sub under it; a parentless category is its own root.
+  if (f.rootId) conds.push(sql`(${ticketCategory.parentId} = ${f.rootId}::uuid OR (${ticketCategory.parentId} IS NULL AND ${ticketCategory.id} = ${f.rootId}::uuid))`);
+  if (f.teamId) conds.push(eq(schema.catalogItems.teamId, f.teamId));
+  if (f.ids) conds.push(f.ids.length ? inArray(schema.catalogItems.id, f.ids) : sql`false`);
+  if (f.sourceGroup?.trim()) conds.push(sql`${schema.catalogItems.metadata}->>'assignmentGroup' = ${f.sourceGroup.trim()}`);
   if (f.q?.trim()) {
     const pattern = `%${f.q.trim().replace(/[%_]/g, (m) => `\\${m}`)}%`;
-    conds.push(sql`(${schema.catalogItems.name} ILIKE ${pattern} OR ${schema.catalogItems.description} ILIKE ${pattern} OR ${schema.catalogItems.key} ILIKE ${pattern})`);
+    // The description is the Main › Sub › Child path of a loaded item; the class code (F2) and the source group are searchable too.
+    conds.push(sql`(${schema.catalogItems.name} ILIKE ${pattern} OR ${schema.catalogItems.description} ILIKE ${pattern} OR ${schema.catalogItems.key} ILIKE ${pattern} OR ${schema.catalogItems.metadata}->>'fulfilmentClass' ILIKE ${pattern} OR ${schema.catalogItems.metadata}->>'assignmentGroup' ILIKE ${pattern})`);
   }
+  return conds;
+}
+
+export async function listItems(ctx: Ctx, f: ListFilters = {}) {
+  const customerUser = isCustomerUser(ctx.user);
+  const conds = listConditions(ctx, f);
   const rows = await baseQuery(ctx)
     .where(conds.length ? and(...conds) : undefined)
-    .orderBy(asc(schema.catalogItems.sortOrder), asc(schema.catalogItems.name));
+    .orderBy(asc(rootArea.sortOrder), asc(rootArea.label), asc(ticketCategory.sortOrder), asc(ticketCategory.label), asc(schema.catalogItems.sortOrder), asc(schema.catalogItems.name));
   const labels = await loadOptionLabels(ctx, rows);
   const items = rows.map((r) => withLabels(r, labels));
   // Customer users never see internal fulfilment details, nor the provenance notes in `metadata`.
-  return { items: customerUser ? items.map(({ fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, metadata: _m, ...rest }) => rest) : items };
+  return { items: customerUser ? items.map(({ fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, metadata: _m, sourceGroup: _g, ...rest }) => rest) : items };
+}
+
+/**
+ * How many items the filters match, and how many of those are active and
+ * portal-visible: the Overview tile's number, under the fence and the filters of
+ * the list so it reproduces on the Catalog page without downloading the rows.
+ */
+export async function countItems(ctx: Ctx, f: ListFilters = {}) {
+  const conds = listConditions(ctx, f);
+  const [row] = await ctx.tx
+    .select({
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) FILTER (WHERE ${schema.catalogItems.isActive})::int`,
+      portalVisible: sql<number>`count(*) FILTER (WHERE ${schema.catalogItems.isActive} AND ${schema.catalogItems.portalVisible})::int`,
+    })
+    .from(schema.catalogItems)
+    .leftJoin(ticketCategory, eq(ticketCategory.id, schema.catalogItems.ticketCategoryId))
+    .where(conds.length ? and(...conds) : undefined);
+  return { total: row?.total ?? 0, active: row?.active ?? 0, portalVisible: row?.portalVisible ?? 0 };
 }
 
 export async function getItem(ctx: Ctx, id: string) {
@@ -218,10 +307,48 @@ export async function getItem(ctx: Ctx, id: string) {
   if (isCustomerUser(ctx.user)) {
     const visible = row.isActive && row.portalVisible && (!row.customerIds.length || (ctx.user.customerId ? row.customerIds.includes(ctx.user.customerId) : false));
     if (!visible) throw new NotFoundError('Catalog item');
-    const { fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, metadata: _m, ...rest } = row;
-    return withLabels(rest, await loadOptionLabels(ctx, [row]));
+    const { fulfilmentInstructions: _f, customerIds: _c, ticketCount: _t, sourceGroup: _g, metadata: _m, ...rest } = withLabels(row, await loadOptionLabels(ctx, [row]));
+    return rest;
   }
   return withLabels(row, await loadOptionLabels(ctx, [row]));
+}
+
+/**
+ * Sets the fulfilment team on every item the filter matches (the toolbar's
+ * *Set team for the filtered items*): splitting a folded assignment group onto a
+ * team of its own is a Source group filter and one call. A team id must name an
+ * active team; null clears the team so the assignment rules decide. One
+ * statement, one audit entry with the count and the filter; the ids are
+ * returned so the page can say which rows moved. `onlyIds` narrows the filter to
+ * the rows the page shows: the Catalog page filters client-side over columns
+ * the list query cannot express (a team's name, the portal flag), so it sends
+ * the ids of its view with the conditions, and only rows in both move.
+ */
+export async function bulkSetTeam(ctx: Ctx, filter: ListFilters, teamId: string | null, onlyIds?: string[]) {
+  if (isCustomerUser(ctx.user)) throw new ForbiddenError('Customer users cannot change the catalog');
+  let teamName: string | null = null;
+  if (teamId) {
+    const [t] = await ctx.tx.select({ id: schema.teams.id, name: schema.teams.name, isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.id, teamId)).limit(1);
+    if (!t) throw new ValidationError('Team not found');
+    if (!t.isActive) throw new ValidationError(`${t.name} is inactive; pick an active team`);
+    teamName = t.name;
+  }
+  const { portal: _p, customerId: _c, ...scope } = filter;
+  const conds = listConditions(ctx, scope);
+  if (onlyIds) {
+    if (!onlyIds.length) return { updated: 0, ids: [], teamId, teamName };
+    conds.push(inArray(schema.catalogItems.id, [...new Set(onlyIds)]));
+  }
+  const matched = await ctx.tx
+    .select({ id: schema.catalogItems.id })
+    .from(schema.catalogItems)
+    .leftJoin(ticketCategory, eq(ticketCategory.id, schema.catalogItems.ticketCategoryId))
+    .where(conds.length ? and(...conds) : undefined);
+  const ids = matched.map((r) => r.id);
+  if (!ids.length) return { updated: 0, ids, teamId, teamName };
+  const rows = await ctx.tx.update(schema.catalogItems).set({ teamId, updatedAt: new Date() }).where(inArray(schema.catalogItems.id, ids)).returning({ id: schema.catalogItems.id });
+  await ctx.audit({ entityType: 'catalog_item', action: 'bulk_set_team', entityLabel: teamName ?? 'No team', metadata: { teamId, teamName, count: rows.length, filter: scope, ...(onlyIds ? { requested: onlyIds.length } : {}), ids: rows.map((r) => r.id) } });
+  return { updated: rows.length, ids: rows.map((r) => r.id), teamId, teamName };
 }
 
 const KEY_FORMAT = /^[a-z0-9_]+$/;

@@ -22,7 +22,7 @@ const meta = { requestId: `test-ai-scn-${S}`, ip: '127.0.0.1' };
 const ALPHA = `Scenario Alpha ${S}`;
 let admin: Principal;
 let portalUser: Principal;
-const ids = { a: '', siteA: '', service: '', userA: '', p1: '' };
+const ids = { a: '', siteA: '', service: '', userA: '', approverA: '', p1: '' };
 const ticketIds: string[] = [];
 const articleIds: string[] = [];
 const numbers: Record<string, string> = {};
@@ -82,6 +82,11 @@ beforeAll(async () => {
     const [u] = await tx.insert(schema.users).values({ email: `scn-portal-${S}@test.local`, name: 'Scenario Portal User', userType: 'customer', customerId: ca!.id, status: 'active' }).returning({ id: schema.users.id });
     ids.userA = u!.id;
     await tx.insert(schema.userRoles).values({ userId: u!.id, roleId: role!.id, customerId: ca!.id });
+    // The organisation has an approver (a customer administrator), so a customer-approval request waits on it rather than falling back to the service manager.
+    const [adminRole] = await tx.select({ id: schema.roles.id }).from(schema.roles).where(eq(schema.roles.key, 'customer_admin')).limit(1);
+    const [approver] = await tx.insert(schema.users).values({ email: `scn-approver-${S}@test.local`, name: 'Scenario Approver', userType: 'customer', customerId: ca!.id, status: 'active' }).returning({ id: schema.users.id });
+    ids.approverA = approver!.id;
+    await tx.insert(schema.userRoles).values({ userId: approver!.id, roleId: adminRole!.id, customerId: ca!.id });
     const [p1] = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(eq(schema.configOptions.key, 'p1')).limit(1);
     ids.p1 = p1!.id;
   });
@@ -107,7 +112,7 @@ afterAll(async () => {
     await tx.delete(schema.aiConversations).where(inArray(schema.aiConversations.userId, [admin.id, ids.userA]));
     if (articleIds.length) await tx.delete(schema.kbArticles).where(inArray(schema.kbArticles.id, articleIds));
     await tx.delete(schema.tickets).where(eq(schema.tickets.customerId, ids.a));
-    await tx.delete(schema.users).where(eq(schema.users.id, ids.userA));
+    await tx.delete(schema.users).where(inArray(schema.users.id, [ids.userA, ids.approverA]));
     await tx.delete(schema.customers).where(eq(schema.customers.id, ids.a));
     await tx.delete(schema.services).where(eq(schema.services.id, ids.service));
   });

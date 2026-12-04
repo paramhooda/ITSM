@@ -14,6 +14,7 @@ import { noticeDays } from '../src/jobs/processors/contracts';
 import { INDIA_MOVABLE, INDIA_HOLIDAY_CALENDAR, UK_HOLIDAY_CALENDAR } from '../src/seed/holidays';
 import { CUSTOMER_SEEDS } from '../src/seed/demo/customers';
 import { CAL_UK } from '../src/seed/demo/state';
+import { REQUEST_TEMPLATES } from '../src/seed/demo/ticket-templates';
 
 /**
  * Loads the demonstration dataset into the test database when it is empty
@@ -203,8 +204,9 @@ describe('demo dataset', () => {
     const incidentsAndChanges = await count('tickets', "where type in ('incident', 'change')");
     // The AMC root's Inspection, Health Check and Network Support categories have no leaves, and the four seeded standard changes classify by template: a small share.
     expect(leafless / incidentsAndChanges).toBeLessThan(0.1);
-    // Demo requests sit on the nine platform workplace items, whose category is End User Computing › Workplace.
-    expect(await count('tickets t join config_options c on c.id = t.category_id', "where t.type = 'request' and c.key <> 'end_user_computing__workplace'")).toBe(0);
+    // Demo requests classify through their catalog item: the ticket's category is the item's activity sub (Main › Sub), an active request category.
+    expect(await count('tickets t join catalog_items i on i.id = t.catalog_item_id', 'where t.type = \'request\' and t.category_id is distinct from i.ticket_category_id')).toBe(0);
+    expect(await count('tickets t join config_options c on c.id = t.category_id', "where t.type = 'request' and not ('request' = any(c.applies_to))")).toBe(0);
     // Incidents spread over the service areas the demo customers buy: network, hosting, security and the service desk each carry work.
     const byRoot = await withSystem(async (tx) => (await tx.execute(sql`select r.key, count(*)::int as n from tickets t join config_options c on c.id = t.category_id join config_options r on r.id = c.parent_id where t.type = 'incident' group by r.key`)).rows as { key: string; n: number }[]);
     const roots = Object.fromEntries(byRoot.map((r) => [r.key, Number(r.n)]));
@@ -301,7 +303,7 @@ describe('demo dataset', () => {
     // Customers were onboarded before their first signed contract.
     expect(await count('customers', `where code in (${demoCodes}) and (custom_fields->>'onboardedOn')::date > (select min(c.start_date) from contracts c where c.customer_id = customers.id and c.status <> 'draft')`)).toBe(0);
     // Request form dates and the CVE year follow the ticket's own creation date.
-    for (const field of ['startDate', 'expiry', 'preferredDate']) {
+    for (const field of ['startDate', 'effectiveDate']) {
       expect(await count('tickets', `where customer_id in ${demoCustomers} and type = 'request' and form_data ? '${field}' and (form_data->>'${field}')::date < created_at::date`)).toBe(0);
       expect(await count('tickets', `where customer_id in ${demoCustomers} and type = 'request' and form_data ? '${field}'`)).toBeGreaterThan(0);
     }
@@ -370,6 +372,43 @@ describe('demo dataset', () => {
     expect((principal?.customerScope as string[]).length).toBeGreaterThanOrEqual(4);
     const page = await runAs(principal!, { requestId: 'demo-seed-test', source: 'ui' }, (ctx) => listTickets(ctx, listQuerySchema.parse({ page: 1, pageSize: 500 })));
     expect(page.items.every((t) => (principal!.customerScope as string[]).includes(t.customerId))).toBe(true);
+  });
+
+  it('raises its requests on active loaded catalog items, fulfilled by the item\'s team and approved through the item\'s workflow; every customer has an approver', async () => {
+    const demoCodes = CUSTOMER_SEEDS.map((c) => `'${c.code}'`).join(', ');
+    const demoCustomers = `(select id from customers where code in (${demoCodes}))`;
+    const requests = `tickets t join catalog_items i on i.id = t.catalog_item_id`;
+    const onDemo = `t.type = 'request' and t.customer_id in ${demoCustomers}`;
+    // Every demo request names a catalog item, and an active one.
+    expect(await count('tickets t', `where ${onDemo} and t.catalog_item_id is null`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and not i.is_active`)).toBe(0);
+    // Thirteen templates, each drawn at least once: eleven loaded defaults of the request master (metadata.system, a master id as key) and two Workplace items.
+    const keys = await withSystem(async (tx) => (await tx.execute(sql.raw(`select distinct i.key, (i.metadata->>'system') = 'true' as loaded from ${requests} where ${onDemo}`))).rows as { key: string; loaded: boolean }[]);
+    expect(new Set(keys.map((k) => k.key))).toEqual(new Set(REQUEST_TEMPLATES.map((t) => t.catalogKey)));
+    expect(keys.filter((k) => k.loaded).length).toBe(11);
+    expect(keys.filter((k) => !k.loaded).map((k) => k.key).sort()).toEqual(['new_user', 'software_install']);
+    for (const name of ['Create M365 User', 'Create DNS Record', 'Modify Backup Job', 'Compliance Report', 'Mount Hardware', 'Create DR Runbook', 'Schedule Recurring Scan', 'Create CI', 'Activate Firefighter ID']) {
+      expect(await count(requests, `where ${onDemo} and i.name = '${name}'`)).toBeGreaterThan(0);
+    }
+    // The ticket's team is the item's fulfilment team (the request master's assignment group); Workplace items without a team follow the service.
+    expect(await count(requests, `where ${onDemo} and i.team_id is not null and t.assigned_team_id is distinct from i.team_id`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and t.assigned_team_id is null`)).toBe(0);
+    // Approval follows the item: a request on an item with a workflow carries approval steps and one without carries none;
+    // every step is a customer step of the item's workflow, never the service-manager fallback (every demo customer has an approver).
+    expect(await count(requests, `where ${onDemo} and i.approval_workflow_id is not null and not exists (select 1 from approvals a where a.ticket_id = t.id)`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and i.approval_workflow_id is null and exists (select 1 from approvals a where a.ticket_id = t.id)`)).toBe(0);
+    expect(await count(`approvals a join ${requests}`, `on a.ticket_id = t.id where ${onDemo} and (a.approver_role_key is null or a.approver_role_key not in ('customer_admin', 'customer_approver'))`)).toBe(0);
+    expect(await count(`ticket_activities x join ${requests}`, `on x.ticket_id = t.id where ${onDemo} and x.activity_type = 'approval' and (x.data->>'fallback') = 'true'`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and i.approval_workflow_id is not null and t.approval_status is null`)).toBe(0);
+    // Forms: a loaded item with a generic form has every required field filled; a form-less item carries the Details field.
+    expect(await count(requests, `where ${onDemo} and jsonb_array_length(coalesce(i.form_schema, '[]'::jsonb)) = 0 and coalesce(t.form_data->>'details', '') = ''`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and exists (select 1 from jsonb_array_elements(i.form_schema) f where (f->>'required')::boolean and coalesce(t.form_data->>(f->>'key'), '') = '')`)).toBe(0);
+    // An internal item (hidden from the portal) is raised by the desk, never by a customer user.
+    expect(await count(`${requests} join users u on u.id = t.created_by`, `where ${onDemo} and not i.portal_visible and u.user_type = 'customer'`)).toBe(0);
+    expect(await count(requests, `where ${onDemo} and not i.portal_visible`)).toBeGreaterThan(0);
+    // Every demo customer has at least one active portal user who can approve: an administrator by role or a user given the Customer approver role.
+    const without = await withSystem(async (tx) => (await tx.execute(sql.raw(`select c.code from customers c where c.code in (${demoCodes}) and not exists (select 1 from users u join user_roles ur on ur.user_id = u.id join roles r on r.id = ur.role_id where u.customer_id = c.id and u.user_type = 'customer' and u.status = 'active' and r.key in ('customer_admin', 'customer_approver') and (ur.customer_id is null or ur.customer_id = c.id))`))).rows as { code: string }[]);
+    expect(without.map((r) => r.code)).toEqual([]);
   });
 
   it('gives ABC Manufacturing one customer approver beside the administrator (Pooja with the right, Ritu without, Manish the administrator)', async () => {

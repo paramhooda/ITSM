@@ -324,7 +324,7 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
         // The approval right as a second assignment scoped to the organisation (an administrator holds it by role).
         if (c.approver && c.portal !== 'customer_admin') await tx.insert(schema.userRoles).values({ userId, roleId: refs.role('customer_approver'), customerId: cust.id, createdBy: state.admin.id });
         await tx.update(schema.contacts).set({ userId }).where(eq(schema.contacts.id, row.id));
-        cust.portalUsers.push({ id: userId, name: c.name, email, roleKey: c.portal, contactId: row.id });
+        cust.portalUsers.push({ id: userId, name: c.name, email, roleKey: c.portal, contactId: row.id, approver: c.portal === 'customer_admin' || !!c.approver });
         // The ABC Manufacturing administrator opted in to WhatsApp and verified the number, with one category switched off.
         if (seed.key === 'abc' && c.portal === 'customer_admin' && c.isPrimary) {
           const thirtyDaysAgo = new Date(state.now.getTime() - 30 * 86_400_000);
@@ -338,6 +338,9 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
       cust.contacts.push({ id: row.id, name: c.name, email, title: c.title, isPrimary: !!c.isPrimary, escalationLevel: c.escalationLevel ?? null, userId });
     }
     await tx.insert(schema.customerTeams).values(seed.teamKeys.map((t) => ({ customerId: cust.id, teamId: refs.team(t) }))).onConflictDoNothing();
+    // Every demo customer has an approver (an administrator by role or a user given the right): a request on an item that asks the
+    // customer's approval must reach the organisation, never the service-manager fallback the product applies when nobody can approve.
+    if (!cust.portalUsers.some((p) => p.approver)) throw new Error(`demo customer ${seed.key} has no portal user who can approve`);
     state.customers.push(cust);
   }
   // Explicit customer visibility for field engineers (engineer role has no tenant:all) and the account manager.

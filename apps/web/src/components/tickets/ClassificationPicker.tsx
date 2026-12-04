@@ -400,8 +400,8 @@ function Row({ label, hint, tag, active, selected, inactive, muted, chevron, che
   );
 }
 
-/** The popover frame: a portal under the trigger, closed by a click outside or Escape. */
-function Popover({ open, anchor, onClose, wide, children }: { open: boolean; anchor: React.RefObject<HTMLElement | null>; onClose: () => void; wide: boolean; children: ReactNode }) {
+/** The popover frame: a portal under the trigger, closed by a click outside or Escape (shared with `CatalogItemPicker`). */
+export function Popover({ open, anchor, onClose, wide, children }: { open: boolean; anchor: React.RefObject<HTMLElement | null>; onClose: () => void; wide: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const place = usePlacement(open, anchor, wide);
   useEffect(() => {

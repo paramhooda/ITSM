@@ -31,6 +31,7 @@ export default async function routes(app: FastifyInstance) {
   r.get('/portal/me', { preHandler: read, schema: { tags, querystring: S.previewQuery } }, h((ctx, req) => svc.me(ctx, q(req).customerId)));
   r.get('/portal/banners', { preHandler: read, schema: { tags, querystring: S.previewQuery } }, h((ctx, req) => svc.portalBanners(ctx, q(req).customerId)));
   r.get('/portal/catalog', { preHandler: read, schema: { tags, querystring: S.previewQuery } }, h((ctx, req) => svc.portalCatalog(ctx, q(req).customerId)));
+  r.get('/portal/catalog/:id', { preHandler: read, schema: { tags, params: z.object({ id: z.string().uuid() }), querystring: S.previewQuery } }, h((ctx, req) => svc.portalCatalogItem(ctx, (req.params as { id: string }).id, q(req).customerId)));
 
   // ---- tickets
   r.get('/portal/tickets', { preHandler: read, schema: { tags, querystring: S.ticketListQuery } }, h((ctx, req) => svc.listPortalTickets(ctx, req.query as S.TicketListQuery)));

@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ClipboardList, ChevronLeft, Send, Search, ShieldCheck, Clock } from 'lucide-react';
-import { PageHeader, Button, Card, Field, Input, Textarea, Select, Badge, LoadingBlock } from '@/components/ui';
+import { AlertTriangle, ClipboardList, ChevronDown, ChevronLeft, ChevronRight, Send, Search, ShieldCheck, Clock, Timer, Star } from 'lucide-react';
+import { PageHeader, Button, Card, Field, Input, Textarea, Select, Badge, LoadingBlock, ErrorBlock } from '@/components/ui';
 import { useLookups } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { cn } from '@/lib/utils';
 import { CatalogForm } from '@/components/tickets/CatalogForm';
+import { formComplete } from '@/components/tickets/types';
 import { KbSuggestions } from '@/components/knowledge/KbSuggestions';
 import { KnownErrorSuggestions } from '@/components/known-errors/KnownErrorSuggestions';
 import { portalApi, pk, type PortalCatalogItem } from '@/components/portal/api';
@@ -24,6 +25,76 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Prefill parameters (from the assistant or a link): ids must be well formed, text is capped. */
 const idParam = (v: string | null) => (v && UUID.test(v) ? v : '');
 const textParam = (v: string | null, max: number) => (v ?? '').slice(0, max);
+
+const OTHER_MAIN = 'Other requests';
+const PATH_SEP = ' › ';
+/** How many items a search shows before asking for a narrower word. */
+const SEARCH_LIMIT = 60;
+
+/** "Main › Sub" for a card, or the main alone when the sub is the main. */
+const pathOf = (i: PortalCatalogItem) => [i.rootLabel, i.subLabel].filter((x, n, arr): x is string => !!x && arr.indexOf(x) === n).join(PATH_SEP);
+
+/** The resolution clock in the requester's words: "2 business days", "4 hours, 24x7"; the class code and label as the tooltip. */
+function TargetChip({ item, className }: { item: PortalCatalogItem; className?: string }) {
+  const t = item.fulfilmentTarget;
+  if (!t) return null;
+  return (
+    <span className={cn('inline-flex items-center gap-1 text-[11.5px] text-muted whitespace-nowrap', className)} title={`${t.classLabel} · ${t.label}${t.agreedDate ? ' · or agreed date' : ''}`} data-testid="catalog-card-target">
+      <Timer className="h-3 w-3 text-subtle shrink-0" aria-hidden />
+      {t.words}
+      {t.agreedDate && <span className="text-subtle">· or agreed date</span>}
+    </span>
+  );
+}
+
+function ItemCard({ item, onPick, compact }: { item: PortalCatalogItem; onPick: () => void; compact?: boolean }) {
+  return (
+    <button type="button" onClick={onPick} data-testid="catalog-card" data-item={item.id} className={cn('card text-left hover:border-brand-400 transition-colors min-w-0', compact ? 'px-3 py-2' : 'px-3 py-2.5')}>
+      {/* A compact card (the frequent strip, four to a row) stacks the badge under the name; a full card keeps it beside the name. */}
+      <div className={cn('flex gap-2', compact ? 'flex-col items-start gap-1' : 'items-start justify-between')}>
+        <span className="font-medium text-[13px] leading-5">{item.name}</span>
+        {item.requiresApproval && <Badge color="purple" className="py-0 text-[10.5px] shrink-0">Needs approval</Badge>}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {!compact && pathOf(item) && <Badge color="slate" className="font-normal max-w-full"><span className="truncate">{pathOf(item)}</span></Badge>}
+        <TargetChip item={item} />
+        {/* The strip has no room for the chip, but a name alone can mislead (the master repeats "User Creation" and "Compliance Report"): the path goes under in small type. */}
+        {compact && pathOf(item) && <span className="basis-full text-[11px] text-subtle truncate" title={pathOf(item)}>{pathOf(item)}</span>}
+      </div>
+    </button>
+  );
+}
+
+/** Groups the visible items Main → Sub in the catalog's order. */
+function groupItems(items: PortalCatalogItem[]) {
+  const mains = new Map<string, { id: string | null; subs: Map<string, PortalCatalogItem[]>; count: number }>();
+  for (const i of items) {
+    const main = i.rootLabel ?? OTHER_MAIN;
+    const sub = i.rootLabel ? i.subLabel ?? '' : '';
+    const g = mains.get(main) ?? { id: i.rootId, subs: new Map<string, PortalCatalogItem[]>(), count: 0 };
+    g.subs.set(sub, [...(g.subs.get(sub) ?? []), i]);
+    g.count += 1;
+    mains.set(main, g);
+  }
+  return [...mains].map(([main, g]) => ({ main, id: g.id, count: g.count, subs: [...g.subs].map(([sub, list]) => ({ sub, items: list })) }));
+}
+
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+
+/**
+ * The mains that open by themselves: the mains of the organisation's frequently requested items, then any main
+ * whose name shares a word with a covered service ("Network Management" names Network, "Backup Management" names
+ * Backup & Recovery); the first main when neither says anything.
+ */
+function defaultOpenMains(groups: ReturnType<typeof groupItems>, frequent: PortalCatalogItem[], serviceNames: string[]): Set<string> {
+  // Only one main opens by itself: the directory of mains with their counts stays readable above the fold (an open main
+  // can hold 85 cards), and the strip already answers the frequent requests. The one that opens is the main of the
+  // organisation's most requested item (the strip is ordered by request count), else the first main, in the catalog's
+  // order, that a covered service names, else the first main.
+  const serviceWords = new Set(serviceNames.flatMap(words));
+  const main = (frequent[0] ? (frequent[0].rootLabel ?? OTHER_MAIN) : undefined) ?? groups.find((g) => words(g.main).some((w) => serviceWords.has(w)))?.main ?? groups[0]?.main;
+  return new Set(main ? [main] : []);
+}
 
 export default function PortalNewTicketPage() {
   const navigate = useNavigate();
@@ -51,6 +122,7 @@ export default function PortalNewTicketPage() {
   // ---- request form
   const [itemQ, setItemQ] = useState('');
   const [itemId, setItemId] = useState(() => idParam(search.get('catalogItemId')));
+  const [openMains, setOpenMains] = useState<Set<string> | null>(null);
   const [formData, setFormData] = useState<Record<string, unknown>>({});
   const [reqSummary, setReqSummary] = useState('');
   const [reqNotes, setReqNotes] = useState(() => (search.get('type') === 'request' || search.get('kind') === 'request' ? textParam(search.get('description'), 20000) : ''));
@@ -70,7 +142,11 @@ export default function PortalNewTicketPage() {
     if (!siteId && sites.length === 1) setSiteId(sites[0].id);
   }, [sites, siteId]);
   const coveredServices = services.data?.services ?? [];
-  const item = useMemo(() => (catalog.data?.items ?? []).find((i) => i.id === itemId) ?? null, [catalog.data, itemId]);
+  const allItems = useMemo(() => catalog.data?.items ?? [], [catalog.data]);
+  const item = useMemo(() => allItems.find((i) => i.id === itemId) ?? null, [allItems, itemId]);
+  // The fields the chosen item asks for (its own form, or the one required Details field) come with the item itself.
+  const detail = useQuery({ queryKey: pk.catalogItem(itemId), queryFn: () => portalApi.catalogItem(itemId), enabled: kind === 'request' && !!itemId, staleTime: 5 * 60_000, retry: false });
+  const schema = detail.data?.formSchema ?? [];
   useEffect(() => {
     setFormData({});
     setReqSummary(item ? item.name : '');
@@ -120,18 +196,33 @@ export default function PortalNewTicketPage() {
   }
 
   const issueValid = title.trim().length >= 3;
-  const requestValid = !!item && reqSummary.trim().length >= 3 && (item.formSchema ?? []).every((f) => !f.required || (formData[f.key] !== undefined && formData[f.key] !== '' && formData[f.key] !== null));
+  const requestValid = !!item && !!detail.data && reqSummary.trim().length >= 3 && formComplete(schema, formData);
   const valid = kind === 'issue' ? issueValid : requestValid;
 
-  const items = (catalog.data?.items ?? []).filter((i) => !itemQ.trim() || `${i.name} ${i.description ?? ''} ${i.categoryLabel ?? ''}`.toLowerCase().includes(itemQ.trim().toLowerCase()));
-  const grouped = useMemo(() => {
-    const m = new Map<string, PortalCatalogItem[]>();
-    for (const i of items) {
-      const k = i.categoryLabel ?? 'Other requests';
-      m.set(k, [...(m.get(k) ?? []), i]);
-    }
-    return [...m.entries()];
-  }, [items]);
+  // ---- browsing: search first, then Main → Sub groups, with the frequently requested strip above them
+  const needle = itemQ.trim().toLowerCase();
+  const terms = needle.split(/\s+/).filter(Boolean);
+  const matches = useMemo(() => {
+    if (!terms.length) return allItems;
+    return allItems.filter((i) => {
+      const hay = `${i.name} ${i.rootLabel ?? ''} ${i.subLabel ?? ''} ${i.description ?? ''} ${i.key}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+  }, [allItems, terms.join(' ')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => groupItems(terms.length ? matches.slice(0, SEARCH_LIMIT) : allItems), [matches, allItems, terms.length]);
+  const frequent = useMemo(() => {
+    const byId = new Map(allItems.map((i) => [i.id, i]));
+    return (catalog.data?.frequentItemIds ?? []).map((id) => byId.get(id)).filter((i): i is PortalCatalogItem => !!i);
+  }, [allItems, catalog.data]);
+  const defaultsKey = `${allItems.length}|${frequent.map((f) => f.id).join(',')}|${coveredServices.map((s) => s.id).join(',')}`;
+  const open = useMemo(() => openMains ?? defaultOpenMains(groupItems(allItems), frequent, coveredServices.map((s) => s.name)), [openMains, defaultsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggleMain = (main: string) =>
+    setOpenMains((cur) => {
+      const next = new Set(cur ?? open);
+      if (next.has(main)) next.delete(main);
+      else next.add(main);
+      return next;
+    });
 
   return (
     <div className="max-w-5xl">
@@ -222,29 +313,64 @@ export default function PortalNewTicketPage() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4 items-start">
           <div className="flex flex-col gap-4">
             {!item ? (
-              <Card title="What would you like to request?" actions={<div className="relative w-56"><Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-subtle" /><input className="input pl-8 h-8 py-0 text-[13px]" placeholder="Filter…" value={itemQ} onChange={(e) => setItemQ(e.target.value)} /></div>}>
+              <Card title="What would you like to request?" data-testid="portal-catalog">
                 {catalog.isLoading ? (
                   <LoadingBlock />
-                ) : grouped.length === 0 ? (
-                  <div className="text-[13px] text-muted">No request types match. Clear the filter or report an issue instead.</div>
+                ) : catalog.isError ? (
+                  <ErrorBlock error={catalog.error} retry={() => catalog.refetch()} />
                 ) : (
                   <div className="flex flex-col gap-4">
-                    {grouped.map(([group, list]) => (
-                      <div key={group}>
-                        <div className="text-[11.5px] uppercase tracking-wide text-subtle font-semibold mb-2">{group}</div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {list.map((i) => (
-                            <button key={i.id} onClick={() => setItemId(i.id)} className="card text-left px-3 py-2.5 hover:border-brand-400 transition-colors">
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium text-[13px]">{i.name}</span>
-                                {i.requiresApproval && <Badge color="purple" className="py-0 text-[10.5px]">Needs approval</Badge>}
-                              </div>
-                              {i.description && <div className="text-[12px] text-muted mt-0.5 line-clamp-2">{i.description}</div>}
-                            </button>
+                    {/* The search comes first: five hundred request types are found by name or by their Main › Sub path. */}
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-subtle" aria-hidden />
+                      <input className="input pl-9 h-10 text-[14px]" placeholder="Search request types, e.g. new user, VPN, DNS record, backup restore…" value={itemQ} onChange={(e) => setItemQ(e.target.value)} autoFocus aria-label="Search request types" data-testid="portal-catalog-search" />
+                    </div>
+                    {itemId && !item && <div className="text-[12.5px] text-muted">The request type in the link is not available to your organisation; pick one below.</div>}
+                    {!terms.length && frequent.length > 0 && (
+                      <div data-testid="portal-catalog-frequent">
+                        <div className="text-[11.5px] uppercase tracking-wide text-subtle font-semibold mb-2 inline-flex items-center gap-1.5"><Star className="h-3.5 w-3.5" aria-hidden /> Frequently requested</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          {frequent.map((i) => (
+                            <ItemCard key={i.id} item={i} onPick={() => setItemId(i.id)} compact />
                           ))}
                         </div>
                       </div>
-                    ))}
+                    )}
+                    {groups.length === 0 ? (
+                      <div className="text-[13px] text-muted">No request types match. Try another word, or report an issue instead.</div>
+                    ) : (
+                      <div className="flex flex-col gap-2" data-testid="portal-catalog-groups">
+                        {terms.length > 0 && <div className="text-[12px] text-muted">{matches.length > SEARCH_LIMIT ? `Showing the first ${SEARCH_LIMIT} of ${matches.length} matches; add a word to narrow it.` : `${matches.length} request type${matches.length === 1 ? '' : 's'} match.`}</div>}
+                        {groups.map((g) => {
+                          const expanded = terms.length > 0 || open.has(g.main);
+                          return (
+                            <section key={g.main} className="card" data-testid="portal-catalog-main" data-main={g.main} data-open={expanded}>
+                              <button type="button" onClick={() => toggleMain(g.main)} aria-expanded={expanded} className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left">
+                                <span className="font-semibold text-[13px] inline-flex items-center gap-2">
+                                  {g.main}
+                                  <span className="text-[11.5px] font-normal text-subtle">{g.count}</span>
+                                </span>
+                                {expanded ? <ChevronDown className="h-4 w-4 text-subtle shrink-0" aria-hidden /> : <ChevronRight className="h-4 w-4 text-subtle shrink-0" aria-hidden />}
+                              </button>
+                              {expanded && (
+                                <div className="border-t border-default px-4 py-3 flex flex-col gap-3">
+                                  {g.subs.map((s) => (
+                                    <div key={s.sub || '_'}>
+                                      {s.sub && <div className="text-[11.5px] uppercase tracking-wide text-subtle font-semibold mb-2">{s.sub}</div>}
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {s.items.map((i) => (
+                                          <ItemCard key={i.id} item={i} onPick={() => setItemId(i.id)} />
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </section>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </Card>
@@ -257,23 +383,36 @@ export default function PortalNewTicketPage() {
                   </Button>
                 }
               >
-                {item.description && <div className="text-[13px] text-muted mb-3">{item.description}</div>}
+                <div className="flex flex-wrap items-center gap-2 mb-3">
+                  {pathOf(item) && <Badge color="slate" className="font-normal">{pathOf(item)}</Badge>}
+                  <TargetChip item={item} />
+                  {item.requiresApproval && <Badge color="purple" className="py-0 text-[10.5px]">Needs approval</Badge>}
+                </div>
                 {item.requiresApproval && (
-                  <div className="mb-3 rounded-md bg-purple-50 text-purple-800 text-[12.5px] px-3 py-2">This request needs approval from one of your organisation&apos;s administrators before we start work.</div>
+                  <div className="mb-3 rounded-md bg-purple-50 text-purple-800 text-[12.5px] px-3 py-2">This request needs approval from one of your organisation&apos;s approvers before we start work.</div>
                 )}
                 <div className="flex flex-col gap-3">
                   <Field label="Summary" required>
                     <Input value={reqSummary} onChange={(e) => setReqSummary(e.target.value)} maxLength={300} />
                   </Field>
-                  <CatalogForm schema={item.formSchema ?? []} value={formData} onChange={setFormData} />
+                  {detail.isLoading ? (
+                    <LoadingBlock label="Loading the form…" />
+                  ) : detail.isError ? (
+                    <ErrorBlock error={detail.error} retry={() => detail.refetch()} />
+                  ) : (
+                    <CatalogForm schema={schema} value={formData} onChange={setFormData} />
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Field label="Site">
                       <Select value={siteId} onChange={(e) => setSiteId(e.target.value)} placeholder={sites.length ? 'Select site…' : 'No sites on record'} options={sites.map((s) => ({ value: s.id, label: s.name }))} />
                     </Field>
                   </div>
-                  <Field label="Anything else we should know?">
-                    <Textarea value={reqNotes} onChange={(e) => setReqNotes(e.target.value)} onPaste={pasteFiles} />
-                  </Field>
+                  {/* A request type without a form of its own asks for Details above; the free-text notes would ask the same thing twice. */}
+                  {item.hasOwnForm && (
+                    <Field label="Anything else we should know?">
+                      <Textarea value={reqNotes} onChange={(e) => setReqNotes(e.target.value)} onPaste={pasteFiles} />
+                    </Field>
+                  )}
                   <Field label="Screenshots or files" hint="Optional">
                     <FilePicker files={files} onChange={setFiles} disabled={create.isPending} />
                   </Field>
@@ -281,19 +420,54 @@ export default function PortalNewTicketPage() {
               </Card>
             )}
           </div>
-          <Card title="How requests work">
-            <ul className="text-[12.5px] text-muted flex flex-col gap-2">
-              <li className="flex gap-2">
-                <ClipboardList className="h-4 w-4 text-subtle shrink-0" /> Pick a request type; the form asks only for what we need.
-              </li>
-              <li className="flex gap-2">
-                <ShieldCheck className="h-4 w-4 text-subtle shrink-0" /> Some requests are approved by your own administrators first.
-              </li>
-              <li className="flex gap-2">
-                <Clock className="h-4 w-4 text-subtle shrink-0" /> You can follow progress and reply on the ticket page.
-              </li>
-            </ul>
-          </Card>
+          <div className="flex flex-col gap-3">
+            {item && (
+              <Card title="Your request" data-testid="portal-request-summary">
+                <dl className="text-[12.5px] flex flex-col gap-2">
+                  <div>
+                    <dt className="text-[11px] uppercase tracking-wide text-subtle font-medium">Request type</dt>
+                    <dd className="font-medium">{item.name}</dd>
+                  </div>
+                  {pathOf(item) && (
+                    <div>
+                      <dt className="text-[11px] uppercase tracking-wide text-subtle font-medium">Where it sits</dt>
+                      <dd>{pathOf(item)}</dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt className="text-[11px] uppercase tracking-wide text-subtle font-medium">Target</dt>
+                    <dd>
+                      {item.fulfilmentTarget ? (
+                        <span title={item.fulfilmentTarget.label}>
+                          {item.fulfilmentTarget.classKey.toUpperCase()} · {item.fulfilmentTarget.words}
+                          {item.fulfilmentTarget.agreedDate && ' · or agreed date'}
+                        </span>
+                      ) : (
+                        <span className="text-muted">Set by your contract when the request is raised</span>
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] uppercase tracking-wide text-subtle font-medium">Approval</dt>
+                    <dd>{item.requiresApproval ? 'One of your organisation’s approvers decides first' : 'Not needed'}</dd>
+                  </div>
+                </dl>
+              </Card>
+            )}
+            <Card title="How requests work">
+              <ul className="text-[12.5px] text-muted flex flex-col gap-2">
+                <li className="flex gap-2">
+                  <ClipboardList className="h-4 w-4 text-subtle shrink-0" /> Pick a request type; the form asks only for what we need.
+                </li>
+                <li className="flex gap-2">
+                  <ShieldCheck className="h-4 w-4 text-subtle shrink-0" /> Some requests are approved by your own organisation first.
+                </li>
+                <li className="flex gap-2">
+                  <Clock className="h-4 w-4 text-subtle shrink-0" /> Each request type carries a target; you can follow progress and reply on the ticket page.
+                </li>
+              </ul>
+            </Card>
+          </div>
         </div>
       )}
 

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { h } from '@/core/context';
+import { boolQ } from '@/modules/tickets/schemas';
 import * as svc from './service';
 
 const idParam = z.object({ id: z.string().uuid() });
@@ -39,14 +40,48 @@ const itemBody = z.object({
   sortOrder: z.number().int().optional(),
 });
 
+/**
+ * The list filters: the fence flags, the service-catalog category, the
+ * classification root or sub, the team, the source group of a loaded default and
+ * free text. The flags are `boolQ`, not `z.coerce.boolean()`: the staff picker
+ * sends `portal=false` to reach the internal items, and coercion would read
+ * that as true.
+ */
+const listQuery = z.object({
+  portal: boolQ,
+  customerId: z.string().uuid().optional(),
+  categoryId: z.string().uuid().optional(),
+  rootId: z.string().uuid().optional(),
+  ticketCategoryId: z.string().uuid().optional(),
+  teamId: z.string().uuid().optional(),
+  sourceGroup: z.string().max(200).optional(),
+  active: boolQ,
+  q: z.string().max(200).optional(),
+});
+
 /** Service request catalog (readable by every authenticated user incl. portal users; managed with admin:config). */
 export default async function routes(app: FastifyInstance) {
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get('/catalog/items', {
     preHandler: app.auth(),
-    schema: { tags: ['catalog'], querystring: z.object({ portal: z.coerce.boolean().optional(), customerId: z.string().uuid().optional(), categoryId: z.string().uuid().optional(), active: z.coerce.boolean().optional(), q: z.string().optional() }) },
+    schema: { tags: ['catalog'], querystring: listQuery },
   }, h((ctx, req) => svc.listItems(ctx, req.query as svc.ListFilters)));
+
+  /** The toolbar's "Set team for the filtered items": the same filters as the list, optionally narrowed to the ids of the page's view, one team (or none) for every row they match. */
+  r.post('/catalog/items/bulk-team', {
+    preHandler: app.auth('admin:config'),
+    schema: { tags: ['catalog'], body: z.object({ filter: listQuery.omit({ portal: true, customerId: true, active: true }).extend({ active: z.boolean().optional() }).optional(), ids: z.array(z.string().uuid()).max(2000).optional(), teamId: z.string().uuid().nullable() }) },
+  }, h((ctx, req) => {
+    const body = req.body as { filter?: svc.ListFilters; ids?: string[]; teamId: string | null };
+    return svc.bulkSetTeam(ctx, body.filter ?? {}, body.teamId, body.ids);
+  }));
+
+  /** The counts behind the Overview tile, under the same fence and filters as the list, without the rows. */
+  r.get('/catalog/items/count', {
+    preHandler: app.auth(),
+    schema: { tags: ['catalog'], querystring: listQuery },
+  }, h((ctx, req) => svc.countItems(ctx, req.query as svc.ListFilters)));
 
   r.get('/catalog/items/:id', { preHandler: app.auth(), schema: { tags: ['catalog'], params: idParam } }, h((ctx, req) => svc.getItem(ctx, (req.params as { id: string }).id)));
 

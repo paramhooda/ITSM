@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, Flame, Save, X } from 'lucide-react';
 import { PageHeader, Button, Card, Field, Input, Textarea, Select, Checkbox, Badge } from '@/components/ui';
@@ -12,11 +12,12 @@ import { ticketsApi, itemsOf } from '@/components/tickets/api';
 import { changesApi, changeKeys } from '@/components/changes/api';
 import { ConflictList } from '@/components/changes/ChangeRiskCard';
 import { CatalogForm } from '@/components/tickets/CatalogForm';
+import { CatalogItemPicker } from '@/components/tickets/CatalogItemPicker';
 import { EntityPicker, type PickerItem } from '@/components/tickets/EntityPicker';
 import { ScopeBadge } from '@/components/tickets/ScopeBadge';
 import { PriorityBadge } from '@/components/tickets/PriorityBadge';
 import { TypeBadge } from '@/components/tickets/TicketStatusBadge';
-import type { TicketType, CatalogItem, ScopeStatus } from '@/components/tickets/types';
+import { effectiveFormOf, formComplete, catalogPathOf, type TicketType, type CatalogItem, type ScopeStatus } from '@/components/tickets/types';
 import { ClassifyDraftButton } from '@/components/ai/ClassifyDraftButton';
 import { ClassificationPicker, type ClassificationLevels } from '@/components/tickets/ClassificationPicker';
 import { pathLabel } from '@/lib/optionPath';
@@ -73,6 +74,7 @@ const textParam = (v: string | null, max: number) => (v ?? '').slice(0, max);
 export default function TicketCreatePage() {
   const navigate = useNavigate();
   const [search] = useSearchParams();
+  const qc = useQueryClient();
   const user = useAuthStore((s) => s.user)!;
   const isCustomer = user.userType === 'customer';
   const { options, byId, lookups } = useLookups();
@@ -101,7 +103,8 @@ export default function TicketCreatePage() {
   const customerItems = itemsOf<{ id: string; name: string; code: string }>(customers.data);
   const sites = useQuery({ queryKey: ['customers', f.customerId, 'sites'], queryFn: () => get<unknown>(`/customers/${f.customerId}/sites`).then((d) => itemsOf<{ id: string; name: string; code: string }>(d)), enabled: !!f.customerId, retry: false });
   const contracts = useQuery({ queryKey: ['contracts', 'lookup', f.customerId], queryFn: () => get<unknown>('/contracts', { customerId: f.customerId, status: 'active', pageSize: 100 }).then((d) => itemsOf<{ id: string; number: string; name: string }>(d)), enabled: !!f.customerId && !isCustomer, retry: false });
-  const catalog = useQuery({ queryKey: ['catalog', 'items', isCustomer ? 'portal' : 'all'], queryFn: () => get<unknown>('/catalog/items', isCustomer ? { portal: true } : { portal: false }).then((d) => itemsOf<CatalogItem>(d)), enabled: f.type === 'request', retry: false });
+  // The chosen request type by id (prefilled from a link or picked in the CatalogItemPicker, which seeds this cache); the list itself is browsed inside the picker.
+  const catalogItemQ = useQuery({ queryKey: ['catalog', 'item', f.catalogItemId], queryFn: () => get<CatalogItem>(`/catalog/items/${f.catalogItemId}`), enabled: f.type === 'request' && !!f.catalogItemId, staleTime: 60_000, retry: false });
   const matrix = useQuery({ queryKey: ['config', 'priority-matrix'], queryFn: () => get<{ impactId: string; urgencyId: string; priorityId: string }[]>('/config/priority-matrix'), staleTime: 5 * 60_000 });
   const scope = useQuery({
     queryKey: ['tickets', 'scope-preview', f.customerId, f.serviceId, f.siteId, f.categoryId, cis[0]?.id],
@@ -110,7 +113,8 @@ export default function TicketCreatePage() {
     retry: false,
   });
 
-  const catalogItem = useMemo(() => (catalog.data ?? []).find((c) => c.id === f.catalogItemId) ?? null, [catalog.data, f.catalogItemId]);
+  const catalogItem = f.type === 'request' && f.catalogItemId ? catalogItemQ.data ?? null : null;
+  const catalogForm = useMemo(() => effectiveFormOf(catalogItem), [catalogItem]);
   const category = byId(f.categoryId);
   const isSoc = category?.domain === 'soc';
   const matrixPriority = useMemo(() => {
@@ -120,10 +124,10 @@ export default function TicketCreatePage() {
   }, [f.impactId, f.urgencyId, matrix.data, byId]);
   const effectivePriority = matrixPriority ?? byId(f.priorityId) ?? (catalogItem?.defaultPriorityId ? byId(catalogItem.defaultPriorityId) : undefined) ?? options('ticket_priority').find((p) => p.isDefault);
 
-  // When a catalog item is chosen, pre-fill category/service.
+  // When a catalog item is chosen, pre-fill its classification, service and fulfilment team (the engineer can still change them).
   useEffect(() => {
     if (!catalogItem) return;
-    patch({ categoryId: catalogItem.ticketCategoryId ?? catalogItem.categoryId ?? f.categoryId, serviceId: catalogItem.serviceId ?? f.serviceId, formData: {} });
+    patch({ categoryId: catalogItem.ticketCategoryId ?? catalogItem.categoryId ?? f.categoryId, serviceId: catalogItem.serviceId ?? f.serviceId, assignedTeamId: catalogItem.teamId ?? f.assignedTeamId, assigneeId: catalogItem.teamId && catalogItem.teamId !== f.assignedTeamId ? '' : f.assigneeId, formData: {} });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogItem?.id]);
   useEffect(() => {
@@ -202,7 +206,8 @@ export default function TicketCreatePage() {
     onError: (e: Error & { details?: { missing?: string[] } }) => toast.error(e.message),
   });
 
-  const valid = !!f.customerId && f.title.trim().length >= 3 && (f.type !== 'request' || !f.catalogItemId || (catalogItem?.formSchema ?? []).every((x) => !x.required || (f.formData[x.key] !== undefined && f.formData[x.key] !== '' && f.formData[x.key] !== null)));
+  // A request on a catalog item submits only once the item is known and its form (own or the implicit Details field) is complete.
+  const valid = !!f.customerId && f.title.trim().length >= 3 && (f.type !== 'request' || !f.catalogItemId || (!!catalogItem && formComplete(catalogForm, f.formData)));
   const scopeStatus = (scope.data?.status ?? 'unknown') as ScopeStatus;
 
   return (
@@ -256,17 +261,33 @@ export default function TicketCreatePage() {
                 </Field>
               )}
               {f.type === 'request' && (
-                <Field label="Catalog item" className="sm:col-span-2" hint={catalogItem?.description ?? undefined}>
-                  <Select value={f.catalogItemId} onChange={(e) => patch({ catalogItemId: e.target.value })} placeholder="Free-form request" options={(catalog.data ?? []).map((c) => ({ value: c.id, label: c.name }))} />
+                <Field label="Request type" className="sm:col-span-2" hint={f.catalogItemId && !catalogItem ? (catalogItemQ.isError ? 'This request type is not available; pick another.' : 'Loading the request type…') : undefined}>
+                  <CatalogItemPicker
+                    value={catalogItem}
+                    portal={isCustomer}
+                    onChange={(item) => {
+                      if (item) qc.setQueryData(['catalog', 'item', item.id], item);
+                      patch({ catalogItemId: item?.id ?? '', formData: {} });
+                    }}
+                  />
+                  {catalogItem && (
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-muted" data-testid="catalog-item-summary">
+                      {catalogPathOf(catalogItem) && <span>{catalogPathOf(catalogItem)}</span>}
+                      {catalogItem.fulfilmentClassLabel && <span title="Fulfilment class: the resolution clock inside the customer's SLA policy">Target: {catalogItem.fulfilmentClassLabel}</span>}
+                      {catalogItem.approvalWorkflowName && <span>Approval: {catalogItem.approvalWorkflowName}</span>}
+                      {catalogItem.teamName && <span>Team: {catalogItem.teamName}</span>}
+                    </div>
+                  )}
                 </Field>
               )}
               <Field label="Title" required className="sm:col-span-2">
                 <Input autoFocus value={f.title} onChange={(e) => patch({ title: e.target.value })} placeholder="Short, specific summary" maxLength={300} />
               </Field>
-              {catalogItem && catalogItem.formSchema?.length > 0 && (
-                <div className="sm:col-span-2 rounded-lg border border-default bg-surface-2/40 p-3">
-                  <div className="text-[12.5px] font-medium mb-2">{catalogItem.name} form</div>
-                  <CatalogForm schema={catalogItem.formSchema} value={f.formData} onChange={(formData) => patch({ formData })} />
+              {catalogItem && catalogForm.length > 0 && (
+                <div className="sm:col-span-2 rounded-lg border border-default bg-surface-2/40 p-3" data-testid="catalog-item-form">
+                  <div className="text-[12.5px] font-medium mb-0.5">{catalogItem.name} form</div>
+                  {!catalogItem.formSchema?.length && <div className="text-[11.5px] text-muted mb-2">This request type has no form of its own, so the one Details field is required.</div>}
+                  <CatalogForm schema={catalogForm} value={f.formData} onChange={(formData) => patch({ formData })} />
                 </div>
               )}
               <Field label="Description" className="sm:col-span-2">

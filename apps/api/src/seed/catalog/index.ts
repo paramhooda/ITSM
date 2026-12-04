@@ -18,16 +18,22 @@
  * insert-if-empty seeds. Commit 3 adds the thirteen teams (`TEAM_SEEDS` in
  * options.ts, seeded by `seedTeams`) and, in `routing.ts`, the 25 → 13 assignment
  * group map and the 38 routing rules seeded once through `seedCatalogDefaults`.
- * Later commits load the 498 request items and the standard-change templates
- * through the same entry point.
+ * Commit 4 loads the 498 request items (`items.ts`, from `data/request-items.json`:
+ * sub, team, approval by workflow key, P3, fulfilment class, portal visibility
+ * per N16, the generic forms per N17) through the same entry point; the nine
+ * platform workplace items of `defaults.ts` stay as they are. Commit 5 loads the
+ * standard-change templates.
  *
  * Normalisation at load (every rule is in `scripts/catalog/rules.mjs` and listed
  * with its rows in `data/report.json` and `docs/CATALOG-DEFAULTS.md`): N1 whitespace,
  * N2 " and " -> " & " in the change master's mains and subs, N3 Reviews & Governance,
- * N5 UK spelling where the files disagree, N6 slug keys with the master id as the leaf
- * key, N7 same-named catalogs under two areas kept apart, N8 Other kept and sorted
- * last, N12 the change facet as metadata, N13 change attributes as enums, N15 source
- * ids kept, N18 synonym roots merged. Q10: the Network copies of DNS and DHCP and the
+ * N4 the Network Security team fold, N5 UK spelling where the files disagree, N6 slug
+ * keys with the master id as the leaf and item key, N7 same-named catalogs under two
+ * areas kept apart, N8 Other kept and sorted last, N9 Normal -> P3, N10 the fulfilment
+ * class, N11 Approval Required -> the customer_approval workflow, N12 the change facet
+ * as metadata, N13 change attributes as enums, N14 the request Child as metadata and
+ * path, N15 source ids kept, N16 internal items portal-hidden, N17 generic request
+ * forms, N18 synonym roots merged. Q10: the Network copies of DNS and DHCP and the
  * End User Computing copy of Endpoint Security load inactive, one active node per concept.
  *
  * Seeding semantics (plan section 4): every row is inserted if missing by (type, key)
@@ -48,8 +54,10 @@ import { seedTree, type OptionIds } from './tree';
 import { applyLegacyCategoryUpgrade, applyLegacyTemplateUpgrade, applyIntegrationDefaultsUpgrade } from './legacy';
 import { CATALOG_REPORT, CLASSIFICATION_ROWS } from './rows';
 import { seedAssignmentRules, ASSIGNMENT_RULE_SPECS } from './routing';
+import { seedRequestItems } from './items';
 
 export { CATALOG_REPORT, CLASSIFICATION_ROWS };
+export { REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, seedRequestItems, type RequestItemRow, type RequestFormField } from './items';
 export { TEAMS_MAP, ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_STAMP } from './routing';
 
 export interface ClassificationCounts {
@@ -97,4 +105,9 @@ export async function applyClassificationUpgrades(tx: Tx) {
 export async function seedCatalogDefaults(tx: Tx): Promise<void> {
   const rules = await seedAssignmentRules(tx);
   logger.info({ rules: rules.total, seeded: rules.applied }, `catalog defaults: ${ASSIGNMENT_RULE_SPECS.length} assignment rules (${rules.applied ? 'seeded once' : 'already seeded'})`);
+  const items = await seedRequestItems(tx);
+  logger.info(
+    { items: items.total, inserted: items.inserted, tombstoned: items.tombstoned, withoutApproval: items.withoutApproval.length },
+    `catalog defaults: ${items.total} request items (${items.inserted} new${items.tombstoned ? `, ${items.tombstoned} deleted by an administrator and left out` : ''})`,
+  );
 }

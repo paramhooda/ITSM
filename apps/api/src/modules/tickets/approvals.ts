@@ -208,6 +208,60 @@ function addressee(step: WorkflowStep, accountManagerId: string | null): Pick<ty
   }
 }
 
+// ---------------------------------------------------------------- the customer-approver fallback
+
+/** The setting that names the workflow a customer-approval step falls back to when the organisation has no approver; empty disables the fallback. */
+export const CUSTOMER_FALLBACK_SETTING = 'approvals.customer_fallback_workflow_key';
+export const DEFAULT_CUSTOMER_FALLBACK_WORKFLOW_KEY = 'service_manager_approval';
+
+/** A step addressed to the organisation's approvers (`portal:approve` holders), by type or by a customer role key. */
+const isCustomerStep = (step: WorkflowStep) => ['customer', 'customer_admin', 'customer_contact'].includes(step.approverType ?? '') || (step.approverType === 'role' && !!step.approverRef && CUSTOMER_ROLE_KEYS.includes(step.approverRef));
+
+/** Does the organisation have an active customer user holding `portal:approve` for it (by any role, scoped to it or unscoped)? */
+export async function organisationHasApprover(tx: Tx, customerId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .innerJoin(schema.userRoles, eq(schema.userRoles.userId, schema.users.id))
+    .innerJoin(schema.rolePermissions, eq(schema.rolePermissions.roleId, schema.userRoles.roleId))
+    .where(and(eq(schema.users.userType, 'customer'), eq(schema.users.customerId, customerId), eq(schema.users.status, 'active'), eq(schema.rolePermissions.permission, 'portal:approve'), or(isNull(schema.userRoles.customerId), eq(schema.userRoles.customerId, customerId))))
+    .limit(1);
+  return !!row;
+}
+
+export interface ApproverFallback {
+  /** The active workflow the steps fall back to. */
+  workflowId: string;
+  name: string;
+  steps: WorkflowStep[];
+  customerName: string;
+}
+
+/**
+ * When the steps wait on the organisation's approvers and the organisation has
+ * none (a customer whose portal users were never created, or none given the
+ * approval right), the approval would sit in Awaiting Approval with an empty
+ * inbox everywhere. The workflow keyed by `approvals.customer_fallback_workflow_key`
+ * (Service manager approval by default) takes the request instead; an empty
+ * setting, or a key naming no active workflow with steps, keeps the customer
+ * step (logged once per request). Returns null when no fallback applies.
+ */
+export async function customerApproverFallback(ctx: Ctx, ticket: Pick<TicketRow, 'customerId' | 'number'>, steps: WorkflowStep[]): Promise<ApproverFallback | null> {
+  if (!steps.some(isCustomerStep)) return null;
+  if (await organisationHasApprover(ctx.tx, ticket.customerId)) return null;
+  const [setting] = await ctx.tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, CUSTOMER_FALLBACK_SETTING)).limit(1);
+  const key = setting ? String(setting.value ?? '').trim() : DEFAULT_CUSTOMER_FALLBACK_WORKFLOW_KEY;
+  if (!key) return null;
+  const [wf] = await ctx.tx.select().from(schema.approvalWorkflows).where(and(eq(schema.approvalWorkflows.key, key), eq(schema.approvalWorkflows.isActive, true))).limit(1);
+  const fallbackSteps = ((wf?.steps ?? []) as WorkflowStep[]).filter((s) => !isCustomerStep(s));
+  if (!wf || !fallbackSteps.length) {
+    logger.warn({ ticket: ticket.number, key }, `${CUSTOMER_FALLBACK_SETTING} names no active workflow with internal steps; the request waits on the organisation's approvers`);
+    return null;
+  }
+  const [customer] = await ctx.tx.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, ticket.customerId)).limit(1);
+  return { workflowId: wf.id, name: wf.name, steps: fallbackSteps, customerName: customer?.name ?? 'the customer' };
+}
+
 export interface ApprovalPlan {
   source: ApprovalSource;
   /** The workflow's or the ad-hoc step's name. */
@@ -220,6 +274,8 @@ export interface ApprovalPlan {
   party: WaitingOn;
   /** The ticket was rejected and the request resubmits it: reopened first (a change to Draft, a request to its working status), then requested. */
   resubmits: boolean;
+  /** The customer workflow the request would have used, when the organisation has no approver and the fallback workflow takes it instead. */
+  fallbackFrom: string | null;
 }
 
 /** A ticket that was rejected (the Rejected status, or any ended status reached by a rejection): a new request resubmits it. */
@@ -274,8 +330,11 @@ export async function planApproval(ctx: Ctx, ticket: TicketRow, input: RequestAp
     source = { workflowId: wf.id };
   }
   const [customer] = await ctx.tx.select({ accountManagerId: schema.customers.accountManagerId }).from(schema.customers).where(eq(schema.customers.id, ticket.customerId)).limit(1);
-  const first = { customerId: ticket.customerId, approverRoleKey: null, approverUserId: null, approverTeamId: null, ...addressee(steps[0]!, customer?.accountManagerId ?? null) };
-  return { source, name, steps, purpose, dueAt, who: await approverLabel(ctx, first), party: await partyOf(ctx, first), resubmits };
+  // The preview names the approver the request will actually reach: the fallback workflow when the organisation has no approver (the source is swapped by startApproval, which writes the note).
+  const fallback = await customerApproverFallback(ctx, ticket, steps);
+  const effective = fallback ? fallback.steps : steps;
+  const first = { customerId: ticket.customerId, approverRoleKey: null, approverUserId: null, approverTeamId: null, ...addressee(effective[0]!, customer?.accountManagerId ?? null) };
+  return { source, name: fallback?.name ?? name, steps: effective, purpose, dueAt, who: await approverLabel(ctx, first), party: await partyOf(ctx, first), resubmits, fallbackFrom: fallback ? name : null };
 }
 
 /** Where a resubmitted ticket reopens to: a change to Draft (its approval is not got yet), the other types to their working status. */
@@ -307,6 +366,19 @@ export async function startApproval(ctx: Ctx, ticket: TicketRow, source: Approva
   if (!steps.length) throw new ValidationError('The approval workflow has no steps');
   const purpose = opts.purpose.trim();
   if (purpose.length < 3) throw new ValidationError('Say what needs approving (the purpose)');
+  // No customer approver: the fallback workflow of the settings takes the request, and the timeline says so (the desk's business, not the customer's).
+  const fallback = await customerApproverFallback(ctx, ticket, steps);
+  if (fallback) {
+    await addActivity(ctx, ticket, {
+      type: 'approval',
+      summary: `No customer approver at ${fallback.customerName}; routed to ${fallback.name}`,
+      data: { fallback: true, from: name, fromWorkflowId: workflowId, to: fallback.name, toWorkflowId: fallback.workflowId, setting: CUSTOMER_FALLBACK_SETTING },
+      customerVisible: false,
+    });
+    steps = fallback.steps;
+    name = fallback.name;
+    workflowId = fallback.workflowId;
+  }
   const settings = await loadApprovalSettings(ctx.tx);
   const now = new Date();
   const dueAt = opts.dueAt ?? endOfDayFrom(now, settings.defaultDueDays);

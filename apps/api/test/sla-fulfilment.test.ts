@@ -50,7 +50,7 @@ const rowsOf = (ticketId: string) => withSystem((tx) => tx.select().from(schema.
 const eventsOf = (slaId: string) => withSystem((tx) => tx.select().from(schema.ticketSlaEvents).where(eq(schema.ticketSlaEvents.ticketSlaId, slaId)));
 
 async function request(itemId: string, title: string) {
-  const t = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customer, siteId: ids.site, serviceId: ids.service, catalogItemId: itemId, title: `${title} ${S}`, description: 'fulfilment class test' }));
+  const t = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customer, siteId: ids.site, serviceId: ids.service, catalogItemId: itemId, title: `${title} ${S}`, description: 'fulfilment class test', formData: { details: 'fulfilment class test' } }));
   tickets.push(t.id);
   return t;
 }

@@ -158,7 +158,7 @@ describe('the fulfilment class on the catalog API', () => {
 
   it('a request ticket carries its fulfilment block, staff and portal alike, and its SLA rows print in the calendar\'s units', async () => {
     const [f2] = items.length ? await withSystem((tx) => tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).where(eq(schema.catalogItems.key, `cf_f2_${S}`))) : [];
-    const t = await asPortal((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customer, siteId: ids.site, serviceId: ids.service, catalogItemId: f2!.id, title: `Mailbox permission ${S}`, description: 'fulfilment block test' }));
+    const t = await asPortal((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customer, siteId: ids.site, serviceId: ids.service, catalogItemId: f2!.id, title: `Mailbox permission ${S}`, description: 'fulfilment block test', formData: { details: 'Grant send-as on the shared mailbox' } }));
     tickets.push(t.id);
     const detail = await asAdmin((ctx) => getTicket(ctx, t.id));
     const resolution = detail.slas.find((s) => s.metric === 'resolution')!;

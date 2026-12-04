@@ -12,7 +12,7 @@ import * as approvalsSvc from '@/modules/tickets/approvals';
 import { changeStatusCore, statusByKey, REOPEN_KEY } from '@/modules/tickets/status';
 import { ORG_APPROVERS_KEY, loadTicket, optionById, optionByKey, optionsOfType, requireAction, toLabel } from '@/modules/tickets/common';
 import { visibleAnnouncements, majorIncidentBanners } from '@/modules/status/announcements';
-import { listItems as listCatalogItems } from '@/modules/catalog/service';
+import { listItems as listCatalogItems, effectiveFormSchema } from '@/modules/catalog/service';
 import { listAttachments } from '@/modules/attachments/service';
 import { customerEntitlements } from '@/modules/contracts/entitlements';
 import { customerScope, selectContractForTicket } from '@/modules/contracts/scope';
@@ -388,9 +388,13 @@ export async function getPortalTicket(ctx: Ctx, id: string, requested?: string |
   const policy = await effectivePolicy(ctx.tx, { customerId: t.customerId, contractId: t.contractId });
   const survey = await surveyView(ctx, await surveyRowFor(ctx.tx, t.id));
   const scopeContract = t.scopeContract ?? (t.contract ? { id: t.contract.id, number: t.contract.number, name: t.contract.name } : null);
-  const formSchema = (t.catalogItem?.formSchema ?? []) as { key: string; label?: string; type?: string }[];
+  // The item's form, or the implicit Details field a form-less item asks; values outside the schema (an item whose form changed since) keep their keys as labels.
+  const formSchema = t.catalogItem ? (effectiveFormSchema(t.catalogItem.formSchema) as { key: string; label?: string; type?: string }[]) : [];
   const form = t.catalogItem
-    ? (formSchema.length ? formSchema.map((f) => ({ key: f.key, label: f.label ?? f.key, type: f.type ?? 'text', value: t.formData?.[f.key] ?? null })) : Object.entries(t.formData ?? {}).map(([k, v]) => ({ key: k, label: k, type: 'text', value: v })))
+    ? [
+        ...formSchema.map((f) => ({ key: f.key, label: f.label ?? f.key, type: f.type ?? 'text', value: t.formData?.[f.key] ?? null })),
+        ...Object.entries(t.formData ?? {}).filter(([k]) => !formSchema.some((f) => f.key === k)).map(([k, v]) => ({ key: k, label: k, type: 'text', value: v })),
+      ]
     : [];
 
   return {
@@ -569,7 +573,7 @@ export async function listPortalApprovals(ctx: Ctx, requested?: string | null) {
   const catalog = catalogIds.length ? await ctx.tx.select({ id: schema.catalogItems.id, name: schema.catalogItems.name, formSchema: schema.catalogItems.formSchema }).from(schema.catalogItems).where(inArray(schema.catalogItems.id, catalogIds)) : [];
   const items = rows.map(({ approval: a, ticket: t }) => {
     const item = t.catalogItemId ? catalog.find((c) => c.id === t.catalogItemId) : undefined;
-    const fields = (item?.formSchema ?? []) as { key: string; label?: string }[];
+    const fields = item ? (effectiveFormSchema(item.formSchema) as { key: string; label?: string }[]) : [];
     const form = fields.length ? fields.map((f) => ({ label: f.label ?? f.key, value: t.formData?.[f.key] ?? null })) : Object.entries(t.formData ?? {}).map(([k, v]) => ({ label: k, value: v }));
     const pr = t.priorityId ? labels.get(t.priorityId) : undefined;
     const stt0 = labels.get(t.statusId);
@@ -1042,13 +1046,81 @@ export async function portalReports(ctx: Ctx, requested?: string | null) {
 
 // ---------------------------------------------------------------- catalog
 
+/** How far back the portal counts an organisation's requests for the "Frequently requested" strip, and how many items it names. */
+export const FREQUENT_ITEMS_DAYS = 90;
+export const FREQUENT_ITEMS_LIMIT = 8;
+
+type PortalCatalogRow = Awaited<ReturnType<typeof listCatalogItems>>['items'][number];
+
+/** One catalog item as the portal shows it on a card: identity, path, class, target and the shape of its form (the fields themselves come with `portalCatalogItem`). */
+function portalCatalogCard(i: PortalCatalogRow, target: PortalFulfilmentTarget | null) {
+  return {
+    id: i.id,
+    key: i.key,
+    name: i.name,
+    description: i.description,
+    icon: i.icon,
+    categoryId: i.categoryId,
+    categoryLabel: i.categoryLabel,
+    serviceId: i.serviceId,
+    serviceName: i.serviceName,
+    ticketCategoryId: i.ticketCategoryId,
+    rootId: i.rootId,
+    rootLabel: i.rootLabel,
+    subLabel: i.ticketCategoryLabel,
+    defaultPriorityId: i.defaultPriorityId,
+    defaultPriorityLabel: i.defaultPriorityLabel,
+    requiresApproval: !!i.approvalWorkflowId,
+    slaPolicyName: i.slaPolicyName,
+    fulfilmentClassLabel: i.fulfilmentClassLabel,
+    fulfilmentTarget: target,
+    // The form is fetched when the item is picked (`GET /portal/catalog/:id`); the list says how many fields it asks and whether they are the item's own or the one Details field.
+    formFieldCount: i.effectiveFormSchema.length,
+    hasOwnForm: (i.formSchema ?? []).length > 0,
+    sortOrder: i.sortOrder,
+  };
+}
+
+/**
+ * The request catalog as the portal browses it: every visible item with its
+ * path (`rootLabel` › `subLabel`, the Main → Sub grouping), the class and the
+ * target a request would start for the organisation, the shape of its form,
+ * and `frequentItemIds`: the organisation's most-requested visible items over
+ * the last 90 days, most requested first, empty until requests exist. The
+ * forms themselves are not in the list (five hundred items would carry three
+ * hundred copies of nine forms): `portalCatalogItem` gives one item with its
+ * fields when the requester picks it.
+ */
 export async function portalCatalog(ctx: Ctx, requested?: string | null) {
   const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const res = await listCatalogItems(ctx, scope.preview ? { portal: true, customerId: scope.customerId } : {});
   const targets = await fulfilmentTargetsFor(ctx, scope.customerId, res.items);
-  return {
-    items: res.items.map((i) => ({ id: i.id, key: i.key, name: i.name, description: i.description, icon: i.icon, categoryId: i.categoryId, categoryLabel: i.categoryLabel, serviceId: i.serviceId, serviceName: i.serviceName, formSchema: i.formSchema, ticketCategoryId: i.ticketCategoryId, defaultPriorityId: i.defaultPriorityId, defaultPriorityLabel: i.defaultPriorityLabel, requiresApproval: !!i.approvalWorkflowId, slaPolicyName: i.slaPolicyName, fulfilmentClassLabel: i.fulfilmentClassLabel, fulfilmentTarget: targets.get(i.id) ?? null, sortOrder: i.sortOrder })),
-  };
+  const visible = new Set(res.items.map((i) => i.id));
+  const since = new Date(Date.now() - FREQUENT_ITEMS_DAYS * 86_400_000);
+  const frequent = await ctx.tx
+    .select({ id: schema.tickets.catalogItemId, n: sql<number>`count(*)::int` })
+    .from(schema.tickets)
+    .where(and(eq(schema.tickets.customerId, scope.customerId), eq(schema.tickets.type, 'request'), sql`${schema.tickets.catalogItemId} IS NOT NULL`, sql`${schema.tickets.createdAt} >= ${since.toISOString()}::timestamptz`))
+    .groupBy(schema.tickets.catalogItemId)
+    .orderBy(desc(sql`count(*)`), asc(schema.tickets.catalogItemId));
+  const frequentItemIds = frequent.map((r) => r.id).filter((id): id is string => !!id && visible.has(id)).slice(0, FREQUENT_ITEMS_LIMIT);
+  return { items: res.items.map((i) => portalCatalogCard(i, targets.get(i.id) ?? null)), frequentItemIds };
+}
+
+/**
+ * One catalog item for the requester who picked it: the card plus `formSchema`,
+ * the fields the request must fill (the item's own form, or the one required
+ * Details field when it has none). Fenced as the list is: an inactive, hidden
+ * or not-offered item reads as not found.
+ */
+export async function portalCatalogItem(ctx: Ctx, id: string, requested?: string | null) {
+  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  // The same fence as the list, narrowed to the one row: a hidden, inactive or not-offered item is simply not in it.
+  const res = await listCatalogItems(ctx, { ...(scope.preview ? { portal: true, customerId: scope.customerId } : {}), ids: [id] });
+  const item = res.items[0];
+  if (!item) throw new NotFoundError('Catalog item');
+  const targets = await fulfilmentTargetsFor(ctx, scope.customerId, [item]);
+  return { ...portalCatalogCard(item, targets.get(item.id) ?? null), formSchema: item.effectiveFormSchema };
 }
 
 /** What a requester reads under a catalog item: the class and the clock it would start for their organisation. */

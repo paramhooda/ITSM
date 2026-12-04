@@ -60,7 +60,7 @@ export function writeReport(report) {
   out.push('');
   out.push('**The third workbook is the change activity master, not a problem catalog.** Its title is "Reviewed Change Activity Master", its ids are `CHG-0001` to `CHG-0701` and its columns are change attributes (standard-model candidate, typical risk, CAB condition, customer and security approval). It is loaded as the change classification (Main › Sub › Activity). No problem catalog exists in the upload; problems classify on the incident tree, as ITIL and ServiceNow do by default (Q1).');
   out.push('');
-  out.push('Everything loaded is a system default: a row an administrator edits in Administration (Option lists today; the Service request catalog, Change templates, SLA policies and Teams in the commits that follow). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator\'s edit survives every restart.');
+  out.push('Everything loaded is a system default: a row an administrator edits in Administration (Option lists, SLA policies, Teams and the Service request catalog; the Change templates in the change commit that follows). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator\'s edit survives every restart.');
   out.push('');
   out.push('## Questions put to the owner and the answers taken');
   out.push('');
@@ -84,7 +84,7 @@ export function writeReport(report) {
   out.push('');
   out.push(`The ${n(c.incident.areas)} incident service areas and the ${n(c.activity.mains)} activity mains share one root list: five names are identical (Network, Database, Disaster Recovery, Microsoft 365, Vulnerability Management) and four are synonyms merged by rule N18 (${report.mergedRoots.filter((r) => r.synonym).map((r) => `${r.sourceNames.slice(1).join('/')} → ${r.label}`).join('; ')}). The ${n(c.activity.subs)} activity subs are shared by the request and change masters: ${n(c.activity.shared)} appear in both, ${n(c.activity.requestOnly)} only in the request master, ${n(c.activity.changeOnly)} only in the change master. Each node carries \`appliesTo\` (which ticket types it is offered to), a \`domain\` and \`metadata\` with its source name and id.`);
   out.push('');
-  out.push('Still to load in the commits that follow: the four SLA policies and the fulfilment classes (commit 2), the 13 teams and the routing rules (commit 3), the ' + n(c.request.items) + ' request catalog items (commit 4: ' + n(c.request.approval.Yes) + ' with approval, classes ' + Object.entries(c.request.classes).map(([k, v]) => `${k} ${n(v)}`).join(', ') + '), the ' + n(c.change.standardCandidates) + ' standard-change candidate templates (commit 5, all inactive on install).');
+  out.push('Also loaded: the four SLA policies and the fulfilment classes (the SLA commit), the 13 teams and the routing rules (the teams commit), the ' + n(c.request.items) + ' request catalog items (the catalog commit, below). Still to load: the ' + n(c.change.standardCandidates) + ' standard-change candidate templates (the change commit, all inactive on install).');
   out.push('');
   out.push('### Roots and domains');
   out.push('');
@@ -176,6 +176,52 @@ export function writeReport(report) {
   out.push(`${n(ASSIGNMENT_RULES.length)} assignment rules are seeded **once**, under the stamp \`assignment_rules_v1\`, in the order below (after any rule the installation already holds), named by scope only because the team is a column on Administration → Assignment rules and a re-routed rule\'s name must never lie. Incidents and problems take one rule per service area with two overrides sorted before their root (Firewall and VPN incidents to Network Security & Firewall, Managed Hosting storage incidents to Storage, Backup & DR); changes take one rule per main with the Firewall / IDS & DDoS override and, first of all, the ${n(ASSIGNMENT_RULES.find((r) => r[4])?.[4] ?? 0)} commercial-first activities routed to the Service Desk through the \`subcategoryIds\` condition (Q24). After the first start an administrator renames, reorders, re-routes or deletes them freely and nothing comes back. Requests follow the catalog item\'s team (\`tickets.request_routing\`); what no rule, service or contract routes lands on the fallback team of \`tickets.fallback_team_key\` for the ticket types in \`tickets.fallback_ticket_types\` (incidents and requests by default).`);
   out.push('');
   out.push(table(['#', 'Rule', 'Team', 'Ticket types', 'Scope'], ASSIGNMENT_RULES.map(([name, key, types, categories, leaves], i) => [String(i + 1), name, `${teamName[key]} (${code(key)})`, types, leaves ? `${n(leaves)} change activities` : `${n(categories)} ${types === 'change' ? (categories === 1 ? 'sub' : 'subs') : categories === 1 ? 'catalog' : 'catalogs'}`])));
+  out.push('');
+  out.push('## Service request catalog (the catalog commit)');
+  out.push('');
+  out.push(`The ${n(c.request.items)} activities of the request master load as ${code('catalog_items')}, one per row, inserted when missing by key (the master id: ${code('n_0001')}, ${code('m3_0333')}) and never updated afterwards, so an administrator's edit survives every restart; a deleted item is tombstoned and never returns, deactivating keeps the row. Each item is grouped under its activity sub (Main › Sub) of the shared activity tree, carries the team its assignment group folds onto, the Customer approval workflow when the master says *Approval Required = Yes* (${n(c.request.approvals)} items; a missing or inactive workflow loads the item without approval and the seed log says so), the platform priority P3 (N9), its fulfilment class (N10) and, as metadata, the master id, the Child label (N14), the original assignment group (the *Source group* on the Catalog page) and the class. The nine platform workplace requests (${code('access_request')}, ${code('new_user')}, ...) stay active and portal-visible under End User Computing › Workplace (Q22); a fresh database therefore holds ${n(c.request.items + 9)} items.`);
+  out.push('');
+  out.push(table(['Measure', 'Count'], [
+    ['Items loaded from the master', n(c.request.items)],
+    ['With approval (Customer approval, falling back to Service manager approval when the organisation has no portal approver, Q23)', n(c.request.approvals)],
+    ['Without approval', n(c.request.items - c.request.approvals)],
+    ...Object.entries(c.request.classes).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => [`Fulfilment class ${k}`, n(v)]),
+    ['Portal-hidden (N16)', n(c.request.portalHidden)],
+    ['With a generic form (N17)', n(c.request.formsApplied)],
+    ['With the required Details field instead', n(c.request.items - c.request.formsApplied)],
+    ['Approval anomalies listed (Q13)', n(c.request.approvalAnomalies)],
+  ]));
+  out.push('');
+  out.push('### Teams on the items');
+  out.push('');
+  out.push(`The ${n(Object.keys(c.request.assignmentGroups).length)} assignment groups fold onto the teams as the teams section says (N4 folds *${report.request.groupFolds.map((g) => `${g.from}* onto *${g.to}* for ${g.id}`).join('; ')}); the item keeps the group it was supplied with, so the fold can be reversed on the Catalog page by filtering on the source group and setting the team for the filtered items.`);
+  out.push('');
+  out.push(table(['Team key', 'Items'], Object.entries(c.request.teams).map(([k, v]) => [code(k), n(v)])));
+  out.push('');
+  out.push('### Portal-hidden items (N16)');
+  out.push('');
+  out.push('Internal lifecycle and tool administration: the MSP raises these for itself, a customer never orders them. They load with the portal switched off and stay editable; the Portal pill on the Catalog page shows them back.');
+  out.push('');
+  out.push(table(['Key', 'Id', 'Path'], report.request.portalHidden.map((p) => [code(p.key), p.id, p.path])));
+  out.push('');
+  out.push('### Generic forms (N17)');
+  out.push('');
+  out.push('The master carries no forms. The platform adds one of the form kinds below wherever the activity name says what the request is; every other item asks one required *Details* field on the portal and the staff form, and so does any item whose form an administrator empties. Forms are editable per item.');
+  out.push('');
+  out.push(table(['Form kind', 'Fields', 'Items', 'Activity names'], Object.values(report.request.forms).map((f) => [f.title, f.fields.join('; '), n(f.items), f.names.length > 10 ? `${f.names.slice(0, 10).join('; ')}; and ${f.names.length - 10} more` : f.names.join('; ')])));
+  out.push('');
+  out.push('### Approval anomalies kept as supplied (Q13)');
+  out.push('');
+  out.push('The master\'s approval flags are the owner\'s content and load as given; the rows below are the ones the validation flagged for the IT team to confirm (the approval workflow is a field per item on the Catalog page).');
+  out.push('');
+  const a = report.request.approvalAnomalies;
+  out.push(table(['Anomaly', 'Id', 'Path', 'Approval', 'Class'], [
+    ...a.creationsWithoutApproval.map((x) => ['Creation without approval', x.id, x.path, x.approval, x.class]),
+    ...a.f1WithApproval.map((x) => ['4-business-hour clock with approval', x.id, x.path, x.approval, x.class]),
+    ...a.reportsWithApproval.map((x) => ['Deliverable with approval where siblings have none', x.id, x.path, x.approval, x.class]),
+  ]));
+  out.push('');
+  out.push(`Repeated activity names (${n(report.request.repeatedNames.length)} names, ${n(report.request.repeatedNames.reduce((s, r) => s + r.items, 0))} items) are kept: every list, picker and card shows the path, so "Compliance Report" reads as "Network › Firewall › Compliance Report".`);
   out.push('');
   out.push('## A note for reviewers on product names');
   out.push('');

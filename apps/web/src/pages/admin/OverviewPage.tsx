@@ -39,7 +39,7 @@ export default function OverviewPage() {
   const teams = useCount<unknown[]>(['admin', 'overview', 'teams'], '/iam/teams', undefined, (d) => d.length, true);
   const options = useCount<{ type: string; isActive: boolean }[]>(['admin', 'overview', 'options'], '/config/options', undefined, (d) => d.filter((o) => o.isActive).length, canConfig);
   const sla = useCount<{ items: unknown[] }>(['admin', 'overview', 'sla'], '/sla/policies', undefined, (d) => d.items.length, true);
-  const catalog = useCount<{ items: { isActive: boolean }[] }>(['admin', 'overview', 'catalog'], '/catalog/items', undefined, (d) => d.items.filter((i) => i.isActive).length, true);
+  const catalog = useCount<{ active: number }>(['admin', 'overview', 'catalog'], '/catalog/items/count', undefined, (d) => d.active, true);
   const outbox = useQuery({ queryKey: ['admin', 'overview', 'outbox'], queryFn: () => get<OutboxStats>('/notifications/outbox'), enabled: can('admin:system', 'admin:config'), retry: false });
   const audit = useQuery({ queryKey: ['admin', 'overview', 'audit'], queryFn: () => get<{ total?: number; count?: number; byAction?: Record<string, number> }>('/audit/summary', { days: 7 }), enabled: can('admin:audit'), retry: false });
 

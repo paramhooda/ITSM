@@ -18,6 +18,7 @@ import { config } from '../src/config';
 import { createTicket, resolveTicket, cancelTicket, reopenTicket, getTicket, changeStatus } from '../src/modules/tickets/service';
 import { addComment } from '../src/modules/tickets/activity';
 import * as approvals from '../src/modules/tickets/approvals';
+import { loadTicket } from '../src/modules/tickets/common';
 import * as portal from '../src/modules/portal/service';
 import { withSetting } from './_settings';
 
@@ -848,5 +849,88 @@ describe('the outcome reaches the customer when the ticket shows it; the desk ke
     await withSystem((tx) => tx.update(schema.approvals).set({ decidedAt: sql`now() - interval '25 hours'` }).where(eq(schema.approvals.id, step1!.id)));
     await approvals.remindAndExpire(new Date());
     expect((await steps(t.id)).find((s) => s.id === step2!.id)!.remindedAt).not.toBeNull();
+  });
+});
+
+describe('the customer-approver fallback (approvals.customer_fallback_workflow_key)', () => {
+  const noApprover = { customer: '', user: '' };
+
+  beforeAll(async () => {
+    // An organisation whose only portal user is a plain requester: nobody holds portal:approve.
+    await withSystem(async (tx) => {
+      const [c] = await tx.insert(schema.customers).values({ code: `APN${S.toUpperCase()}`, name: `No Approver Org ${S}` }).returning();
+      noApprover.customer = c!.id;
+      const [u] = await tx.insert(schema.users).values({ email: `apr.noapprover.${S}@example.test`, name: 'Nia Requester', userType: 'customer', customerId: c!.id, status: 'active' }).returning();
+      noApprover.user = u!.id;
+      await tx.insert(schema.userRoles).values({ userId: u!.id, roleId: await roleId(tx, 'customer_user'), customerId: c!.id });
+    });
+  });
+
+  afterAll(async () => {
+    await withSystem(async (tx) => {
+      await tx.delete(schema.tickets).where(eq(schema.tickets.customerId, noApprover.customer));
+      await tx.delete(schema.users).where(eq(schema.users.id, noApprover.user));
+      await tx.delete(schema.customers).where(eq(schema.customers.id, noApprover.customer));
+    });
+  });
+
+  it('an organisation without a portal approver falls back to the Service manager approval workflow, and the timeline says so', async () => {
+    expect(await withSystem((tx) => approvals.organisationHasApprover(tx, noApprover.customer))).toBe(false);
+    expect(await withSystem((tx) => approvals.organisationHasApprover(tx, ids.customer))).toBe(true);
+    const t = await newTicket('request', 'Licence for an organisation without approvers', { customerId: noApprover.customer, requesterUserId: noApprover.user });
+    // The preview already names the approver the request will reach.
+    const plan = await asAdmin(async (ctx) => approvals.planApproval(ctx, await loadTicket(ctx, t.id), { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+    expect(plan.fallbackFrom).toBe('Customer approval');
+    expect(plan.name).toBe('Service manager approval');
+    expect(plan.who).toBe('the Service Manager role');
+    expect(plan.party).toBe('internal');
+    const started = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+    const step = firstStep(started.items);
+    const rows = await steps(t.id);
+    expect(rows.find((r) => r.id === step.id)!.approverRoleKey).toBe('service_manager');
+    expect(rows.some((r) => r.approverRoleKey === 'customer_admin' && r.status === 'pending')).toBe(false);
+    const note = (await activities(t.id, 'approval')).find((a) => /No customer approver/.test(a.summary))!;
+    expect(note).toBeDefined();
+    expect(note.summary).toBe(`No customer approver at No Approver Org ${S}; routed to Service manager approval`);
+    expect(note.customerVisible).toBe(false);
+    expect((note.data as { from: string; to: string }).from).toBe('Customer approval');
+    // An internal approver: the ticket waits on the desk, the clocks run, and the service manager can decide.
+    const r = await row(t.id);
+    expect(r.statusId).toBe(st.awaiting_approval);
+    expect(r.pendingWaitingOn).toBe('internal');
+    await expectRunning(t.id, 'fallback');
+    const inbox = await asManager((ctx) => approvals.listMine(ctx));
+    expect(inbox.items.some((a) => a.id === step.id)).toBe(true);
+    await asManager((ctx) => approvals.decide(ctx, t.id, step.id, 'approved'));
+    expect((await row(t.id)).approvalStatus).toBe('approved');
+  });
+
+  it('with an approver the customer step stays the customer\'s; an empty setting disables the fallback', async () => {
+    const withApprover = await newTicket('request', 'Licence with approvers');
+    const started = await asAdmin((ctx) => approvals.requestApproval(ctx, withApprover.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+    expect((await steps(withApprover.id)).find((r) => r.id === firstStep(started.items).id)!.approverRoleKey).toBe('customer_admin');
+    expect((await activities(withApprover.id, 'approval')).some((a) => /No customer approver/.test(a.summary))).toBe(false);
+    expect((await row(withApprover.id)).pendingWaitingOn).toBe('customer');
+    await withSetting('approvals.customer_fallback_workflow_key', '', async () => {
+      const t = await newTicket('request', 'No fallback configured', { customerId: noApprover.customer, requesterUserId: noApprover.user });
+      const s2 = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+      expect((await steps(t.id)).find((r) => r.id === firstStep(s2.items).id)!.approverRoleKey).toBe('customer_admin');
+      expect((await activities(t.id, 'approval')).some((a) => /No customer approver/.test(a.summary))).toBe(false);
+      expect((await row(t.id)).pendingWaitingOn).toBe('customer');
+    });
+    // A catalog item carrying the Customer approval workflow takes the same route at creation.
+    const [wf] = await withSystem((tx) => tx.select({ id: schema.approvalWorkflows.id }).from(schema.approvalWorkflows).where(eq(schema.approvalWorkflows.key, 'customer_approval')));
+    const [item] = await withSystem((tx) => tx.insert(schema.catalogItems).values({ key: `apr_item_${S}`, name: `Approved item ${S}`, approvalWorkflowId: wf!.id, formSchema: [{ key: 'why', label: 'Why', type: 'text', required: true }] }).returning());
+    try {
+      const t = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: noApprover.customer, title: `From the item ${S}`, catalogItemId: item!.id, formData: { why: 'needed' }, requesterUserId: noApprover.user } as never));
+      ticketIds.push(t.id);
+      expect((await steps(t.id)).map((r) => r.approverRoleKey)).toEqual(['service_manager']);
+      expect((await activities(t.id, 'approval')).some((a) => /No customer approver/.test(a.summary))).toBe(true);
+    } finally {
+      await withSystem(async (tx) => {
+        await tx.delete(schema.tickets).where(eq(schema.tickets.catalogItemId, item!.id));
+        await tx.delete(schema.catalogItems).where(eq(schema.catalogItems.id, item!.id));
+      });
+    }
   });
 });

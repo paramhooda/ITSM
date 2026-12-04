@@ -1,15 +1,22 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import { z } from 'zod';
 import { ALL_TOOLS, ACTION_TOOLS, READ_TOOLS, toolJsonSchema, toolDefinitions, tierOf, toolAvailable, availableTools, availableToolsets, TOOLSET_KEYS, type Who } from '../src/modules/ai/tools';
 import { TOOLSETS, SKILL_TOOLSETS, resolveToolsets, enableToolset, keywordToolsets, pageToolsets, BASE_SETS, MAX_EXTRA_SETS } from '../src/modules/ai/toolsets';
 import { buildSystemPrompt, PROMPT_VERSION, SKILL_DEFS } from '../src/modules/ai/prompt';
 import { SKILLS } from '../src/modules/ai/schemas';
-import type { Principal } from '../src/core/principal';
+import { loadPrincipal, type Principal } from '../src/core/principal';
+import { eq } from 'drizzle-orm';
+import { withSystem, closeDb, schema } from '../src/db/client';
+import { runAs } from '../src/core/context';
+import { config } from '../src/config';
+import { REQUEST_ITEMS } from '../src/seed/catalog';
 
 /**
  * The tool catalogue, the toolset router and the prompt builder, checked
  * without a database: every tool is well formed, the router is deterministic,
- * and the stable prompt block carries nothing date- or user-specific.
+ * and the stable prompt block carries nothing date- or user-specific. The last
+ * block runs `list_catalog_items` against the seeded database: `q` finds the
+ * loaded request items by name and by path.
  */
 
 const principal = (over: Partial<Principal> & { perms: string[] }): Principal =>
@@ -199,5 +206,40 @@ describe('prompt builder', () => {
     expect(wa.volatile).toContain('never call navigate, open_record or prefill_form');
     expect(web.volatile).not.toContain('## Channel');
     expect(web.stable).toContain('When the Operating context says the channel is WhatsApp');
+  });
+});
+
+describe('list_catalog_items on the loaded request catalog', () => {
+  afterAll(async () => {
+    await closeDb();
+  });
+
+  it('q matches the name and the Main › Sub › Child path, and every row carries its path, team and class', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const principal = (await loadPrincipal(adm.id))!;
+    const tool = ALL_TOOLS.find((t) => t.name === 'list_catalog_items')!;
+    expect(tool.inputSchema.safeParse({ q: 'compliance report' }).success).toBe(true);
+    type Row = { key: string; name: string; description: string | null; path: string | null; team: string | null; fulfilmentClass: string | null; requiresApproval: boolean; fields: { key: string; required: boolean }[] };
+    const run = (q: string) => runAs(principal, { requestId: 'test-ai-catalog' }, (ctx) => tool.run(ctx as never, { q })) as Promise<{ items: Row[]; total: number }>;
+    // By name: every item whose name says "compliance report" (the 24 "Compliance Report" rows, one per sub, plus the device, firmware and RPO/RTO ones), each distinguished by its path.
+    const reports = await run('compliance report');
+    expect(reports.total).toBe(REQUEST_ITEMS.filter((r) => /compliance report/i.test(r.name)).length);
+    expect(reports.total).toBeGreaterThanOrEqual(24);
+    const sameName = reports.items.filter((i) => i.name === 'Compliance Report');
+    expect(sameName.length).toBe(REQUEST_ITEMS.filter((r) => r.name === 'Compliance Report').length);
+    expect(new Set(sameName.map((i) => i.path)).size).toBe(sameName.length);
+    for (const i of reports.items) {
+      expect(i.path, i.key).toMatch(/^.+ › .+$/);
+      expect(i.description, i.key).toMatch(/^.+ › .+ › .+$/);
+      expect(i.team, i.key).toBeTruthy();
+      expect(i.fulfilmentClass, i.key).toMatch(/^F[1-4] · /);
+    }
+    // By path: "dns" is in the sub and child labels of the Server › DNS & DHCP items, not only in names.
+    const dns = await run('dns');
+    expect(dns.items.some((i) => i.key === 's_0140' && i.name === 'Create DNS Record' && i.path === 'Server › DNS & DHCP')).toBe(true);
+    expect(dns.items.some((i) => i.name === 'DHCP Review')).toBe(true);
+    // A form-less item reports the implicit Details field as the one required field.
+    expect(dns.items.find((i) => i.key === 's_0140')!.fields).toEqual([{ key: 'details', label: 'Details', type: 'textarea', required: true }]);
+    expect((await run(`nothing-matches-${Date.now()}`)).items).toEqual([]);
   });
 });

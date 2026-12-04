@@ -21,8 +21,8 @@ export const MSP_USERS: UserSeed[] = [
   { key: 'vikram', name: 'Vikram Mehta', email: 'vikram.mehta@msp.local', roleKey: 'account_manager', teamKeys: [], title: 'Account Manager', phone: '+91 98100 11002' },
   { key: 'rajesh', name: 'Rajesh Kumar', email: 'rajesh.kumar@msp.local', roleKey: 'noc_manager', teamKeys: ['noc', 'network', 'infra'], title: 'NOC Manager', phone: '+91 98100 11003' },
   { key: 'priya', name: 'Priya Sharma', email: 'priya.sharma@msp.local', roleKey: 'noc_engineer', teamKeys: ['noc', 'network', 'network_security'], title: 'Senior NOC Engineer (Network)', phone: '+91 98100 11004' },
-  { key: 'arjun', name: 'Arjun Nair', email: 'arjun.nair@msp.local', roleKey: 'noc_engineer', teamKeys: ['noc', 'infra', 'storage', 'database'], title: 'Senior Engineer (Servers & Storage)', phone: '+91 98100 11005' },
-  { key: 'deepak', name: 'Deepak Verma', email: 'deepak.verma@msp.local', roleKey: 'noc_engineer', teamKeys: ['noc', 'cloud', 'infra', 'storage', 'm365'], title: 'NOC Engineer (Cloud & Virtualization)', phone: '+91 98100 11006' },
+  { key: 'arjun', name: 'Arjun Nair', email: 'arjun.nair@msp.local', roleKey: 'noc_engineer', teamKeys: ['noc', 'infra', 'storage', 'database', 'sap'], title: 'Senior Engineer (Servers & Storage)', phone: '+91 98100 11005' },
+  { key: 'deepak', name: 'Deepak Verma', email: 'deepak.verma@msp.local', roleKey: 'noc_engineer', teamKeys: ['noc', 'cloud', 'infra', 'storage', 'm365', 'sap'], title: 'NOC Engineer (Cloud & Virtualization)', phone: '+91 98100 11006' },
   { key: 'sneha', name: 'Sneha Iyer', email: 'sneha.iyer@msp.local', roleKey: 'soc_manager', teamKeys: ['soc'], title: 'SOC Manager', phone: '+91 98100 11007' },
   { key: 'karan', name: 'Karan Malhotra', email: 'karan.malhotra@msp.local', roleKey: 'soc_analyst', teamKeys: ['soc', 'network_security'], title: 'SOC Analyst L2', phone: '+91 98100 11008' },
   { key: 'fatima', name: 'Fatima Siddiqui', email: 'fatima.siddiqui@msp.local', roleKey: 'soc_analyst', teamKeys: ['soc'], title: 'SOC Analyst L1', phone: '+91 98100 11009' },
@@ -35,7 +35,8 @@ export const MSP_USERS: UserSeed[] = [
   { key: 'lakshmi', name: 'Lakshmi Narayanan', email: 'lakshmi.narayanan@msp.local', roleKey: 'contract_admin', teamKeys: [], title: 'Contracts Administrator', phone: '+91 98100 11016' },
   { key: 'sarah', name: 'Sarah Thompson', email: 'sarah.thompson@msp.local', roleKey: 'management', teamKeys: [], title: 'Head of Managed Services', phone: '+44 20 7946 0101', timezone: 'Europe/London' },
   { key: 'nikhil', name: 'Nikhil Bose', email: 'nikhil.bose@msp.local', roleKey: 'auditor', teamKeys: [], title: 'Internal Auditor', phone: '+91 98100 11018' },
-  // The per-domain teams of the catalog defaults (Network, Network Security & Firewall, Storage/Backup/DR, Database, Microsoft 365, SAP Basis, MFT) each get a lead who works their queue.
+  // The per-domain teams of the catalog defaults (Network, Network Security & Firewall, Storage/Backup/DR, Database, Microsoft 365, SAP Basis, MFT) each get a lead who works their queue;
+  // SAP Basis, which carries the demo's firefighter requests, also has the server and the cloud engineer (the SAP landscape runs on their hosts).
   { key: 'arvind', name: 'Arvind Menon', email: 'arvind.menon@msp.local', roleKey: 'noc_engineer', teamKeys: ['network'], title: 'Network Engineer (Routing & Wireless)', phone: '+91 98100 11019' },
   { key: 'kavya', name: 'Kavya Raghavan', email: 'kavya.raghavan@msp.local', roleKey: 'noc_engineer', teamKeys: ['network_security'], title: 'Firewall & Network Security Engineer', phone: '+91 98100 11020' },
   { key: 'tarun', name: 'Tarun Bhatt', email: 'tarun.bhatt@msp.local', roleKey: 'noc_engineer', teamKeys: ['storage', 'cloud', 'database'], title: 'Storage & Backup Engineer', phone: '+91 98100 11021' },

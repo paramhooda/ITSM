@@ -2,12 +2,17 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { and, eq, sql, inArray, isNull } from 'drizzle-orm';
 import { OPTION_PARENT_TYPES, LEGACY_CATEGORY_MAP, LEGACY_SUBCATEGORY_MAP, AMC_LEGACY_CATEGORY_KEYS, AMC_LEGACY_SUBCATEGORY_KEYS } from '@itsm/shared';
 import { withSystem, closeDb, schema } from '../src/db/client';
+import { runAs } from '../src/core/context';
+import { loadPrincipal, type Principal } from '../src/core/principal';
+import { config } from '../src/config';
 import { seedDefaults } from '../src/seed/defaults';
-import { OPTION_SEEDS } from '../src/seed/options';
-import { CATALOG_REPORT, CLASSIFICATION_ROWS } from '../src/seed/catalog';
+import { OPTION_SEEDS, TEAM_SEEDS } from '../src/seed/options';
+import { CATALOG_REPORT, CLASSIFICATION_ROWS, REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, TEAMS_MAP } from '../src/seed/catalog';
+import { updateItem, deleteItem, validateFormSchema, bulkSetTeam, listItems } from '../src/modules/catalog/service';
 import { applyLegacyCategoryUpgrade, WORKPLACE_ITEM_KEYS, WORKPLACE_SUB_KEY } from '../src/seed/catalog/legacy';
 import { hasStamp } from '../src/seed/catalog/stamps';
 import { tombstone, isTombstoned, clearTombstone, tombstonedKeys } from '../src/seed/catalog/tombstones';
+import { buildApp } from '../src/core/app';
 
 /**
  * The classification defaults loaded from the catalog masters (seed/catalog).
@@ -250,3 +255,253 @@ describe('classification defaults from the masters', () => {
   });
 });
 
+
+describe('the service request catalog from the master (seed/catalog/items.ts)', () => {
+  const c = CATALOG_REPORT.counts;
+  type Item = typeof schema.catalogItems.$inferSelect;
+  let all: Item[];
+  let loaded: Item[];
+  const byKey = (rows: Item[]) => new Map(rows.map((r) => [r.key, r]));
+
+  beforeAll(async () => {
+    all = await withSystem((tx) => tx.select().from(schema.catalogItems));
+    loaded = all.filter((i) => typeof i.metadata.sourceId === 'string' && i.metadata.system === true);
+  });
+
+  it('loads the counts the generator reported: 498 items plus the nine platform workplace items, every one a system row with its source id', () => {
+    expect(REQUEST_ITEMS).toHaveLength(c.request.items);
+    expect(loaded).toHaveLength(c.request.items);
+    expect(all.length).toBe(c.request.items + WORKPLACE_ITEM_KEYS.length);
+    expect(new Set(loaded.map((i) => i.key)).size).toBe(c.request.items);
+    for (const i of loaded) expect(i.key, i.key).toMatch(/^[a-z0-9]+_[0-9]{4}$/);
+    expect(loaded.map((i) => i.metadata.sourceId).sort()).toEqual(REQUEST_ITEMS.map((r) => r.metadata.sourceId).sort());
+  });
+
+  it('approvals, classes, portal-hidden and forms-applied counts equal report.counts; every loaded item has a team, P3, a class and the path as description', async () => {
+    expect(loaded.filter((i) => i.approvalWorkflowId).length).toBe(c.request.approvals);
+    expect(loaded.filter((i) => !i.portalVisible).length).toBe(c.request.portalHidden);
+    expect(loaded.filter((i) => i.formSchema.length > 0).length).toBe(c.request.formsApplied);
+    const classes = await withSystem((tx) => tx.select({ id: schema.configOptions.id, key: schema.configOptions.key }).from(schema.configOptions).where(eq(schema.configOptions.type, 'fulfilment_class')));
+    const classKey = new Map(classes.map((x) => [x.id, x.key]));
+    const perClass: Record<string, number> = {};
+    for (const i of loaded) {
+      const k = classKey.get(i.fulfilmentClassId!)!;
+      expect(k, i.key).toBeDefined();
+      perClass[k.toUpperCase()] = (perClass[k.toUpperCase()] ?? 0) + 1;
+      expect(i.metadata.fulfilmentClass).toBe(k.toUpperCase());
+    }
+    expect(perClass).toEqual(c.request.classes);
+    const [p3] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_priority'), eq(schema.configOptions.key, 'p3'))));
+    const teams = await withSystem((tx) => tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams));
+    const teamKey = new Map(teams.map((t) => [t.id, t.key]));
+    const perTeam: Record<string, number> = {};
+    for (const i of loaded) {
+      expect(i.teamId, i.key).not.toBeNull();
+      expect(i.defaultPriorityId, i.key).toBe(p3.id);
+      expect(i.categoryId, i.key).toBeNull();
+      expect(i.slaPolicyId, i.key).toBeNull();
+      expect(i.isActive, i.key).toBe(true);
+      expect(i.customerIds, i.key).toEqual([]);
+      expect(i.description, i.key).toMatch(/^.+ › .+ › .+$/);
+      expect(i.description!.split(' › ')[2]).toBe(i.metadata.child);
+      // The team is the one the item's assignment group folds onto in teams-map.json.
+      expect(teamKey.get(i.teamId!), i.key).toBe(TEAMS_MAP.groups[i.metadata.assignmentGroup as string] ?? TEAMS_MAP.groups[String(i.metadata.assignmentGroup).replace('Network Security Team', 'Network Security / Firewall Team')]);
+      const k = teamKey.get(i.teamId!)!;
+      perTeam[k] = (perTeam[k] ?? 0) + 1;
+    }
+    expect(perTeam).toEqual(c.request.teams);
+    expect(Object.keys(c.request.teams).every((k) => TEAM_SEEDS.some((t) => t.key === k))).toBe(true);
+    // The approval workflow is the one keyed customer_approval; the items the master leaves without approval carry none.
+    const [wf] = await withSystem((tx) => tx.select({ id: schema.approvalWorkflows.id }).from(schema.approvalWorkflows).where(eq(schema.approvalWorkflows.key, REQUEST_APPROVAL_WORKFLOW_KEY)));
+    expect(loaded.filter((i) => i.approvalWorkflowId).every((i) => i.approvalWorkflowId === wf.id)).toBe(true);
+    const rows = new Map(REQUEST_ITEMS.map((r) => [r.key, r]));
+    for (const i of loaded) expect(!!i.approvalWorkflowId, i.key).toBe(rows.get(i.key)!.approval);
+  });
+
+  it('the items group under the request subs of the activity tree, and the sub is the path\'s Main › Sub', async () => {
+    const cats = await withSystem((tx) => tx.select({ id: schema.configOptions.id, key: schema.configOptions.key, label: schema.configOptions.label, parentId: schema.configOptions.parentId, metadata: schema.configOptions.metadata }).from(schema.configOptions).where(eq(schema.configOptions.type, 'ticket_category')));
+    const roots = await withSystem((tx) => tx.select({ id: schema.configOptions.id, label: schema.configOptions.label }).from(schema.configOptions).where(eq(schema.configOptions.type, 'ticket_service_area')));
+    const catById = new Map(cats.map((x) => [x.id, x]));
+    const rootLabel = new Map(roots.map((r) => [r.id, r.label]));
+    const rows = new Map(REQUEST_ITEMS.map((r) => [r.key, r]));
+    for (const i of loaded) {
+      const sub = catById.get(i.ticketCategoryId!)!;
+      expect(sub, i.key).toBeDefined();
+      expect(sub.key, i.key).toBe(rows.get(i.key)!.sub);
+      expect(sub.metadata.requestSub, i.key).toBe(true);
+      expect(i.description!.startsWith(`${rootLabel.get(sub.parentId!)} › ${sub.label} › `), `${i.key}: ${i.description}`).toBe(true);
+    }
+  });
+
+  it('portal-hidden items are the internal ones of N16; forms follow the kinds of N17 and validate as the catalog service requires', () => {
+    const hidden = loaded.filter((i) => !i.portalVisible);
+    expect(hidden.map((i) => i.key).sort()).toEqual(CATALOG_REPORT.request.portalHidden.map((p) => p.key).sort());
+    for (const i of hidden) expect(i.metadata.portalHiddenBy).toBe('N16');
+    for (const [kind, fields] of Object.entries(REQUEST_FORMS)) {
+      expect(validateFormSchema(fields), kind).toHaveLength(fields.length);
+      expect(CATALOG_REPORT.counts.request.formsByKind[kind]).toBeGreaterThan(0);
+    }
+    const rows = new Map(REQUEST_ITEMS.map((r) => [r.key, r]));
+    const perKind: Record<string, number> = {};
+    for (const i of loaded) {
+      const kind = rows.get(i.key)!.formKind;
+      if (kind) {
+        expect(i.formSchema, i.key).toEqual(REQUEST_FORMS[kind]);
+        expect(i.metadata.formBy, i.key).toBe('N17');
+        perKind[kind] = (perKind[kind] ?? 0) + 1;
+      } else expect(i.formSchema, i.key).toEqual([]);
+    }
+    expect(perKind).toEqual(CATALOG_REPORT.counts.request.formsByKind);
+    // The names the plan calls out carry a form; the plan's form-less example does not.
+    const named = byKey(loaded);
+    const m365 = loaded.find((i) => i.name === 'Create M365 User')!;
+    expect(m365).toBeDefined();
+    expect(m365.formSchema.map((f) => f.key)).toEqual(['fullName', 'email', 'roleOrLicence', 'startDate']);
+    expect(named.get('s_0140')!.name).toBe('Create DNS Record');
+    expect(named.get('s_0140')!.formSchema).toEqual([]);
+  });
+
+  it('the list route reads portal=false and active=false as false: a staff list without the fence reaches the internal items, and the count route agrees with the list', async () => {
+    type Row = { key: string; portalVisible: boolean; isActive: boolean };
+    const app = await buildApp();
+    try {
+      const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: config.ADMIN_EMAIL, password: config.ADMIN_PASSWORD } });
+      expect(login.statusCode).toBe(200);
+      const headers = { authorization: `Bearer ${(login.json() as { accessToken: string }).accessToken}` };
+      const list = async (qs: string) => {
+        const res = await app.inject({ method: 'GET', url: `/api/catalog/items${qs}`, headers });
+        expect(res.statusCode, qs).toBe(200);
+        return (res.json() as { items: Row[] }).items;
+      };
+      const hiddenKeys = loaded.filter((i) => !i.portalVisible).map((i) => i.key).sort();
+      expect(hiddenKeys.length).toBe(c.request.portalHidden);
+      // The staff picker browses without the fence (`portal=false`): the N16 internal items are in the list and findable by name.
+      const unfenced = await list('?portal=false&active=true');
+      expect(unfenced.filter((i) => !i.portalVisible).map((i) => i.key).sort()).toEqual(hiddenKeys);
+      expect((await list('?portal=false&active=true&q=create%20ci')).map((i) => i.key)).toContain('ia_0455');
+      // The fence itself still hides them, spelled either way.
+      for (const qs of ['?portal=true', '?portal=1']) expect((await list(qs)).some((i) => !i.portalVisible), qs).toBe(false);
+      // `active=false` is a filter on inactive rows, not a no-op that returns everything.
+      const inactive = await list('?active=false');
+      expect(inactive.length).toBeLessThan(all.length);
+      expect(inactive.every((i) => !i.isActive)).toBe(true);
+      // The Overview tile's number is the list's own count under the same conditions.
+      const count = async (qs: string) => {
+        const res = await app.inject({ method: 'GET', url: `/api/catalog/items/count${qs}`, headers });
+        expect(res.statusCode, qs).toBe(200);
+        return res.json() as { total: number; active: number; portalVisible: number };
+      };
+      const everything = await count('');
+      expect(everything.active).toBe((await list('?active=true')).length);
+      expect(everything.portalVisible).toBe((await list('?portal=true')).length);
+      expect(everything.total).toBe(all.length);
+      expect((await count('?portal=false&active=true&q=create%20ci')).total).toBe(1);
+      expect((await app.inject({ method: 'GET', url: '/api/catalog/items?portal=maybe', headers })).statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('the nine workplace items stay active, portal-visible, with their own forms and without the system lock', () => {
+    const workplace = all.filter((i) => WORKPLACE_ITEM_KEYS.includes(i.key));
+    expect(workplace).toHaveLength(WORKPLACE_ITEM_KEYS.length);
+    for (const i of workplace) {
+      expect(i.isActive, i.key).toBe(true);
+      expect(i.portalVisible, i.key).toBe(true);
+      expect(i.formSchema.length, i.key).toBeGreaterThan(0);
+      expect(i.metadata.system, i.key).toBeUndefined();
+    }
+  });
+
+  it('is idempotent and honours tombstones: a second seed inserts nothing; a deleted loaded item stays gone until it is re-created', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const admin: Principal = (await loadPrincipal(adm.id))!;
+    const asAdmin = <T,>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test-catalog-defaults-items' }, fn);
+    const count = () => withSystem(async (tx) => (await tx.select({ n: sql<number>`count(*)::int` }).from(schema.catalogItems))[0].n);
+    const before = await count();
+    await withSystem((tx) => seedDefaults(tx));
+    expect(await count()).toBe(before);
+    // Delete a loaded item nothing references (the loaded defaults have no tickets on a fresh database beyond the demo's eleven).
+    const victim = loaded.find((i) => i.key === 'n_0094')!;
+    const [{ n: refs }] = await withSystem((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(schema.tickets).where(eq(schema.tickets.catalogItemId, victim.id)));
+    expect(refs).toBe(0);
+    await asAdmin((ctx) => deleteItem(ctx, victim.id));
+    expect(await withSystem((tx) => isTombstoned(tx, 'catalog_items', victim.key))).toBe(true);
+    try {
+      await withSystem((tx) => seedDefaults(tx));
+      expect(await count()).toBe(before - 1);
+      const gone = await withSystem((tx) => tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).where(eq(schema.catalogItems.key, victim.key)));
+      expect(gone).toEqual([]);
+    } finally {
+      // Lifting the tombstone brings the default back on the next seed, as re-creating the row by hand would.
+      await withSystem((tx) => clearTombstone(tx, 'catalog_items', victim.key));
+      await withSystem((tx) => seedDefaults(tx));
+    }
+    expect(await count()).toBe(before);
+    const [back] = await withSystem((tx) => tx.select().from(schema.catalogItems).where(eq(schema.catalogItems.key, victim.key)));
+    expect(back.name).toBe(victim.name);
+    expect(back.metadata).toEqual(victim.metadata);
+  });
+
+  it('a seeded item keeps its key: the rename is refused, everything else is editable and survives a reseed', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const admin: Principal = (await loadPrincipal(adm.id))!;
+    const asAdmin = <T,>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test-catalog-defaults-items' }, fn);
+    const item = loaded.find((i) => i.key === 'n_0001')!;
+    await expect(asAdmin((ctx) => updateItem(ctx, item.id, { key: 'n_0001_renamed' }))).rejects.toThrow(/key of a loaded default cannot be changed/);
+    // The same key is accepted (a no-op rename), and the name, the portal flag and the form are the administrator's to change.
+    const edited = await asAdmin((ctx) => updateItem(ctx, item.id, { key: item.key, name: `${item.name} (edited)`, portalVisible: !item.portalVisible, formSchema: [{ key: 'why', label: 'Why', type: 'textarea', required: true }] }));
+    expect(edited.name).toBe(`${item.name} (edited)`);
+    expect((edited as { metadata?: Record<string, unknown> }).metadata?.system).toBe(true);
+    try {
+      await withSystem((tx) => seedDefaults(tx));
+      const [after] = await withSystem((tx) => tx.select().from(schema.catalogItems).where(eq(schema.catalogItems.id, item.id)));
+      expect(after.name).toBe(`${item.name} (edited)`);
+      expect(after.portalVisible).toBe(!item.portalVisible);
+      expect(after.formSchema).toEqual([{ key: 'why', label: 'Why', type: 'textarea', required: true }]);
+    } finally {
+      await withSystem((tx) => tx.update(schema.catalogItems).set({ name: item.name, portalVisible: item.portalVisible, formSchema: item.formSchema, updatedAt: item.updatedAt }).where(eq(schema.catalogItems.id, item.id)));
+    }
+  });
+
+  it('set team for the filtered items: a source group moves onto one team in one call, ids narrow it to the rows the page shows, and the move is audited', async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    const admin: Principal = (await loadPrincipal(adm.id))!;
+    const asAdmin = <T,>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test-catalog-defaults-bulk' }, fn);
+    const teams = new Map((await withSystem((tx) => tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams))).map((t) => [t.key, t.id]));
+    const wireless = loaded.filter((i) => i.metadata.assignmentGroup === 'Wireless Network Team');
+    expect(wireless.length).toBe(25);
+    // The folded group sits on the Network Team (teams-map.json); the list's Source group filter finds exactly those rows.
+    expect(new Set(wireless.map((i) => i.teamId))).toEqual(new Set([teams.get('network')]));
+    const listed = await asAdmin((ctx) => listItems(ctx, { sourceGroup: 'Wireless Network Team' }));
+    expect(listed.items.map((i) => i.id).sort()).toEqual(wireless.map((i) => i.id).sort());
+    expect(listed.items.every((i) => (i as { sourceGroup?: string | null }).sourceGroup === 'Wireless Network Team' && (i as { rootLabel?: string | null }).rootLabel === 'Network')).toBe(true);
+    try {
+      // ids narrow the filter: only the five rows named move, the other twenty stay where they were.
+      const five = wireless.slice(0, 5).map((i) => i.id);
+      const partial = await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, teams.get('noc')!, five));
+      expect(partial.updated).toBe(5);
+      expect(partial.ids.sort()).toEqual([...five].sort());
+      expect(partial.teamName).toBe('Network Operations Center');
+      const after1 = await withSystem((tx) => tx.select({ id: schema.catalogItems.id, teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(inArray(schema.catalogItems.id, wireless.map((i) => i.id))));
+      expect(after1.filter((r) => r.teamId === teams.get('noc')).length).toBe(5);
+      expect(after1.filter((r) => r.teamId === teams.get('network')).length).toBe(20);
+      // An id outside the filter is ignored, an empty id list moves nothing, and the filter alone moves the whole group.
+      const outside = loaded.find((i) => i.metadata.assignmentGroup !== 'Wireless Network Team')!;
+      expect((await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, teams.get('noc')!, [outside.id]))).updated).toBe(0);
+      expect((await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, teams.get('noc')!, []))).updated).toBe(0);
+      const whole = await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, teams.get('noc')!));
+      expect(whole.updated).toBe(25);
+      const after2 = await withSystem((tx) => tx.select({ teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(inArray(schema.catalogItems.id, wireless.map((i) => i.id))));
+      expect(after2.every((r) => r.teamId === teams.get('noc'))).toBe(true);
+      // null clears the team so the assignment rules decide; an inactive or unknown team is refused.
+      expect((await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, null, five))).updated).toBe(5);
+      await expect(asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, '00000000-0000-0000-0000-000000000000'))).rejects.toThrow(/Team not found/);
+      const audits = await withSystem((tx) => tx.select({ metadata: schema.auditLog.metadata }).from(schema.auditLog).where(and(eq(schema.auditLog.action, 'bulk_set_team'), eq(schema.auditLog.entityType, 'catalog_item'))));
+      expect(audits.length).toBeGreaterThanOrEqual(3);
+      expect(audits.some((a) => (a.metadata as { count?: number; requested?: number })?.count === 5 && (a.metadata as { requested?: number })?.requested === 5)).toBe(true);
+    } finally {
+      await withSystem((tx) => tx.update(schema.catalogItems).set({ teamId: teams.get('network')! }).where(inArray(schema.catalogItems.id, wireless.map((i) => i.id))));
+    }
+  });
+});

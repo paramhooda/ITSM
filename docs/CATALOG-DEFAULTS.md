@@ -4,7 +4,7 @@
 
 **The third workbook is the change activity master, not a problem catalog.** Its title is "Reviewed Change Activity Master", its ids are `CHG-0001` to `CHG-0701` and its columns are change attributes (standard-model candidate, typical risk, CAB condition, customer and security approval). It is loaded as the change classification (Main › Sub › Activity). No problem catalog exists in the upload; problems classify on the incident tree, as ITIL and ServiceNow do by default (Q1).
 
-Everything loaded is a system default: a row an administrator edits in Administration (Option lists today; the Service request catalog, Change templates, SLA policies and Teams in the commits that follow). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator's edit survives every restart.
+Everything loaded is a system default: a row an administrator edits in Administration (Option lists, SLA policies, Teams and the Service request catalog; the Change templates in the change commit that follows). Keys are stable identifiers; labels, parents, domains and active flags are editable; system rows deactivate instead of deleting. The defaults load on every start, with `SEED_DEMO_DATA=false` as well, and are inserted only when missing by key, so an administrator's edit survives every restart.
 
 ## Questions put to the owner and the answers taken
 
@@ -58,7 +58,7 @@ The repository copies live under `apps/api/scripts/catalog/masters/`; the SHA-25
 
 The 14 incident service areas and the 19 activity mains share one root list: five names are identical (Network, Database, Disaster Recovery, Microsoft 365, Vulnerability Management) and four are synonyms merged by rule N18 (Backup → Backup & Recovery; GoAnywhere MFT → Managed File Transfer; Monitoring → Monitoring & Tooling; SOC → Security SOC). The 153 activity subs are shared by the request and change masters: 56 appear in both, 53 only in the request master, 44 only in the change master. Each node carries `appliesTo` (which ticket types it is offered to), a `domain` and `metadata` with its source name and id.
 
-Still to load in the commits that follow: the four SLA policies and the fulfilment classes (commit 2), the 13 teams and the routing rules (commit 3), the 498 request catalog items (commit 4: 293 with approval, classes F2 232, F1 80, F3 185, F4 1), the 107 standard-change candidate templates (commit 5, all inactive on install).
+Also loaded: the four SLA policies and the fulfilment classes (the SLA commit), the 13 teams and the routing rules (the teams commit), the 498 request catalog items (the catalog commit, below). Still to load: the 107 standard-change candidate templates (the change commit, all inactive on install).
 
 ### Roots and domains
 
@@ -100,20 +100,20 @@ One more root, `amc_field` "AMC & Field Service" (domain amc), is platform-added
 | N1 | Trim and collapse whitespace on every cell | none needed | no cell needed trimming (defensive) |
 | N2 | Conjunction: " and " becomes " & " in Main and Sub Category names of the change master (the request master spells them with &) | 181 row(s) | Backup › Access & Security; Backup › Repositories & Appliances; DC Facilities › Cabling & Cross-connect; DC Facilities › Cooling & Fire; DC Facilities › Space & Racks; Database › Access & Security; Database › Backup & Restore; Database › HA & Replication; Endpoint Security › Access & Platform; Endpoint Security › Policies & Detection; Endpoint Security › Sensors & Hosts; GoAnywhere MFT › Platform & Support; and 30 more |
 | N3 | Governance bucket singular to plural: sub "Review & Governance" becomes "Reviews & Governance" | 23 row(s) | Backup › Review & Governance; Database › Review & Governance; Hardware › Review & Governance; Power & Electrical › Review & Governance |
-| N4 | Team fold: assignment group "Network Security Team" is "Network Security / Firewall Team" | commit 4 | applied when commit 4 loads its rows |
+| N4 | Team fold: assignment group "Network Security Team" is "Network Security / Firewall Team" | 1 row(s) | N-0094: Network Security Team → Network Security / Firewall Team |
 | N5 | UK spelling where the files disagree with each other (Licence, authorised, Centralised/Localised, Enrolment, Sign-in, IoC); consistently spelled words are left as supplied | 30 row(s) |  |
 | N6 | Keys are slugs ([a-z0-9_], at most 64 characters); the master id is the key of a leaf | 1,724 row(s) | longest category key `managed_file_transfer__trading_partner_connectivity_incident` (60 characters) |
 | N7 | Same-named catalogs under two areas stay distinct nodes with path-qualified keys | 6 row(s) | DNS Incident; DHCP Incident; Endpoint Security Incident |
 | N8 | "Other" leaves are kept, keyed by id, flagged metadata.other and sorted last in their catalog | 80 row(s) |  |
-| N9 | Default Priority "Normal" becomes the platform priority p3 on every item | commit 4 | applied when commit 4 loads its rows |
+| N9 | Default Priority "Normal" becomes the platform priority p3 on every item | 498 row(s) | Default Priority "Normal" on every row becomes p3 |
 | N10 | Fulfillment Target is derived from the class and stored once on the class option | commit 2 | applied when commit 2 loads its rows |
-| N11 | Approval Required Yes/No becomes the Customer approval workflow or none; the method column is dropped | commit 4 | applied when commit 4 loads its rows |
+| N11 | Approval Required Yes/No becomes the Customer approval workflow or none; the method column is dropped | 293 row(s) | 293 items take the customer_approval workflow by key; 205 none |
 | N12 | The change master's Child Category is a cross-cutting facet stored as metadata.facet, never a tree level | 701 row(s) | Configuration & Platform 230; Policy, Rule & Security 91; Deployment & Lifecycle 48; Monitoring, Logging & Integration 44; HA, DR & Resilience 39; Certificates & Authentication 38; Routing & Connectivity 36; Backup, Restore & Recovery 36; Capacity & Resource Change 34; Firmware, Patch & Upgrade 33; Maintenance & Housekeeping 24; NAT & Addressing 18; Service & Application Administration 16; Access & Privilege 14 |
 | N13 | Change attributes normalised into enums on the activity leaf; CAB is derived from risk = high and not stored | 701 row(s) |  |
-| N14 | The request master's Child Category is kept as metadata.child on the item, not a tree level | commit 4 | applied when commit 4 loads its rows |
+| N14 | The request master's Child Category is kept as metadata.child on the item, not a tree level | 498 row(s) | 138 distinct child labels kept as metadata.child |
 | N15 | Source ids kept as metadata.sourceId; request id prefixes are never used as category keys | 1,467 row(s) |  |
-| N16 | Internal lifecycle and tool-administration items load portal-hidden | commit 4 | applied when commit 4 loads its rows |
-| N17 | Generic request forms by repeated activity name; a required Details field whenever a form is empty | commit 4 | applied when commit 4 loads its rows |
+| N16 | Internal lifecycle and tool-administration items load portal-hidden | 30 row(s) | ITSM Administration (every sub); Endpoint Security › Customer Lifecycle; Vulnerability Management › Customer Lifecycle; SOC › SOC Customer; Public Cloud › Distributor Portal |
+| N17 | Generic request forms by repeated activity name; a required Details field whenever a form is empty | 310 row(s) | Account creation 21; Permission or account change 24; Password or credential reset 24; Account disablement or removal 28; Review or report deliverable 147; Capacity assessment 17; User creation 6; Access grant or revocation 34; Restore 9 |
 | N18 | Synonym roots merged: Backup, Monitoring, SOC and GoAnywhere MFT take the incident file's product-neutral label | 4 row(s) | Backup → Backup & Recovery; Monitoring → Monitoring & Tooling; SOC → Security SOC; GoAnywhere MFT → Managed File Transfer |
 
 ### N5 spelling reconciliations (every replacement)
@@ -369,6 +369,131 @@ The 25 assignment groups of the request master fold onto the 13 teams as below; 
 | 36 | Changes · Vulnerability Management | Security Operations Center (`soc`) | change | 2 subs |
 | 37 | Changes · ITSM Administration | Service Desk (`service_desk`) | change | 4 subs |
 | 38 | Changes · SAP Basis | SAP Basis Team (`sap`) | change | 11 subs |
+
+## Service request catalog (the catalog commit)
+
+The 498 activities of the request master load as `catalog_items`, one per row, inserted when missing by key (the master id: `n_0001`, `m3_0333`) and never updated afterwards, so an administrator's edit survives every restart; a deleted item is tombstoned and never returns, deactivating keeps the row. Each item is grouped under its activity sub (Main › Sub) of the shared activity tree, carries the team its assignment group folds onto, the Customer approval workflow when the master says *Approval Required = Yes* (293 items; a missing or inactive workflow loads the item without approval and the seed log says so), the platform priority P3 (N9), its fulfilment class (N10) and, as metadata, the master id, the Child label (N14), the original assignment group (the *Source group* on the Catalog page) and the class. The nine platform workplace requests (`access_request`, `new_user`, ...) stay active and portal-visible under End User Computing › Workplace (Q22); a fresh database therefore holds 507 items.
+
+| Measure | Count |
+|---|---|
+| Items loaded from the master | 498 |
+| With approval (Customer approval, falling back to Service manager approval when the organisation has no portal approver, Q23) | 293 |
+| Without approval | 205 |
+| Fulfilment class F1 | 80 |
+| Fulfilment class F2 | 232 |
+| Fulfilment class F3 | 185 |
+| Fulfilment class F4 | 1 |
+| Portal-hidden (N16) | 30 |
+| With a generic form (N17) | 310 |
+| With the required Details field instead | 188 |
+| Approval anomalies listed (Q13) | 25 |
+
+### Teams on the items
+
+The 25 assignment groups fold onto the teams as the teams section says (N4 folds *Network Security Team* onto *Network Security / Firewall Team* for N-0094); the item keeps the group it was supplied with, so the fold can be reversed on the Catalog page by filtering on the source group and setting the team for the filtered items.
+
+| Team key | Items |
+|---|---|
+| `network` | 85 |
+| `soc` | 77 |
+| `field` | 50 |
+| `m365` | 50 |
+| `infra` | 47 |
+| `storage` | 45 |
+| `cloud` | 26 |
+| `service_desk` | 25 |
+| `sap` | 25 |
+| `mft` | 19 |
+| `network_security` | 18 |
+| `database` | 17 |
+| `noc` | 14 |
+
+### Portal-hidden items (N16)
+
+Internal lifecycle and tool administration: the MSP raises these for itself, a customer never orders them. They load with the portal switched off and stay editable; the Portal pill on the Catalog page shows them back.
+
+| Key | Id | Path |
+|---|---|---|
+| `pc_0303` | PC-0303 | Public Cloud › Distributor Portal › Reporting › Billing Report |
+| `pc_0304` | PC-0304 | Public Cloud › Distributor Portal › Reporting › Usage Report |
+| `pc_0305` | PC-0305 | Public Cloud › Distributor Portal › Reconciliation › Billing & Usage Reconciliation |
+| `pc_0306` | PC-0306 | Public Cloud › Distributor Portal › Review › Cost Optimisation Review |
+| `pc_0307` | PC-0307 | Public Cloud › Distributor Portal › Reporting › Renewal Report |
+| `pc_0308` | PC-0308 | Public Cloud › Distributor Portal › Information › Subscription Details |
+| `s_0411` | S-0411 | Security SOC › SOC Customer › Data Export › Customer Data Export |
+| `s_0412` | S-0412 | Security SOC › SOC Customer › POC › Extend SOC POC |
+| `es_0422` | ES-0422 | Endpoint Security › Customer Lifecycle › POC › Extend Endpoint POC |
+| `es_0423` | ES-0423 | Endpoint Security › Customer Lifecycle › Data Export › Customer Data Export |
+| `vm_0451` | VM-0451 | Vulnerability Management › Customer Lifecycle › Data Export › Customer Data Export |
+| `ia_0455` | IA-0455 | ITSM Administration › CMDB › CI Lifecycle › Create CI |
+| `ia_0456` | IA-0456 | ITSM Administration › CMDB › CI Lifecycle › Modify CI |
+| `ia_0457` | IA-0457 | ITSM Administration › CMDB › CI Lifecycle › Retire CI |
+| `ia_0458` | IA-0458 | ITSM Administration › Customers & Contacts › Customer Lifecycle › Add Customer |
+| `ia_0459` | IA-0459 | ITSM Administration › Customers & Contacts › Customer Lifecycle › Modify Customer |
+| `ia_0460` | IA-0460 | ITSM Administration › Customers & Contacts › Customer Lifecycle › Deactivate Customer |
+| `ia_0461` | IA-0461 | ITSM Administration › Customers & Contacts › Contacts › Manage Contact |
+| `ia_0462` | IA-0462 | ITSM Administration › Customers & Contacts › Approvers › Update Customer Approvers |
+| `ia_0463` | IA-0463 | ITSM Administration › Users & Access › Administration › Create ITSM User |
+| `ia_0464` | IA-0464 | ITSM Administration › Users & Access › Administration › Modify ITSM Role |
+| `ia_0465` | IA-0465 | ITSM Administration › Users & Access › Administration › Disable ITSM User |
+| `ia_0466` | IA-0466 | ITSM Administration › Users & Access › Administration › Reset ITSM Password |
+| `ia_0467` | IA-0467 | ITSM Administration › Users & Access › Portal › Create Portal User |
+| `ia_0468` | IA-0468 | ITSM Administration › Platform › Backup › Configuration Backup |
+| `ia_0469` | IA-0469 | ITSM Administration › Reports & Reviews › Reporting › ITSM Report |
+| `ia_0470` | IA-0470 | ITSM Administration › Reports & Reviews › SLA › SLA Report |
+| `ia_0471` | IA-0471 | ITSM Administration › Reports & Reviews › Data Quality › CMDB Data Quality Review |
+| `ia_0472` | IA-0472 | ITSM Administration › Reports & Reviews › Access › User Access Review |
+| `ia_0473` | IA-0473 | ITSM Administration › Reports & Reviews › Compliance › Compliance Report |
+
+### Generic forms (N17)
+
+The master carries no forms. The platform adds one of the form kinds below wherever the activity name says what the request is; every other item asks one required *Details* field on the portal and the staff form, and so does any item whose form an administrator empties. Forms are editable per item.
+
+| Form kind | Fields | Items | Activity names |
+|---|---|---|---|
+| Account creation | Account holder; Access level; Business justification | 21 | Admin Account Creation; Backup Account Creation; Console Account Creation; Create Admin Account; Create IAM User / Role; Create Local Account; Create MFT Account; Database Account Creation; Management Account Creation; Monitoring Access; and 4 more |
+| Permission or account change | Account; Change requested; Business justification | 24 | Admin Permission Change; Backup Permission Change; Console Permission Change; Database Permission Change; Management Permission Change; Modify AD Account; Modify Account; Modify Azure Permissions; Modify IAM Permissions; Modify ITSM Role; and 7 more |
+| Password or credential reset | Account; Contact for the new credential | 24 | Admin Password Reset; Backup Password Reset; Console Password Reset; Credential Reset; Database Password Reset; Management Password Reset; Reset AD Password; Reset IAM Password / MFA; Reset ITSM Password; Reset M365 Password; and 7 more |
+| Account disablement or removal | Account; Effective date (optional); Reason | 28 | Admin Account Disablement; Backup Account Disablement; Console Account Disablement; Database Account Disablement; Delete Account; Delete M365 User; Delete MFT Account; Delete SAP User; Disable AD Account; Disable Account; and 11 more |
+| Review or report deliverable | Period; Scope; Delivery format | 147 | ACL Review; AD Policy Review; AWS Security Review; Access Log Report; Activity Log Review; Application Deployment Report; Asset Review; Audit Log Review; Availability Report; Azure Security Review; and 72 more |
+| Capacity assessment | Scope; Planning horizon | 17 | AWS Capacity Review; Azure Capacity Review; Capacity Assessment; Capacity Review; DR Capacity Assessment; MFT Capacity Report; Power Capacity Assessment; SAP Capacity Assessment; Space & Cooling Assessment |
+| User creation | Full name; Email address; Role or licence; Start date | 6 | Add Guest User; Create AD Account; Create ITSM User; Create M365 User; Create Portal User; Create SAP User |
+| Access grant or revocation | Account; Resource; Duration | 34 | Activate Firefighter ID; Assign BTP Role Collection; Assign SAP Role; Deactivate Firefighter ID; Grant Admin Rights; Grant Azure Access; Grant Building Access; Grant DBA Rights; Grant DC Access; Grant Folder Access; and 24 more |
+| Restore | What to restore; Point in time; Restore to (optional) | 9 | Restore Deleted Mailbox / Items; Restore File / Folder; Restore OneDrive / SharePoint Item; Restore VM; Restore from AWS Backup; Restore from Azure Backup; Restore to Alternate Location; Test Database Restore; Test Restore |
+
+### Approval anomalies kept as supplied (Q13)
+
+The master's approval flags are the owner's content and load as given; the rows below are the ones the validation flagged for the IT team to confirm (the approval workflow is a field per item on the Catalog page).
+
+| Anomaly | Id | Path | Approval | Class |
+|---|---|---|---|---|
+| Creation without approval | S-0140 | Server › DNS & DHCP › DNS › Create DNS Record | No | F2 |
+| Creation without approval | S-0141 | Server › DNS & DHCP › DHCP › Create Reservation | No | F2 |
+| Creation without approval | S-0390 | Security SOC › Reports & Dashboards › Dashboard › Create Dashboard | No | F2 |
+| Creation without approval | S-0392 | Security SOC › Reports & Dashboards › Reporting › Create Custom Report | No | F3 |
+| Creation without approval | IA-0455 | ITSM Administration › CMDB › CI Lifecycle › Create CI | No | F1 |
+| Creation without approval | N-0005 | Network › Firewall › Objects › Object / Group Creation | No | F2 |
+| 4-business-hour clock with approval | M3-0335 | Microsoft 365 › Mail Flow › Quarantine › Release Quarantined Message | Yes | F1 |
+| 4-business-hour clock with approval | M3-0342 | Microsoft 365 › Endpoint Management › Device Lifecycle › Wipe Device | Yes | F1 |
+| 4-business-hour clock with approval | ES-0414 | Endpoint Security › Sensors & Hosts › Containment › Lift Host Containment | Yes | F1 |
+| 4-business-hour clock with approval | ES-0415 | Endpoint Security › Sensors & Hosts › Maintenance › Provide Uninstall Token | Yes | F1 |
+| 4-business-hour clock with approval | SB-0481 | SAP Basis › Users & Roles › Firefighter › Activate Firefighter ID | Yes | F1 |
+| Deliverable with approval where siblings have none | M-0117 | Monitoring & Tooling › Device Monitoring › Review & Governance › Monitoring Audit Evidence | Yes | F3 |
+| Deliverable with approval where siblings have none | V-0151 | Virtualization › Snapshot & Clone › Export › Export VM | Yes | F3 |
+| Deliverable with approval where siblings have none | DF-0273 | DC Facilities › Reviews & Governance › Access Logs › Access Log Report | Yes | F3 |
+| Deliverable with approval where siblings have none | PC-0303 | Public Cloud › Distributor Portal › Reporting › Billing Report | Yes | F2 |
+| Deliverable with approval where siblings have none | GM-0372 | Managed File Transfer › Reviews & Reports › Audit › Transfer Audit Report | Yes | F3 |
+| Deliverable with approval where siblings have none | S-0396 | Security SOC › Reports & Dashboards › Incident Reporting › Incident Report | Yes | F3 |
+| Deliverable with approval where siblings have none | S-0397 | Security SOC › Reports & Dashboards › Logs › Log Report | Yes | F3 |
+| Deliverable with approval where siblings have none | S-0411 | Security SOC › SOC Customer › Data Export › Customer Data Export | Yes | F3 |
+| Deliverable with approval where siblings have none | ES-0423 | Endpoint Security › Customer Lifecycle › Data Export › Customer Data Export | Yes | F3 |
+| Deliverable with approval where siblings have none | VM-0440 | Vulnerability Management › Reports › Vulnerability Reporting › Vulnerability Report | Yes | F2 |
+| Deliverable with approval where siblings have none | VM-0441 | Vulnerability Management › Reports › Vulnerability Reporting › Vulnerability Trend Report | Yes | F2 |
+| Deliverable with approval where siblings have none | VM-0451 | Vulnerability Management › Customer Lifecycle › Data Export › Customer Data Export | Yes | F3 |
+| Deliverable with approval where siblings have none | IA-0470 | ITSM Administration › Reports & Reviews › SLA › SLA Report | Yes | F2 |
+| Deliverable with approval where siblings have none | SB-0495 | SAP Basis › Reviews & Reports › Firefighter › Firefighter Log Report | Yes | F3 |
+
+Repeated activity names (17 names, 136 items) are kept: every list, picker and card shows the path, so "Compliance Report" reads as "Network › Firewall › Compliance Report".
 
 ## A note for reviewers on product names
 

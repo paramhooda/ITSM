@@ -28,13 +28,14 @@ export const CATALOG_REPORT = reportJson as unknown as {
     totals: { roots: number; categories: number; leaves: number };
     incident: { areas: number; catalogs: number; types: number; other: number; inactiveCatalogs: number; inactiveTypes: number };
     activity: { mains: number; subs: number; shared: number; requestOnly: number; changeOnly: number; changeActivities: number };
-    request: { items: number; approval: Record<string, number>; classes: Record<string, number>; assignmentGroups: Record<string, number> };
+    request: { items: number; approval: Record<string, number>; approvals: number; classes: Record<string, number>; portalHidden: number; formsApplied: number; formsByKind: Record<string, number>; teams: Record<string, number>; assignmentGroups: Record<string, number>; approvalAnomalies: number };
     change: { standardCandidates: number; lowRiskCandidates: number; mediumRiskCandidates: number; destructiveLowRisk: number; commercialFirst: number; sdwanAdditions: number };
   };
   roots: { key: string; label: string; domain: string; appliesTo: string[]; source: string; sourceNames: string[] }[];
   loadedInactive: { key: string; label: string; root: string; activeCopy: string; leaves: string[] }[];
   otherLeaves: string[];
   platformAdded: { type: string; key: string; parent?: string }[];
+  request: { portalHidden: { key: string; id: string; path: string }[]; forms: Record<string, { title: string; fields: string[]; items: number; names: string[] }>; approvalAnomalies: Record<string, { id: string; key: string; path: string; approval: string; class: string }[]>; repeatedNames: { name: string; items: number }[] };
 };
 
 /** The rows the three data files define, in load order: roots, categories, leaves. */

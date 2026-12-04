@@ -16,6 +16,7 @@ import { declareCore } from './major';
 import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
 import { startApproval } from './approvals';
+import { effectiveFormSchema, DETAILS_FIELD } from '@/modules/catalog/service';
 import { changeStatusCore, statusByKey, applicableStatuses, RESOLVE_KEY, REOPEN_KEY } from './status';
 import { loadLifecycleSettings, loadRequestRouting } from './settings';
 import { loadPauseRule } from '@/modules/sla/pause';
@@ -99,6 +100,18 @@ function validateFormData(formSchema: Record<string, unknown>[], formData: Recor
 
 // ---------------------------------------------------------------- create
 
+/**
+ * A request on an item without a form of its own carries its only free text in
+ * the implicit Details field; that text is the ticket's description too, so the
+ * notification, the ticket record and triage read it (an item with a real form
+ * has no such field and keeps whatever description was given).
+ */
+function detailsAsDescription(catalog: typeof schema.catalogItems.$inferSelect | null, formData: Record<string, unknown> | undefined): string | undefined {
+  if (!catalog || (catalog.formSchema as unknown[]).length) return undefined;
+  const details = formData?.[DETAILS_FIELD.key];
+  return typeof details === 'string' && details.trim() ? details.trim() : undefined;
+}
+
 export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<TicketRow> {
   const customer = isCustomerUser(ctx);
   const customerId = customer ? ctx.user.customerId! : input.customerId;
@@ -129,7 +142,8 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     if (!catalog || !catalog.isActive) throw new NotFoundError('Catalog item');
     if (catalog.customerIds.length && !catalog.customerIds.includes(customerId)) throw new ValidationError('This catalog item is not available for the customer');
     if (customer && !catalog.portalVisible) throw new ForbiddenError('This catalog item is not available in the portal');
-    validateFormData(catalog.formSchema ?? [], input.formData ?? {});
+    // An item without a form of its own asks the one required Details field (N17), so no request arrives with only a summary.
+    validateFormData(effectiveFormSchema(catalog.formSchema) as unknown as Record<string, unknown>[], input.formData ?? {});
     categoryId = categoryId ?? catalog.ticketCategoryId ?? null;
     priorityId = priorityId ?? catalog.defaultPriorityId ?? null;
     serviceId = serviceId ?? catalog.serviceId ?? null;
@@ -236,7 +250,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       contractId,
       serviceId,
       title: input.title,
-      description: input.description ?? template?.descriptionTemplate ?? null,
+      description: input.description ?? detailsAsDescription(catalog, input.formData) ?? template?.descriptionTemplate ?? null,
       categoryId,
       subcategoryId: input.subcategoryId ?? null,
       priorityId,

@@ -37,6 +37,8 @@ export interface Refs {
    */
   classification(path: string[]): ClassificationRef;
   team(key: string): string;
+  /** The key of a team by id (the demo reads a catalog item's fulfilment team back as a key); throws for an unknown id. */
+  teamKey(id: string): string;
   role(key: string): string;
   ciType(key: string): string;
   relType(key: string): string;
@@ -91,6 +93,8 @@ export interface DemoPortalUser {
   email: string;
   roleKey: 'customer_admin' | 'customer_user';
   contactId: string;
+  /** Holds portal:approve for the organisation: an administrator by role, or a user given the Customer approver role. */
+  approver: boolean;
 }
 
 export interface DemoEntitlement {
@@ -253,7 +257,9 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
   const byTypeKey = new Map(options.map((o) => [`${o.type}:${o.key}`, o]));
   const byType = new Map<string, (typeof options)[number][]>();
   for (const o of options) byType.set(o.type, [...(byType.get(o.type) ?? []), o]);
-  const teams = new Map((await tx.select().from(schema.teams)).map((t) => [t.key, t.id]));
+  const teamRows = await tx.select().from(schema.teams);
+  const teams = new Map(teamRows.map((t) => [t.key, t.id]));
+  const teamKeys = new Map(teamRows.map((t) => [t.id, t.key]));
   const roles = new Map((await tx.select().from(schema.roles)).map((r) => [r.key, r.id]));
   const ciTypes = new Map((await tx.select().from(schema.ciTypes)).map((t) => [t.key, t.id]));
   const relTypes = new Map((await tx.select().from(schema.ciRelationshipTypes)).map((t) => [t.key, t.id]));
@@ -298,6 +304,7 @@ export async function loadRefs(tx: Tx): Promise<Refs> {
     optionsOf: (type) => byType.get(type) ?? [],
     classification,
     team: (key) => need(teams, key, 'team'),
+    teamKey: (id) => need(teamKeys, id, 'team id'),
     role: (key) => need(roles, key, 'role'),
     ciType: (key) => need(ciTypes, key, 'CI type'),
     relType: (key) => need(relTypes, key, 'relationship type'),

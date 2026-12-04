@@ -20,6 +20,7 @@ import { pendingForPortal } from '@/modules/surveys/portal';
 import { ValidationError } from '@/core/errors';
 import { hashPassword } from '@/lib/crypto';
 import { buildApp } from '@/core/app';
+import { REQUEST_ITEMS } from '@/seed/catalog';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 const ids = {
@@ -139,7 +140,7 @@ beforeAll(async () => {
   await asAdmin(async (ctx) => {
     const ta = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, siteId: ids.siteA, serviceId: ids.service, title: `A incident ${suffix}`, description: 'A only' });
     const tb = await createTicket(ctx, { type: 'incident', customerId: ids.customerB, siteId: ids.siteB, title: `B incident ${suffix}`, description: 'B only' });
-    const appr = await createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: {} });
+    const appr = await createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' } });
     ids.ticketA = ta.id;
     ids.ticketB = tb.id;
     ids.approvalTicket = appr.id;
@@ -402,7 +403,7 @@ describe('customer portal', () => {
     expect(await rolesOf(created.user.id)).toEqual([{ key: 'customer_approver', customerId: ids.customerA }, { key: 'customer_user', customerId: ids.customerA }]);
     const listed = (await asA((ctx) => portal.listPortalUsers(ctx, { page: 1, pageSize: 50 }))).items.find((u) => u.id === created.user.id)!;
     expect(listed.canApprove).toBe(true);
-    const approvalTicket = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A second request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: {} }));
+    const approvalTicket = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A second request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' } }));
     createdTickets.push(approvalTicket.id);
     invalidatePrincipal(created.user.id);
     const approver = (await loadPrincipal(created.user.id))!;
@@ -725,5 +726,103 @@ describe('portal ticket list vocabulary', () => {
     expect((await asA((ctx) => portal.me(ctx))).counts.toRate).toBe(2);
     expect((await asA((ctx) => pendingForPortal(ctx))).count).toBe(2);
     expect(await count({ statusCategory: 'resolved,closed', csat: 'pending' })).toBe(2);
+  });
+});
+
+describe('the request catalog in the portal (the loaded defaults)', () => {
+  /** The master's "Create M365 User" (F2, approval) and "Create DNS Record" (F2, no approval, no form of its own), and an F1 password reset without approval. */
+  const m365 = REQUEST_ITEMS.find((r) => r.name === 'Create M365 User')!;
+  const dns = REQUEST_ITEMS.find((r) => r.key === 's_0140')!;
+  const reset = REQUEST_ITEMS.find((r) => r.class === 'f1' && !r.approval && r.portalVisible && r.formKind === 'password_reset')!;
+  const itemByKey = async (key: string) => (await withSystem((tx) => tx.select().from(schema.catalogItems).where(eq(schema.catalogItems.key, key))))[0]!;
+
+  it('every item carries its root and sub labels, its class label and the target for the organisation; internal items never appear', async () => {
+    const res = await asA((ctx) => portal.portalCatalog(ctx));
+    expect(res.items.length).toBeGreaterThan(400);
+    const m = res.items.find((i) => i.key === m365.key)!;
+    expect(m).toBeDefined();
+    expect(m.rootLabel).toBe('Microsoft 365');
+    expect(m.subLabel).toBe(m365.description.split(' › ')[1]);
+    expect(m.description).toBe(m365.description);
+    expect(m.requiresApproval).toBe(true);
+    expect(m.fulfilmentClassLabel).toBe('F2 · 2 business days');
+    // Customer A's contract runs the default Standard 9x5 policy: 2 business days of 540 minutes.
+    expect(m.fulfilmentTarget).toMatchObject({ classKey: 'f2', minutes: 1080, calendarTime: false, label: '2 bd', words: '2 business days' });
+    expect(m.hasOwnForm).toBe(true);
+    expect(m.formFieldCount).toBe(4);
+    expect('formSchema' in m).toBe(false);
+    // The form travels with the picked item, not with the list.
+    const picked = await asA((ctx) => portal.portalCatalogItem(ctx, m.id));
+    expect(picked.formSchema.map((f) => f.key)).toEqual(['fullName', 'email', 'roleOrLicence', 'startDate']);
+    expect(picked.fulfilmentTarget).toEqual(m.fulfilmentTarget);
+    // A form-less item asks the implicit Details field.
+    const d = res.items.find((i) => i.key === dns.key)!;
+    expect(d.rootLabel).toBe('Server');
+    expect(d.subLabel).toBe('DNS & DHCP');
+    expect(d.hasOwnForm).toBe(false);
+    expect(d.formFieldCount).toBe(1);
+    expect((await asA((ctx) => portal.portalCatalogItem(ctx, d.id))).formSchema).toEqual([expect.objectContaining({ key: 'details', label: 'Details', type: 'textarea', required: true })]);
+    // A hidden item is not found through the item route either; a staff preview of the organisation reads the same card.
+    const hiddenRow = (await withSystem((tx) => tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).where(eq(schema.catalogItems.portalVisible, false)).limit(1)))[0]!;
+    await expect(asA((ctx) => portal.portalCatalogItem(ctx, hiddenRow.id))).rejects.toThrow(/not found/i);
+    expect((await asAdmin((ctx) => portal.portalCatalogItem(ctx, m.id, ids.customerA))).formFieldCount).toBe(4);
+    // The N16 internal items (ITSM Administration, Distributor Portal, Customer Lifecycle) are not in the portal's catalog.
+    const hidden = REQUEST_ITEMS.filter((r) => !r.portalVisible).map((r) => r.key);
+    expect(hidden.length).toBeGreaterThan(0);
+    expect(res.items.filter((i) => hidden.includes(i.key))).toEqual([]);
+    expect(res.items.some((i) => /ITSM Administration/.test(i.description ?? ''))).toBe(false);
+    // Every visible item has a path and a target; the response stays within the page budget.
+    for (const i of res.items.filter((x) => REQUEST_ITEMS.some((r) => r.key === x.key))) {
+      expect(i.rootLabel, i.key).toBeTruthy();
+      expect(i.subLabel, i.key).toBeTruthy();
+      expect(i.fulfilmentTarget, i.key).not.toBeNull();
+    }
+    expect(Buffer.byteLength(JSON.stringify(res), 'utf8')).toBeLessThan(400 * 1024);
+  });
+
+  it('a portal request on an F1 item starts the 240-minute resolution clock, routed to the item\'s team', async () => {
+    const item = await itemByKey(reset.key);
+    const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `${reset.name} ${suffix}`, catalogItemId: item.id, formData: { account: 'vpn.user', contact: 'ext 4411' } }));
+    createdTickets.push(t.id);
+    const rows = await withSystem((tx) => tx.select().from(schema.ticketSlas).where(eq(schema.ticketSlas.ticketId, t.id)));
+    const resolution = rows.find((r) => r.metric === 'resolution')!;
+    expect(resolution.targetMinutes).toBe(240);
+    expect(t.fulfilment).toMatchObject({ classKey: 'f1' });
+    expect(t.form).toEqual([expect.objectContaining({ key: 'account', value: 'vpn.user' }), expect.objectContaining({ key: 'contact', value: 'ext 4411' })]);
+    // An item with a form of its own has no Details field, so the description stays what the requester typed: nothing here.
+    expect(t.description).toBeNull();
+    const [row] = await withSystem((tx) => tx.select({ team: schema.tickets.assignedTeamId, cat: schema.tickets.categoryId }).from(schema.tickets).where(eq(schema.tickets.id, t.id)));
+    expect(row.team).toBe(item.teamId);
+    expect(row.cat).toBe(item.ticketCategoryId);
+  });
+
+  it('a form-less item is refused without Details and accepted with it, on the portal and on the staff form', async () => {
+    const item = await itemByKey(dns.key);
+    await expect(asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `DNS without details ${suffix}`, catalogItemId: item.id, formData: {} }))).rejects.toThrow(/Details/);
+    await expect(asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS without details ${suffix}`, catalogItemId: item.id, formData: {} }))).rejects.toThrow(/Details/);
+    const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `DNS record ${suffix}`, catalogItemId: item.id, formData: { details: 'A record intranet.example.test -> 10.0.0.5' } }));
+    createdTickets.push(t.id);
+    expect(t.form).toEqual([{ key: 'details', label: 'Details', type: 'textarea', value: 'A record intranet.example.test -> 10.0.0.5' }]);
+    // The Details text is the request's description too (the notification, the ticket record and triage read it); a description given explicitly wins.
+    expect(t.description).toBe('A record intranet.example.test -> 10.0.0.5');
+    const staff = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record by staff ${suffix}`, catalogItemId: item.id, formData: { details: 'CNAME' } }));
+    createdTickets.push(staff.id);
+    expect(staff.formData).toEqual({ details: 'CNAME' });
+    expect(staff.description).toBe('CNAME');
+    const given = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record with notes ${suffix}`, description: 'Engineer notes', catalogItemId: item.id, formData: { details: 'CNAME' } }));
+    createdTickets.push(given.id);
+    expect(given.description).toBe('Engineer notes');
+  });
+
+  it('frequentItemIds names the organisation\'s most-requested visible items of the last 90 days, most requested first', async () => {
+    const dnsItem = await itemByKey(dns.key);
+    const res = await asA((ctx) => portal.portalCatalog(ctx));
+    // Three DNS requests above (two portal, one staff) against one or two on the test's own items.
+    expect(res.frequentItemIds[0]).toBe(dnsItem.id);
+    expect(res.frequentItemIds).toContain(ids.catalogPlain);
+    expect(res.frequentItemIds.length).toBeLessThanOrEqual(portal.FREQUENT_ITEMS_LIMIT);
+    for (const id of res.frequentItemIds) expect(res.items.some((i) => i.id === id), id).toBe(true);
+    // Another organisation has none of these requests.
+    expect((await asB((ctx) => portal.portalCatalog(ctx))).frequentItemIds).toEqual([]);
   });
 });

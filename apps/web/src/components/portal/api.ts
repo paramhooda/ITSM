@@ -216,6 +216,25 @@ export interface PortalChanges {
 }
 export type PortalChangesParams = { state?: 'upcoming' | 'in_progress' | 'past' | 'all'; serviceId?: string; customerId?: string };
 
+/** The resolution clock a request from a catalog item starts for the organisation, in the units of its calendar. */
+export interface PortalFulfilmentTarget {
+  classKey: string;
+  classLabel: string;
+  minutes: number;
+  calendarTime: boolean;
+  dayMinutes: number;
+  /** The target through `formatTarget` ("2 bd", "2 days"). */
+  label: string;
+  /** The class in words ("2 business days", "2 days, 24x7"). */
+  words: string;
+  agreedDate: boolean;
+}
+
+/**
+ * One request type as the portal's catalog lists it (`GET /portal/catalog`): identity, the Main › Sub path it is
+ * browsed under, approval, class and target, and the shape of its form. The fields themselves come with
+ * `portalApi.catalogItem` once the item is picked, so the list of five hundred items stays small.
+ */
 export interface PortalCatalogItem {
   id: string;
   key: string;
@@ -226,16 +245,32 @@ export interface PortalCatalogItem {
   categoryLabel: string | null;
   serviceId: string | null;
   serviceName: string | null;
-  formSchema: CatalogField[];
   ticketCategoryId: string | null;
+  /** The Main (service area) the item's activity sub sits under, and the two labels of the path. */
+  rootId: string | null;
+  rootLabel: string | null;
+  subLabel: string | null;
   defaultPriorityId: string | null;
   defaultPriorityLabel: string | null;
   requiresApproval: boolean;
   slaPolicyName: string | null;
-  fulfilmentClassLabel?: string | null;
-  /** The resolution clock a request from this item starts for the organisation, in the units of its calendar. */
-  fulfilmentTarget?: { classKey: string; classLabel: string; minutes: number; calendarTime: boolean; dayMinutes: number; label: string; words: string; agreedDate: boolean } | null;
+  fulfilmentClassLabel: string | null;
+  fulfilmentTarget: PortalFulfilmentTarget | null;
+  /** Fields the request asks for: the item's own form, or the one Details field when it has none (`hasOwnForm` false). */
+  formFieldCount: number;
+  hasOwnForm: boolean;
   sortOrder: number;
+}
+
+/** The card plus the fields to fill (the item's own form, or the required Details field). */
+export interface PortalCatalogItemDetail extends PortalCatalogItem {
+  formSchema: CatalogField[];
+}
+
+export interface PortalCatalog {
+  items: PortalCatalogItem[];
+  /** The organisation's most-requested visible items over the last 90 days, most requested first (empty until requests exist). */
+  frequentItemIds: string[];
 }
 
 export interface PortalApprovalItem {
@@ -704,6 +739,7 @@ export const pk = {
   me: ['portal', 'me'] as const,
   home: (params: Record<string, unknown>) => ['dashboards', 'customer', 'portal', params] as const,
   catalog: ['portal', 'catalog'] as const,
+  catalogItem: (id: string) => ['portal', 'catalog', 'item', id] as const,
   tickets: (params: Record<string, unknown>) => ['portal', 'tickets', params] as const,
   ticketStats: (params: Record<string, unknown>) => ['portal', 'tickets', 'stats', params] as const,
   ticket: (id: string) => ['portal', 'ticket', id] as const,
@@ -728,7 +764,9 @@ export const portalApi = {
   me: () => get<PortalMe>('/portal/me'),
   /** The portal home's payload for a period and an optional site. */
   home: (params: { days: number; siteId?: string }) => get<PortalHome>('/dashboards/customer', params),
-  catalog: () => get<{ items: PortalCatalogItem[] }>('/portal/catalog'),
+  catalog: () => get<PortalCatalog>('/portal/catalog'),
+  /** One request type with the fields it asks for; not found for an item the organisation cannot see. */
+  catalogItem: (id: string) => get<PortalCatalogItemDetail>(`/portal/catalog/${id}`),
   tickets: (params: Record<string, unknown>) => get<PortalTicketList>('/portal/tickets', params),
   /** The list's tiles, chips and pills for the same filters (paging and sort left out). */
   ticketStats: (params: Record<string, unknown>) => get<PortalTicketStats>('/portal/tickets/stats', params),
