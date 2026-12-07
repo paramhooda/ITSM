@@ -272,7 +272,26 @@ export interface Approval {
   approverTeam?: { id: string; name: string } | null;
   approverRole?: { key: string; name: string } | null;
   decidedByUser?: UserLite | null;
+  /** Who asked, what needs approving (shown to the approver and the requester), by when, and when the approvers were last reminded. */
+  requestedBy?: string | null;
+  requestedByUser?: UserLite | null;
+  purpose?: string | null;
+  dueAt?: string | null;
+  remindedAt?: string | null;
+  /** Addressed to the customer (an organisation step or a customer user). */
+  customerParty?: boolean;
+  /** The signed-in user is an addressee of this pending step (the API's `isEligible`): the only case Approve/Reject are offered. */
   canDecide?: boolean;
+}
+
+/** Who a request from the record is addressed to: the organisation's approvers, one person (staff or a customer user) or a workflow. */
+export type RequestApprovalApprover = { kind: 'customer' | 'customer_admin' | 'user' | 'role' | 'team'; ref?: string | null };
+/** The body of `POST /tickets/:id/request-approval`: at most one of `approver` and `approvalWorkflowId`; purpose 3-2000 characters; `dueAt` an ISO date-time. */
+export interface RequestApprovalBody {
+  approvalWorkflowId?: string | null;
+  approver?: RequestApprovalApprover | null;
+  purpose?: string;
+  dueAt?: string | null;
 }
 
 export interface ProblemDetails {
@@ -582,6 +601,8 @@ export interface TicketDetail {
   knownError?: { linked: KnownErrorRow | null; suggestions: KnownErrorRow[] } | null;
   /** The satisfaction survey of the ticket (staff see the recipient and the send history), or why none was sent. */
   survey?: SurveyEmbed | null;
+  /** Staff only: how many on-call pages the ticket has (any status), so the On-call group mounts only when there is something to show. */
+  pageCount?: number;
 }
 
 export interface TimelineEntry {

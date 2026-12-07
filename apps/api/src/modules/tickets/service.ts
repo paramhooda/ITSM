@@ -15,7 +15,7 @@ import { evaluateAssignment } from './assignment';
 import { declareCore } from './major';
 import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
-import { startApproval } from './approvals';
+import { decorateApprovals, startApproval } from './approvals';
 import { effectiveFormSchema, DETAILS_FIELD } from '@/modules/catalog/service';
 import { changeStatusCore, statusByKey, applicableStatuses, RESOLVE_KEY, REOPEN_KEY } from './status';
 import { loadLifecycleSettings, loadRequestRouting } from './settings';
@@ -373,12 +373,15 @@ export async function getTicket(ctx: Ctx, id: string) {
   const assets = await ctx.tx.select({ id: schema.assets.id, tag: schema.assets.tag, name: schema.assets.name, serialNumber: schema.assets.serialNumber }).from(schema.ticketAssets).innerJoin(schema.assets, eq(schema.assets.id, schema.ticketAssets.assetId)).where(eq(schema.ticketAssets.ticketId, t.id));
   const links = await listLinks(ctx, t);
   const tasks = customer ? [] : await ctx.tx.select().from(schema.ticketTasks).where(eq(schema.ticketTasks.ticketId, t.id)).orderBy(asc(schema.ticketTasks.sortOrder), asc(schema.ticketTasks.createdAt));
-  const approvals = await ctx.tx.select().from(schema.approvals).where(eq(schema.approvals.ticketId, t.id)).orderBy(desc(schema.approvals.createdAt), asc(schema.approvals.step));
+  // The decorated view (the approver, requester and decider embedded, `canDecide` for the caller): what the banner's Approve / Reject and the Approval group read.
+  const approvals = await decorateApprovals(ctx, await ctx.tx.select().from(schema.approvals).where(eq(schema.approvals.ticketId, t.id)).orderBy(desc(schema.approvals.createdAt), asc(schema.approvals.step)));
   const [problem] = t.type === 'problem' ? await ctx.tx.select().from(schema.problemDetails).where(eq(schema.problemDetails.ticketId, t.id)).limit(1) : [];
   const [change] = t.type === 'change' ? await ctx.tx.select().from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, t.id)).limit(1) : [];
   const [majorRow] = t.type === 'incident' ? await ctx.tx.select().from(schema.majorIncidents).where(eq(schema.majorIncidents.ticketId, t.id)).limit(1) : [];
   const riskOpt = change?.riskId ? await optionById(ctx.tx, change.riskId) : null;
   const escalations = customer ? [] : await escalationHistory(ctx, t.id);
+  // Staff only: how many on-call pages the ticket has (any status), so the record mounts its On-call group only when there is one and fetches the rows on expand.
+  const [pageRow] = customer ? [] : await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(schema.pages).where(eq(schema.pages.ticketId, t.id));
   const statuses = await applicableStatuses(ctx, t.type);
 
   const base = customer ? stripInternal(t) : stripVector(t);
@@ -437,6 +440,7 @@ export async function getTicket(ctx: Ctx, id: string) {
     change: change ? { ...change, risk: toLabel(riskOpt), ...(customer ? {} : await enrichChange(ctx, t, change, statuses.find((s) => s.id === t.statusId)?.statusCategory ?? 'open')) } : null,
     major: majorRow ? { status: majorRow.status, declaredAt: majorRow.declaredAt, resolvedAt: majorRow.resolvedAt, lastUpdateAt: majorRow.lastUpdateAt, nextUpdateDueAt: majorRow.nextUpdateDueAt, updateIntervalMinutes: majorRow.updateIntervalMinutes, commanderUserId: majorRow.commanderUserId, commsLeadUserId: majorRow.commsLeadUserId, bridgeUrl: majorRow.bridgeUrl, portalBanner: majorRow.portalBanner, pirCompletedAt: majorRow.pirCompletedAt } : null,
     escalations,
+    ...(customer ? {} : { pageCount: pageRow?.n ?? 0 }),
     statuses: statuses.map((s) => toLabel(s)),
     permissions: permissionsFor(ctx, t),
   };

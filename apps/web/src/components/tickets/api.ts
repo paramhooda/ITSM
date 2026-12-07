@@ -1,5 +1,5 @@
 import { get, post, put, patch, del } from '@/api/client';
-import type { TicketDetail, TicketListRow, TicketStats, TimelineEntry, SimilarTicket, SavedView, TimeEntry, Task, Approval, SlaMetricSummary, ProblemDetails, ChangeDetails, MyApproval, MajorDetail, MajorUpdate, MajorList, PendingBody, WaitingOn } from './types';
+import type { TicketDetail, TicketListRow, TicketStats, TimelineEntry, SimilarTicket, SavedView, TimeEntry, Task, Approval, SlaMetricSummary, ProblemDetails, ChangeDetails, MyApproval, MajorDetail, MajorUpdate, MajorList, PendingBody, WaitingOn, RequestApprovalBody } from './types';
 
 /** The status endpoint's body: a wait needs `pendingReason` (and `waitingOn` for On Hold); a cancel or a staff reopen needs `comment`. */
 export type StatusBody = { statusId: string; comment?: string | null; resolutionCodeId?: string | null; resolutionNotes?: string | null; closureCodeId?: string | null } | PendingBody;
@@ -84,7 +84,12 @@ export const ticketsApi = {
   /** Pending approval steps addressed to the signed-in user (by user, role or team). */
   myApprovals: () => get<{ items: MyApproval[]; total: number }>('/approvals/mine'),
   decide: (id: string, approvalId: string, body: Record<string, unknown>) => post<{ items: Approval[]; approvalStatus: string | null }>(`/tickets/${id}/approvals/${approvalId}/decide`, body),
-  requestApproval: (id: string, body: Record<string, unknown> = {}) => post(`/tickets/${id}/request-approval`, body),
+  /** Asks for an approval on any open ticket: a workflow, or an approver (the organisation, a person, a role, a team), with the purpose and a due date. */
+  requestApproval: (id: string, body: RequestApprovalBody = {}) => post<{ items: Approval[]; ticket: TicketDetail }>(`/tickets/${id}/request-approval`, body),
+  /** Withdraws the pending request (the steps are cancelled, the approvers told, the ticket resumes); the reason is posted as a work note. */
+  withdrawApproval: (id: string, body: { reason?: string | null } = {}) => post<{ items: Approval[]; approvalStatus: string | null }>(`/tickets/${id}/approvals/withdraw`, body),
+  /** Reminds the approvers of the pending step now (the hourly job reminds once by itself). */
+  remindApproval: (id: string) => post<{ reminded: number; items: Approval[] }>(`/tickets/${id}/approvals/remind`, {}),
   problem: (id: string, body: Record<string, unknown>) => patch<ProblemDetails>(`/tickets/${id}/problem`, body),
   change: (id: string, body: Record<string, unknown>) => patch<ChangeDetails>(`/tickets/${id}/change`, body),
   bulk: (body: Record<string, unknown>) => post<{ succeeded: number; failed: number }>('/tickets/bulk', body),

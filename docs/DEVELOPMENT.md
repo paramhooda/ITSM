@@ -11,7 +11,7 @@ npm run db:seed                 # defaults, admin user, optional demo data (SEED
 npm run dev                     # API :8080, web :5173 (proxying /api), worker
 ```
 
-Useful: `npm run typecheck`, `npm test` (API unit/integration tests, needs a database), `npm run db:generate` (new drizzle migration after editing `src/db/schema/*`).
+Useful: `npm run typecheck`, `npm test` (API unit/integration tests, needs a database), `npm run test:web` (the web's Vitest suite over pure modules such as `components/tickets/detail/nextAction.ts`, where the record's next-action table is pinned, and `components/record/attention.ts`; no DOM, no database; part of `npm run verify`; one file with `npx vitest run src/…/nextAction.test.ts` from `apps/web`), `npm run db:generate` (new drizzle migration after editing `src/db/schema/*`).
 
 ## Seed data
 

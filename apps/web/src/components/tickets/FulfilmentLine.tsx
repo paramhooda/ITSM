@@ -3,6 +3,20 @@ import { fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { TicketFulfilment } from './types';
 
+/** "F2 · 2 bd" (an F4 adds "or agreed date"): the fulfilment class and its target in the clock's units, for the header's SLA line. */
+export function fulfilmentWords(f: Pick<TicketFulfilment, 'classKey' | 'targetText' | 'agreedDate'>): string {
+  return `${f.classKey.toUpperCase()} · ${f.targetText}${f.agreedDate ? ' · or agreed date' : ''}`;
+}
+
+/** "due Thu 14 May 17:30", "was due … · met", "was due … · breached": when the class's clock falls or fell due. */
+export function fulfilmentDue(f: Pick<TicketFulfilment, 'dueAt' | 'state'>): string | null {
+  if (!f.dueAt) return null;
+  const when = fmtDateTime(f.dueAt);
+  if (f.state === 'met') return `was due ${when} · met`;
+  if (f.state === 'breached') return `was due ${when} · breached`;
+  return `due ${when}`;
+}
+
 /**
  * The one line under a request's header that says what the catalog item's
  * fulfilment class committed to and when it falls due: "Fulfilment target: F2 ·
@@ -11,8 +25,8 @@ import type { TicketFulfilment } from './types';
  * figure, not a stale label), and on a 24x7 policy a business day is a calendar
  * day: "F2 · 2 days, 24x7". An F4 item adds "or agreed date" once; the seeded
  * label (shown as the tooltip) already carries "/ agreed date", which is why
- * the label itself is not printed. Staff and portal pages render the same
- * component.
+ * the label itself is not printed. The portal renders it under the header; the
+ * staff record folds the same words into its SLA line and the SLA group.
  */
 export function FulfilmentLine({ fulfilment, className }: { fulfilment: TicketFulfilment | null | undefined; className?: string }) {
   const f = fulfilment;

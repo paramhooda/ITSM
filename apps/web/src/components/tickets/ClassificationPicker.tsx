@@ -84,6 +84,21 @@ export function ClassificationPath({ value, className, empty = '—' }: { value:
   );
 }
 
+/** The path the record carries, printed like `ClassificationPath` (segments, the last one dark) without resolving anything. */
+function GivenPath({ path }: { path: string }) {
+  const parts = path.split(PATH_SEP);
+  return (
+    <span className="min-w-0 break-words text-[13px]" title={path}>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && <span className="text-subtle" aria-hidden>{' › '}</span>}
+          <span className={i === parts.length - 1 ? 'text-default' : 'text-muted'}>{p}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------- positioning (a portal under the trigger)
 
 interface Placement { top?: number; bottom?: number; left: number; width: number; maxHeight: number }
@@ -442,6 +457,11 @@ export interface ClassificationPickerProps {
   size?: 'sm' | 'md';
   /** Hide the attribute line a change activity carries. */
   noHint?: boolean;
+  /**
+   * The path as the record already carries it ("Root › Category › Leaf"): printed on the trigger without resolving the
+   * leaf through `GET /config/options/:id`; the lookup runs only once the picker opens and needs the nodes to browse from.
+   */
+  pathLabel?: string | null;
   id?: string;
   'data-testid'?: string;
 }
@@ -452,13 +472,16 @@ export interface ClassificationPickerProps {
  * columns fed by `/config/options/children`, sliced by `ticketType`. Keyboard: arrows, Enter, Escape. Emits
  * `{ categoryId, subcategoryId }` and the nodes picked.
  */
-export function ClassificationPicker({ value, onChange, ticketType, levels = 'leaf', allowRoot, includeInactive, disabled, placeholder = 'Choose a classification…', className, size = 'md', noHint, id, ...rest }: ClassificationPickerProps) {
+const NO_VALUE: ClassificationValue = { categoryId: null, subcategoryId: null };
+
+export function ClassificationPicker({ value, onChange, ticketType, levels = 'leaf', allowRoot, includeInactive, disabled, placeholder = 'Choose a classification…', className, size = 'md', noHint, pathLabel: givenPath, id, ...rest }: ClassificationPickerProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const narrow = useMediaQuery('(max-width: 639px)');
   const { byId } = useLookups();
-  const nodes = useClassificationNodes(value);
+  // With the path given, the nodes are resolved (and a leaf fetched) only once the picker opens; the trigger prints the given path meanwhile.
+  const nodes = useClassificationNodes(givenPath && !open ? NO_VALUE : value);
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -501,7 +524,7 @@ export function ClassificationPicker({ value, onChange, ticketType, levels = 'le
           className="flex-1 min-w-0 text-left flex items-center gap-1 outline-none"
           data-testid="classification-trigger"
         >
-          {hasValue ? <ClassificationPath value={value} className="text-[13px]" /> : <span className="text-subtle truncate">{placeholder}</span>}
+          {hasValue ? (givenPath && !open ? <GivenPath path={givenPath} /> : <ClassificationPath value={value} className="text-[13px]" />) : <span className="text-subtle truncate">{placeholder}</span>}
         </button>
         {hasValue && !disabled && (
           <button type="button" aria-label="Clear classification" className="h-6 w-6 rounded-md inline-flex items-center justify-center text-subtle hover:text-default hover:bg-surface-2 shrink-0" onClick={() => onChange({ categoryId: null, subcategoryId: null }, { root: null, category: null, subcategory: null })}>

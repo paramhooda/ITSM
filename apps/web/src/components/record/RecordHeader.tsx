@@ -12,9 +12,11 @@ export interface Crumb {
 }
 
 /**
- * ServiceNow-style record header: breadcrumb trail (Application / Module / Record),
- * the record number and title on one line, state controls and badges beneath, and at
- * most two primary actions on the right with everything else in an overflow menu.
+ * Record header: breadcrumb trail (Application / Module / Record) with "Opened {relative}" at the far end, the
+ * record number and badges, the title, the state controls beneath, then the `lines` slot (the ticket's where / who /
+ * SLA lines), and at most two primary actions on the right with everything else in an overflow menu. The timestamps
+ * clause is the one relative figure; who opened it and the last update sit in its tooltip (the record's Timing group
+ * prints them in full).
  */
 export function RecordHeader({
   crumbs,
@@ -24,6 +26,7 @@ export function RecordHeader({
   titleMinLength = 3,
   badges,
   controls,
+  lines,
   primary,
   menu,
   updatedAt,
@@ -42,6 +45,8 @@ export function RecordHeader({
   badges?: ReactNode;
   /** State, priority, scope controls shown under the title. */
   controls?: ReactNode;
+  /** One muted line per fact under the controls: where (customer › site › CI), who (owner · team), the SLA sentence. */
+  lines?: ReactNode;
   /** At most two primary buttons. */
   primary?: ReactNode;
   /** Everything else, shown in the "…" menu. */
@@ -76,10 +81,8 @@ export function RecordHeader({
           </Fragment>
         ))}
         {(createdAt || updatedAt) && (
-          <span className="ml-auto text-subtle" title={updatedAt ? `Updated ${fmtDateTime(updatedAt)}` : undefined}>
-            {createdAt && <>Opened {relativeTime(createdAt)}{createdBy ? ` by ${createdBy}` : ''}</>}
-            {createdAt && updatedAt && ' · '}
-            {updatedAt && <>updated {relativeTime(updatedAt)}</>}
+          <span className="ml-auto text-subtle" title={[createdAt ? `Opened ${fmtDateTime(createdAt)}${createdBy ? ` by ${createdBy}` : ''}` : null, updatedAt ? `Updated ${fmtDateTime(updatedAt)}` : null].filter(Boolean).join(' · ')} data-testid="record-opened">
+            {createdAt ? <>Opened {relativeTime(createdAt)}</> : <>Updated {relativeTime(updatedAt)}</>}
           </span>
         )}
       </div>
@@ -111,6 +114,7 @@ export function RecordHeader({
             </h1>
           )}
           {controls && <div className="mt-2 flex flex-wrap items-center gap-2">{controls}</div>}
+          {lines && <div className="mt-2 flex flex-col gap-1 text-[12.5px] text-muted min-w-0" data-testid="record-lines">{lines}</div>}
         </div>
         {(primary || items.length > 0) && (
           <div className="flex items-center gap-1.5 shrink-0">

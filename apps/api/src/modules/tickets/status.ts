@@ -255,8 +255,10 @@ export async function changeStatusCore(ctx: Ctx, ticket: TicketRow, to: OptionRo
       createdAt: new Date(),
     });
   }
-  // The reason of a wait: a reply the customer can read, or a work note.
-  if (toWait && postReason && reason) {
+  // The reason of a wait: a reply the customer can read, or a work note. A rewrite of the wait (the date, the reference
+  // or the party edited) with the reason unchanged posts nothing: the timeline already carries it.
+  const reasonUnchanged = rewrite && reason === (ticket.pendingReason?.trim() || null);
+  if (toWait && postReason && reason && !reasonUnchanged) {
     await ctx.tx.insert(schema.ticketComments).values({
       ticketId: ticket.id,
       customerId: ticket.customerId,

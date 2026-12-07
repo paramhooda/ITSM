@@ -2,10 +2,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq, and, sql, inArray } from 'drizzle-orm';
 import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
-import { loadPrincipal, type Principal } from '../src/core/principal';
+import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket, changeStatus, resolveTicket, getTicket } from '../src/modules/tickets/service';
 import { listTickets, countTickets } from '../src/modules/tickets/list';
 import { addComment, timeline } from '../src/modules/tickets/activity';
+import { requestApproval } from '../src/modules/tickets/approvals';
 import { slaSummary, calendarOf } from '../src/modules/sla/engine';
 import { listQuery } from '../src/modules/ai/helpers';
 import { addWorkingMinutes } from '../src/lib/calendar';
@@ -15,8 +16,9 @@ import { addWorkingMinutes } from '../src/lib/calendar';
  * (DATABASE_URL etc.) with migrations and the default seed applied.
  */
 const suffix = Math.random().toString(36).slice(2, 8);
-const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', firewallOther: '', m365Root: '', defaultPolicy: '', gold24x7: '' };
+const ids = { customerId: '', siteId: '', serviceId: '', contractId: '', managerId: '', p1: '', p4: '', pendingCustomer: '', inProgress: '', networkRoot: '', firewall: '', firewallDown: '', firewallOther: '', m365Root: '', defaultPolicy: '', gold24x7: '' };
 let admin: Principal;
+let manager: Principal;
 const createdTicketIds: string[] = [];
 
 async function optionId(tx: Tx, type: string, key: string) {
@@ -26,6 +28,7 @@ async function optionId(tx: Tx, type: string, key: string) {
 }
 
 const asAdmin = <T>(fn: (ctx: Ctx) => Promise<T>) => runAs(admin, { requestId: `test-${suffix}` }, fn);
+const asManager = <T>(fn: (ctx: Ctx) => Promise<T>) => runAs(manager, { requestId: `test-${suffix}` }, fn);
 
 beforeAll(async () => {
   await withSystem(async (tx) => {
@@ -58,17 +61,28 @@ beforeAll(async () => {
     const d = (offsetDays: number) => new Date(today.getTime() + offsetDays * 86_400_000).toISOString().slice(0, 10);
     const [contract] = await tx.insert(schema.contracts).values({ customerId: customer.id, number: `TST-${suffix}`, name: `Contract ${suffix}`, status: 'active', startDate: d(-10), endDate: d(355), slaPolicyId: policy?.id ?? null }).returning();
     ids.contractId = contract.id;
+    // A staff approver for the record's Decide gate: a service manager (an unscoped role with tickets:read).
+    const [mgr] = await tx.insert(schema.users).values({ email: `tst.manager.${suffix}@example.test`, name: 'Sana Manager', userType: 'msp', status: 'active' }).returning();
+    const [mgrRole] = await tx.select({ id: schema.roles.id }).from(schema.roles).where(eq(schema.roles.key, 'service_manager')).limit(1);
+    if (!mgrRole) throw new Error('service_manager role missing (seed not applied?)');
+    await tx.insert(schema.userRoles).values({ userId: mgr!.id, roleId: mgrRole.id });
+    ids.managerId = mgr!.id;
     await tx.insert(schema.contractServices).values({ contractId: contract.id, customerId: customer.id, serviceId: service.id });
     await tx.insert(schema.scopeItems).values({ contractId: contract.id, customerId: customer.id, serviceId: service.id, name: 'All network devices', classification: 'in_scope' });
     const p = await loadPrincipal(adminUser.id);
     if (!p) throw new Error('could not load admin principal');
     admin = p;
   });
+  // The manager's row is committed only once the transaction above ends: load the principal after it.
+  invalidatePrincipal(ids.managerId);
+  manager = (await loadPrincipal(ids.managerId))!;
+  if (!manager) throw new Error('could not load the manager principal');
 });
 
 afterAll(async () => {
   await withSystem(async (tx) => {
     if (createdTicketIds.length) await tx.delete(schema.tickets).where(inArray(schema.tickets.id, createdTicketIds));
+    if (ids.managerId) await tx.delete(schema.users).where(eq(schema.users.id, ids.managerId));
     if (ids.customerId) await tx.delete(schema.customers).where(eq(schema.customers.id, ids.customerId));
     if (ids.serviceId) await tx.delete(schema.services).where(eq(schema.services.id, ids.serviceId));
   });
@@ -143,6 +157,9 @@ describe('tickets + SLA engine', () => {
     expect(detail.pathLabel).toBe('Network › Firewall Incident › Firewall Down');
     expect(detail.root).toEqual({ id: ids.networkRoot, label: 'Network' });
     expect(detail.domain).toBe('noc');
+    // Staff read how many on-call pages the ticket has (none yet), so the record's On-call group mounts only when there is one; the approval rows carry what the record prints.
+    expect(detail.pageCount).toBe(0);
+    expect(Array.isArray(detail.approvals)).toBe(true);
   });
 
   it('lists by classification at any level: a root id matches every catalog under it, with the path on every row', async () => {
@@ -225,6 +242,57 @@ describe('tickets + SLA engine', () => {
     const events = await withSystem((tx) => tx.select().from(schema.ticketSlaEvents).where(inArray(schema.ticketSlaEvents.ticketSlaId, rows.map((r) => r.id))));
     expect(events.some((e) => e.eventType === 'paused' && (e.details as { waitingOn?: string }).waitingOn === 'customer')).toBe(true);
     expect(events.some((e) => e.eventType === 'resumed')).toBe(true);
+  });
+
+  it('rewrites the wait in place: the same status with the date changed keeps the reason, who put it on hold, whether the customer was told, and posts no second copy of the reason', async () => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Printer offline ${suffix}`, description: 'Edit wait', priorityId: ids.p4, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
+    createdTicketIds.push(t.id);
+    const entered = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: ids.pendingCustomer, pendingReason: 'Please send a photo of the printer panel', tellCustomer: true }));
+    expect(entered.pendingReasonVisible).toBe(true);
+    const commentsOf = () => withSystem((tx) => tx.select().from(schema.ticketComments).where(eq(schema.ticketComments.ticketId, t.id)));
+    const before = await commentsOf();
+    expect(before.filter((c) => c.body === 'Please send a photo of the printer panel' && c.kind === 'comment' && !c.isInternal)).toHaveLength(1);
+    // Edit wait…: the dialog leaves an unchanged reason out of the body and sends the stored visibility.
+    const expectedAt = new Date(Date.now() + 2 * 86_400_000);
+    const edited = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: ids.pendingCustomer, expectedAt, tellCustomer: true }));
+    expect(edited.statusId).toBe(ids.pendingCustomer);
+    expect(edited.pendingReason).toBe('Please send a photo of the printer panel');
+    expect(edited.pendingReasonVisible).toBe(true);
+    expect(edited.pendingSetBy).toBe(entered.pendingSetBy);
+    expect(edited.pendingSetAt?.getTime()).toBe(entered.pendingSetAt?.getTime());
+    expect(edited.pendingExpectedAt?.getTime()).toBe(expectedAt.getTime());
+    expect((await commentsOf()).length).toBe(before.length);
+    // The same reason sent again verbatim is not posted twice either; a changed reason is (a reply when the customer is told).
+    const same = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: ids.pendingCustomer, pendingReason: 'Please send a photo of the printer panel', expectedAt, tellCustomer: true }));
+    expect(same.pendingReasonVisible).toBe(true);
+    expect((await commentsOf()).length).toBe(before.length);
+    await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: ids.pendingCustomer, pendingReason: 'Please send a photo of the printer panel and its label', expectedAt, tellCustomer: true }));
+    const after = await commentsOf();
+    expect(after.length).toBe(before.length + 1);
+    expect(after.some((c) => c.body === 'Please send a photo of the printer panel and its label' && c.kind === 'comment')).toBe(true);
+    // The record reads the block as the customer sees it.
+    const detail = await asAdmin((ctx) => getTicket(ctx, t.id));
+    expect(detail.pending).toMatchObject({ reason: 'Please send a photo of the printer panel and its label', reasonVisible: true, waitingOn: 'customer' });
+  });
+
+  it('ships the approval steps decorated on the record: canDecide for the addressee alone, the approver and the requester embedded', async () => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Restart the core switch ${suffix}`, description: 'Needs a manager', priorityId: ids.p4, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));
+    createdTicketIds.push(t.id);
+    await asAdmin((ctx) => requestApproval(ctx, t.id, { approver: { kind: 'user', ref: ids.managerId }, purpose: 'Approve the out-of-hours restart' }));
+    const asRequester = await asAdmin((ctx) => getTicket(ctx, t.id));
+    expect(asRequester.approvalStatus).toBe('pending');
+    expect(asRequester.status?.key).toBe('awaiting_approval');
+    const step = asRequester.approvals.find((a) => a.status === 'pending')!;
+    expect(step).toBeDefined();
+    expect(step.canDecide).toBe(false);
+    expect(step.approverUser).toMatchObject({ id: ids.managerId, name: 'Sana Manager' });
+    expect(step.requestedByUser).toMatchObject({ id: admin.id });
+    expect(step.purpose).toBe('Approve the out-of-hours restart');
+    expect(step.customerParty).toBe(false);
+    const asAddressee = await asManager((ctx) => getTicket(ctx, t.id));
+    const mine = asAddressee.approvals.find((a) => a.id === step.id)!;
+    expect(mine.canDecide).toBe(true);
+    expect(mine.approverUser?.id).toBe(ids.managerId);
   });
 
   it('completes response on the first public engineer comment', async () => {

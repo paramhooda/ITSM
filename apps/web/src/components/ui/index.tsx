@@ -30,6 +30,10 @@ const sizeClasses: Record<Size, string> = {
   icon: 'h-9 w-9 p-0 justify-center',
 };
 
+/** The Button's classes for an element that is not a `button` (a router `Link` or an `a` that must stay a link, such as `tel:`), so a link never wraps a button. */
+export const buttonClasses = (variant: Variant = 'primary', size: Size = 'md', className?: string) =>
+  cn('inline-flex items-center rounded-lg font-medium whitespace-nowrap transition-[background-color,border-color,box-shadow,transform] duration-150 active:translate-y-px focus:outline-none focus-visible:ring-[3px] focus-visible:ring-brand-500/30', variantClasses[variant], sizeClasses[size], className);
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(({ className, variant = 'primary', size = 'md', loading, icon, children, disabled, ...props }, ref) => (
   <button
     ref={ref}

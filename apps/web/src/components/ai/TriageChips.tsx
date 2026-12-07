@@ -28,12 +28,14 @@ interface Chip {
 const TONE = { info: 'bg-brand-50 text-brand-700 border-brand-200', good: 'bg-emerald-50 text-emerald-700 border-emerald-200', warn: 'bg-amber-50 text-amber-800 border-amber-200' };
 
 /**
- * What triage on arrival proposed for this ticket, under the attention strip:
- * a category and priority, an owner, a likely duplicate. Apply carries the
- * proposal out through the ticket services; Dismiss records the rejection.
- * A classification triage already applied shows for a day as a quiet note.
+ * What triage on arrival proposed for this ticket: a category and priority, an
+ * owner, a likely duplicate. Apply carries the proposal out through the ticket
+ * services; Dismiss records the rejection. A classification triage already
+ * applied shows for a day as a quiet note. As its own card under the attention
+ * strip, or `inline` as bare chips in the state banner's chip row (each chip
+ * then carries the assistant's mark instead of the card's label).
  */
-export function TriageChips({ ticket, canUpdate, canAssign, canLink }: { ticket: TicketDetail; canUpdate: boolean; canAssign: boolean; canLink: boolean }) {
+export function TriageChips({ ticket, canUpdate, canAssign, canLink, inline }: { ticket: TicketDetail; canUpdate: boolean; canAssign: boolean; canLink: boolean; inline?: boolean }) {
   const qc = useQueryClient();
   const [hidden, setHidden] = useState<string[]>([]);
   const q = useQuery({ queryKey: aiQk.suggestions(ticket.id), queryFn: () => aiApi.listSuggestions(ticket.id), staleTime: 30_000 });
@@ -98,24 +100,28 @@ export function TriageChips({ ticket, canUpdate, canAssign, canLink }: { ticket:
   }, [q.data, ticket, canUpdate, canAssign, canLink, hidden]);
 
   if (!chips.length) return null;
+  const rendered = chips.map((c) => (
+    <span key={c.key} className={cn('inline-flex items-center gap-1.5 rounded-md border px-2 text-[12.5px] leading-none max-w-full', inline ? 'h-6' : 'h-7', TONE[c.tone])} title={c.detail ?? undefined} data-triage={c.kind}>
+      {inline && <Bot className="h-3.5 w-3.5 shrink-0" aria-label="Grady triage" />}
+      <span className="truncate max-w-[48ch]">{c.link ? <Link to={c.link.to} className="hover:underline">{c.text}</Link> : c.text}</span>
+      {c.suggestion && (
+        <>
+          <Button size="sm" variant="ghost" className="h-5 px-1.5 text-[12px]" icon={<Check className="h-3 w-3" />} loading={decide.isPending && decide.variables?.id === c.suggestion.id} onClick={() => decide.mutate({ id: c.suggestion!.id, status: 'accepted', targetTicketId: c.targetTicketId })}>{c.applyLabel}</Button>
+          <button type="button" className="inline-flex items-center text-subtle hover:text-default" aria-label="Dismiss" onClick={() => { setHidden((h) => [...h, c.key]); decide.mutate({ id: c.suggestion!.id, status: 'rejected' }); }}><X className="h-3 w-3" /></button>
+        </>
+      )}
+      {c.kind === 'done' && <button type="button" className="inline-flex items-center text-subtle hover:text-default" aria-label="Hide" onClick={() => setHidden((h) => [...h, c.key])}><X className="h-3 w-3" /></button>}
+    </span>
+  ));
+  if (inline) return <>{rendered}</>;
   return (
     <section className="card relative overflow-hidden px-4 py-2.5">
       <div className="absolute left-0 top-0 bottom-0 w-[3px] bg-brand-500" aria-hidden />
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted mr-1"><Bot className="h-3.5 w-3.5" /> Grady triage</span>
-        {chips.map((c) => (
-          <span key={c.key} className={cn('inline-flex items-center gap-1.5 rounded-md border px-2 h-7 text-[12.5px] leading-none', TONE[c.tone])} title={c.detail ?? undefined}>
-            {c.link ? <Link to={c.link.to} className="hover:underline">{c.text}</Link> : c.text}
-            {c.suggestion && (
-              <>
-                <Button size="sm" variant="ghost" className="h-5 px-1.5 text-[12px]" icon={<Check className="h-3 w-3" />} loading={decide.isPending && decide.variables?.id === c.suggestion.id} onClick={() => decide.mutate({ id: c.suggestion!.id, status: 'accepted', targetTicketId: c.targetTicketId })}>{c.applyLabel}</Button>
-                <button type="button" className="inline-flex items-center text-subtle hover:text-default" aria-label="Dismiss" onClick={() => { setHidden((h) => [...h, c.key]); decide.mutate({ id: c.suggestion!.id, status: 'rejected' }); }}><X className="h-3 w-3" /></button>
-              </>
-            )}
-            {c.kind === 'done' && <button type="button" className="inline-flex items-center text-subtle hover:text-default" aria-label="Hide" onClick={() => setHidden((h) => [...h, c.key])}><X className="h-3 w-3" /></button>}
-          </span>
-        ))}
+        {rendered}
       </div>
     </section>
   );
 }
+

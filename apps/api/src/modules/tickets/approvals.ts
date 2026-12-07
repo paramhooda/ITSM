@@ -447,12 +447,17 @@ export async function requestApproval(ctx: Ctx, ticketId: string, input: Request
     ticket = await changeStatusCore(ctx, ticket, back, { action: 'reopen', comment: `Resubmitted for approval: ${plan.purpose}`, silent: true, flowSet: true });
   }
   const rows = await startApproval(ctx, ticket, plan.source, { purpose: plan.purpose, dueAt: plan.dueAt });
-  return { items: await decorate(ctx, rows), ticket: await reloadTicket(ctx.tx, ticket.id) };
+  return { items: await decorateApprovals(ctx, rows), ticket: await reloadTicket(ctx.tx, ticket.id) };
 }
 
 // ---------------------------------------------------------------- reads
 
-async function decorate(ctx: Ctx, rows: ApprovalRow[]) {
+/**
+ * The approval view the routes, the portal and the ticket record ship: the rows with the approver (user, team or role),
+ * the requester and the decider embedded, whether the step is addressed to the customer, and `canDecide`, the caller's
+ * eligibility on a pending step (the one gate of Approve / Reject on the record).
+ */
+export async function decorateApprovals(ctx: Ctx, rows: ApprovalRow[]) {
   const userIds = [...new Set(rows.flatMap((r) => [r.approverUserId, r.decidedBy, r.requestedBy]).filter((x): x is string => !!x))];
   const teamIds = [...new Set(rows.map((r) => r.approverTeamId).filter((x): x is string => !!x))];
   const roleKeys = [...new Set(rows.map((r) => r.approverRoleKey).filter((x): x is string => !!x))];
@@ -480,7 +485,7 @@ async function decorate(ctx: Ctx, rows: ApprovalRow[]) {
 
 /** A step addressed to a customer role, or to a user of the customer. */
 const isCustomerParty = (r: Pick<ApprovalRow, 'approverRoleKey' | 'approverUserId'>, approverUserType: string | null) => (!!r.approverRoleKey && CUSTOMER_ROLE_KEYS.includes(r.approverRoleKey)) || (!!r.approverUserId && approverUserType === 'customer');
-export type ApprovalView = Awaited<ReturnType<typeof decorate>>[number];
+export type ApprovalView = Awaited<ReturnType<typeof decorateApprovals>>[number];
 
 /**
  * Is the caller one of the addressees of this step? The organisation step (`ORG_APPROVERS_KEY`) is addressed to every
@@ -504,7 +509,7 @@ export function isEligible(ctx: Ctx, a: ApprovalRow): boolean {
 export async function listForTicket(ctx: Ctx, ticketId: string) {
   const ticket = await loadTicket(ctx, ticketId);
   const rows = await ctx.tx.select().from(schema.approvals).where(eq(schema.approvals.ticketId, ticket.id)).orderBy(desc(schema.approvals.createdAt), asc(schema.approvals.step));
-  return { items: await decorate(ctx, rows), approvalStatus: ticket.approvalStatus };
+  return { items: await decorateApprovals(ctx, rows), approvalStatus: ticket.approvalStatus };
 }
 
 /**

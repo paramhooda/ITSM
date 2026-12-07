@@ -9,6 +9,8 @@
  *   - a ListShell page without an empty state
  *   - a page rendering a ConfigTable without the ConfigToolbar (search, filters, breadcrumb, count); a small
  *     sub-panel table opts out with a `// ui-lint: no-toolbar` comment
+ *   - the ticket record growing a ribbon or related tabs back (record-ribbon-on-ticket): its anatomy is header,
+ *     state banner, conversation and the property groups
  * Run: node scripts/ui-lint.mjs   (also `npm run lint:ui` from apps/web, part of the root `verify`)
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -60,6 +62,13 @@ for (const file of files) {
     // Every configuration list gets the same toolbar (search, filters, breadcrumb, count); a page whose
     // ConfigTable is a small sub-panel says so with `// ui-lint: no-toolbar`.
     if (src.includes('<ConfigTable') && !src.includes('<ConfigToolbar') && !/\/\/ ui-lint: no-toolbar\b/.test(src)) report(file, 1, 'config-table-without-toolbar', rel);
+    // The ticket record is header, state banner, conversation and property groups: no six-tile ribbon, no related-list tabs.
+    if (/pages\/tickets\/TicketDetailPage\.tsx$/.test(file)) {
+      lines.forEach((l, i) => {
+        if (/<RecordRibbon\b|<RelatedTabs\b|<RailTabs\b/.test(l)) report(file, i + 1, 'record-ribbon-on-ticket', l);
+      });
+      if (!src.includes('<TicketStateBanner')) report(file, 1, 'record-ribbon-on-ticket', 'the ticket record must render <TicketStateBanner');
+    }
   }
 }
 

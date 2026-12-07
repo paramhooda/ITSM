@@ -48,11 +48,33 @@ export interface TicketAttentionActions {
   onScope?: () => void;
   /** Opens the declare-major dialog; omit when the viewer cannot declare or the ticket is not an open incident. */
   onDeclareMajor?: () => void;
+  /** Focuses the major incident panel's update composer; omit when the viewer cannot run the major incident. */
+  onPostUpdate?: () => void;
 }
 
-/** Flags for an MSP engineer opening a ticket. Resolved, closed and cancelled tickets have nothing pending, so they get none. */
-export function ticketAttention(t: TicketDetail, now: Clock, act: TicketAttentionActions = {}): AttentionItem[] {
+export interface TicketAttentionOptions {
+  /**
+   * The chips sit inside the ticket state banner, whose headline and primary already say what the ticket waits for:
+   * the flags the banner restates (waiting on the customer, unassigned, approval pending) are left out, and the
+   * major incident chip carries no tab link (the banner is the command strip).
+   */
+  inBanner?: boolean;
+}
+
+/** A satisfaction rating of 2 or less: the one flag an ended ticket carries, with the call as its remedy. */
+export const LOW_RATING_MAX = 2;
+
+/**
+ * Flags for an MSP engineer opening a ticket. Resolved, closed and cancelled tickets have nothing pending, so they get
+ * none, except a low satisfaction rating, which is the loudest fact on an ended ticket and asks for a call.
+ */
+export function ticketAttention(t: TicketDetail, now: Clock, act: TicketAttentionActions = {}, opts: TicketAttentionOptions = {}): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const survey = t.survey && t.survey.status === 'answered' ? t.survey : null;
+  if (survey && survey.rating != null && survey.rating <= LOW_RATING_MAX) {
+    const phone = t.requesterContact?.phone ?? null;
+    items.push({ key: 'low-rating', tone: 'bad', text: `Rated ${survey.rating}/5${survey.answeredBy ? ` by ${survey.answeredBy.name}` : ''}`, action: phone ? { label: 'Call the requester', href: `tel:${phone}` } : undefined });
+  }
   if (!OPEN_CATEGORIES.has(t.status?.category ?? 'open')) return items;
 
   // SLA clocks: every breached metric (the engine may not have swept a running clock that is already past due),
@@ -77,27 +99,30 @@ export function ticketAttention(t: TicketDetail, now: Clock, act: TicketAttentio
   if (t.isMajor) {
     const due = t.major?.status === 'active' ? t.major.nextUpdateDueAt : null;
     const overdueBy = due ? Math.round((ms(now) - at(due)) / MINUTE) : 0;
-    if (due && overdueBy > 0) items.push({ key: 'major', tone: 'bad', text: `Major incident · stakeholder update overdue by ${fmtDuration(overdueBy)}`, action: { label: 'Post update', to: '?tab=major' } });
-    else if (due) items.push({ key: 'major', tone: 'bad', text: `Major incident · next update due in ${fmtDuration(-overdueBy)}`, action: { label: 'Incident command', to: '?tab=major' } });
-    else items.push({ key: 'major', tone: 'bad', text: 'Major incident', action: { label: 'Incident command', to: '?tab=major' } });
+    // In the banner the major chip has no tab to open (the banner is the command strip and the panel sits below); elsewhere the chip opens the Major incident tab.
+    const command = (label: string) => (opts.inBanner ? call(label, act.onPostUpdate) : { label, to: '?tab=major' });
+    if (due && overdueBy > 0) items.push({ key: 'major', tone: 'bad', text: `Major incident · stakeholder update overdue by ${fmtDuration(overdueBy)}`, action: command('Post update') });
+    else if (due) items.push({ key: 'major', tone: 'bad', text: `Major incident · next update due in ${fmtDuration(-overdueBy)}`, action: command('Incident command') });
+    else items.push({ key: 'major', tone: 'bad', text: 'Major incident', action: command('Incident command') });
   } else if (t.type === 'incident' && (t.priority?.level ?? 99) === 1 && act.onDeclareMajor) {
     items.push({ key: 'p1-not-major', tone: 'info', text: 'P1 incident not declared major', action: call('Declare major', act.onDeclareMajor) });
   }
 
-  if (!t.assigneeId) {
+  if (!t.assigneeId && !opts.inBanner) {
     const mins = minutesSince(t.createdAt, now);
     items.push({ key: 'unassigned', tone: 'warn', text: mins < 60 ? 'Unassigned' : `Unassigned for ${fmtDuration(mins)}`, action: call('Assign to me', act.onAssignMe) });
   }
 
-  // Waiting on the customer: the paused SLA clock says since when; otherwise the last activity is the best bound we have.
-  if (t.status?.key === AWAITING_CUSTOMER_KEY) {
-    const since = t.slas.find((s) => s.state === 'paused' && s.pausedAt)?.pausedAt ?? t.lastActivityAt;
-    if (ms(now) - at(since) > 2 * DAY) items.push({ key: 'awaiting-customer', tone: 'warn', text: `Awaiting customer for ${fmtDuration(minutesSince(since, now))}`, action: call('Nudge customer', act.onNudge) });
+  // Waiting on the customer: said from the first minute (the pending block says since when, else the paused clock, else the last activity); the banner says it itself.
+  const awaitingCustomer = t.pending?.waitingOn === 'customer' || (!t.pending && t.status?.key === AWAITING_CUSTOMER_KEY);
+  if (awaitingCustomer) {
+    const since = t.pending?.setAt ?? t.pending?.slaPausedSince ?? t.slas.find((s) => s.state === 'paused' && s.pausedAt)?.pausedAt ?? t.lastActivityAt;
+    if (!opts.inBanner) items.push({ key: 'awaiting-customer', tone: 'warn', text: `Awaiting customer for ${fmtDuration(minutesSince(since, now))}`, action: call('Nudge customer', act.onNudge) });
   } else if (ms(now) - at(t.lastActivityAt) > 3 * DAY) {
     items.push({ key: 'stale', tone: 'warn', text: `No activity for ${fmtDuration(minutesSince(t.lastActivityAt, now))}` });
   }
 
-  if (t.approvalStatus === 'pending') items.push({ key: 'approval', tone: 'info', text: 'Approval pending', action: { label: 'Approvals', to: '?tab=approvals' } });
+  if (t.approvalStatus === 'pending' && !opts.inBanner) items.push({ key: 'approval', tone: 'info', text: 'Approval pending', action: { label: 'Approvals', to: '?tab=approvals' } });
   // A change the questionnaire rates high that nobody has approved yet.
   if (t.type === 'change' && t.change?.riskLevel === 'high' && t.approvalStatus !== 'approved' && t.approvalStatus !== 'not_required') items.push({ key: 'change-risk', tone: 'warn', text: `High-risk change${t.change.riskScore != null ? ` (${t.change.riskScore}/100)` : ''} not yet approved`, action: { label: 'Plan', to: '?tab=plan' } });
   // Scheduling: the live clashes of the window (a blackout is the louder one), an unscored window, and the CAB slot.

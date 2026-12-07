@@ -17,11 +17,12 @@
     "dev": "concurrently -n api,web,worker -c blue,green,magenta \"npm run dev -w apps/api\" \"npm run dev -w apps/web\" \"npm run dev:worker -w apps/api\"",
     "typecheck": "npm run typecheck -w packages/shared && npm run typecheck -w apps/api && npm run typecheck -w apps/web",
     "test": "npm run test -w apps/api",
+    "test:web": "npm run test -w apps/web",
     "db:generate": "npm run db:generate -w apps/api",
     "db:migrate": "npm run db:migrate -w apps/api",
     "db:seed": "npm run db:seed -w apps/api",
     "lint:ui": "npm run lint:ui -w apps/web",
-    "verify": "npm run typecheck && npm run lint:ui"
+    "verify": "npm run typecheck && npm run lint:ui && npm run test:web"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

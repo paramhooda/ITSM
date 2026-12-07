@@ -1,20 +1,26 @@
-import { useState, type ReactNode } from 'react';
-import type { LucideIcon } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronRight, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip } from '@/components/ui/Tooltip';
 
 /**
- * Record page skeleton: header on top, the form and related lists in the main column,
- * a sticky rail on the right for the activity stream and context.
+ * Record page skeleton: header on top, the main column and a sticky rail on the right.
+ *
+ * `main` is the first slot of the main column and `mainAfter` an optional second one. With `railPosition: 'aside'`
+ * (the default) the rail stacks under the whole main column below `xl`; with `'after-main'` it renders between the two
+ * slots there, so a phone reads header → conversation → property groups → folded sections, while at `xl` both slots
+ * share the first column and the rail the second.
  */
-export function RecordLayout({ header, main, aside, asideWidth = 380, className }: { header: ReactNode; main: ReactNode; aside?: ReactNode; asideWidth?: number; className?: string }) {
+export function RecordLayout({ header, main, mainAfter, aside, asideWidth = 380, railPosition = 'aside', className }: { header: ReactNode; main: ReactNode; mainAfter?: ReactNode; aside?: ReactNode; asideWidth?: number; railPosition?: 'aside' | 'after-main'; className?: string }) {
+  const afterMain = railPosition === 'after-main' && !!aside;
   return (
     <div className={cn('flex flex-col gap-3 max-w-[1560px]', className)}>
       {header}
-      {/* Below xl the rail stacks under the form so the two-column field grid keeps room to breathe. */}
       <div className={cn('grid grid-cols-1 gap-3 items-start', aside && 'xl:grid-cols-[minmax(0,1fr)_var(--aside)]')} style={aside ? ({ '--aside': `${asideWidth}px` } as React.CSSProperties) : undefined}>
-        <div className="min-w-0 flex flex-col gap-3">{main}</div>
-        {aside && <aside className="min-w-0 xl:sticky xl:top-4 flex flex-col gap-3">{aside}</aside>}
+        <div className={cn('min-w-0 flex flex-col gap-3', aside && 'xl:col-start-1 xl:row-start-1')}>{main}</div>
+        {afterMain && <aside className="min-w-0 xl:sticky xl:top-4 flex flex-col gap-3 xl:col-start-2 xl:row-start-1 xl:row-span-2">{aside}</aside>}
+        {mainAfter && <div className={cn('min-w-0 flex flex-col gap-3', aside && 'xl:col-start-1 xl:row-start-2')}>{mainAfter}</div>}
+        {aside && !afterMain && <aside className="min-w-0 xl:sticky xl:top-4 flex flex-col gap-3 xl:col-start-2 xl:row-start-1 xl:row-span-2">{aside}</aside>}
       </div>
     </div>
   );
@@ -29,7 +35,7 @@ export interface RailTab {
   hidden?: boolean;
 }
 
-/** Icon-tabbed right rail (Activity · Details · Assist), like a workspace side panel. */
+/** Tabbed right rail (Activity · Details · Assist), like a workspace side panel; the labels are text at every width. */
 export function RailTabs({ tabs, defaultTab, className }: { tabs: RailTab[]; defaultTab?: string; className?: string }) {
   const visible = tabs.filter((t) => !t.hidden);
   const [active, setActive] = useState(defaultTab ?? visible[0]?.key ?? '');
@@ -37,7 +43,7 @@ export function RailTabs({ tabs, defaultTab, className }: { tabs: RailTab[]; def
   if (!current) return null;
   return (
     <div className={cn('flex flex-col gap-3', className)}>
-      <div className="inline-flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 border border-default self-start">
+      <div className="inline-flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 border border-default self-start max-w-full overflow-x-auto">
         {visible.map((t) => (
           <Tooltip key={t.key} label={t.label} side="bottom">
             <button
@@ -45,10 +51,10 @@ export function RailTabs({ tabs, defaultTab, className }: { tabs: RailTab[]; def
               onClick={() => setActive(t.key)}
               aria-pressed={current.key === t.key}
               aria-label={t.label}
-              className={cn('relative inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-[12.5px] font-medium transition-colors', current.key === t.key ? 'bg-white text-default shadow-[0_1px_2px_rgba(9,9,11,0.08)] border border-default' : 'text-muted hover:text-default border border-transparent')}
+              className={cn('relative inline-flex items-center gap-1.5 rounded-md px-2.5 h-7 text-[12.5px] font-medium transition-colors whitespace-nowrap', current.key === t.key ? 'bg-white text-default shadow-[0_1px_2px_rgba(9,9,11,0.08)] border border-default' : 'text-muted hover:text-default border border-transparent')}
             >
               <t.icon className="h-3.5 w-3.5" />
-              <span className="hidden 2xl:inline">{t.label}</span>
+              <span>{t.label}</span>
               {t.badge !== undefined && t.badge !== null && t.badge !== 0 && <span className="tnum text-[11px] text-subtle">{t.badge}</span>}
             </button>
           </Tooltip>
@@ -70,6 +76,32 @@ export function RailCard({ title, action, children, className, padded = true }: 
         </header>
       )}
       <div className={cn(padded && 'px-4 py-3')}>{children}</div>
+    </section>
+  );
+}
+
+/**
+ * A collapsible group of the properties rail: a `RailCard` whose header is the disclosure, with a count and an optional
+ * header action. Open or closed is decided by the record's state through `defaultOpen` (and re-applied when that
+ * state changes), never remembered in the browser, so two testers see the same record and a report reproduces. The
+ * body mounts only while open, so a group that fetches does so on expand.
+ */
+export function RailGroup({ title, icon: Icon, count, defaultOpen = false, action, children, className, padded = true, testId, hint }: { title: ReactNode; icon?: LucideIcon; /** A figure in the header ("Tasks 2"); 0 prints as 0, null or undefined prints nothing. */ count?: number | string | null; defaultOpen?: boolean; /** A quiet header action (a ghost link such as "+ Add"); clicking it never toggles the group. */ action?: ReactNode; children: ReactNode; className?: string; padded?: boolean; testId?: string; /** A short clause beside the title while closed ("paused", "F2 · 2 bd"). */ hint?: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => setOpen(defaultOpen), [defaultOpen]);
+  return (
+    <section className={cn('card', className)} data-testid={testId} data-open={open ? 'true' : 'false'}>
+      <header className="flex items-center gap-2 px-3 py-2">
+        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex-1 min-w-0 inline-flex items-center gap-1.5 text-left text-[12.5px] font-semibold text-default hover:text-default">
+          <ChevronRight className={cn('h-3.5 w-3.5 text-subtle shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
+          {Icon && <Icon className="h-3.5 w-3.5 text-subtle shrink-0" aria-hidden />}
+          <span className="truncate">{title}</span>
+          {count !== undefined && count !== null && <span className="tnum text-[11.5px] font-normal text-subtle">{count}</span>}
+          {!open && hint && <span className="ml-1 text-[11.5px] font-normal text-muted truncate">{hint}</span>}
+        </button>
+        {action && <span className="shrink-0 text-[12px]">{action}</span>}
+      </header>
+      {open && <div className={cn('border-t border-default', padded && 'px-4 py-3')}>{children}</div>}
     </section>
   );
 }
