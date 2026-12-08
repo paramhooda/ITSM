@@ -423,6 +423,10 @@
       ]
     }
   ],
+  "customerLabels": {
+    "roots": 14,
+    "categories": 64
+  },
   "mergedRoots": [
     {
       "key": "backup_recovery",

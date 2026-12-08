@@ -143,5 +143,8 @@ export async function ticketPathLabels(tx: Tx, rows: { categoryId: string | null
  */
 export const categoryIdsUnder = (id: string) => sql`(SELECT id FROM config_options WHERE parent_id = ${id}::uuid AND type = 'ticket_category')`;
 
+/** The classification root ids (`ticket_service_area`), as SQL: a ticket whose `category_id` is one of them is classified to its area only (the requester knew the area, not the catalog). */
+export const AREA_ROOT_IDS = sql`(SELECT id FROM config_options WHERE type = 'ticket_service_area')`;
+
 /** The `ticket_subcategory` ids flagged `metadata.other` (the per-catalog `Other` leaves), as SQL for list predicates. */
 export const OTHER_LEAF_IDS = sql`(SELECT id FROM config_options WHERE type = 'ticket_subcategory' AND metadata @> '{"other": true}'::jsonb)`;

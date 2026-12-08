@@ -12,6 +12,8 @@
 
 Permissions → roles → scoped assignments (see `docs/ARCHITECTURE.md` §3). Checks happen in route `preHandler`s (coarse) and in services (`ctx.require`, `ctx.requireCustomer`, fine-grained). Customer portal users only hold `portal:*` (and `ai:*`) permissions and cannot be granted MSP permissions.
 
+Shared reference data is fenced for customer principals as well: `GET /config/lookups` answers a customer user with the portal subset only (`PORTAL_LOOKUP_OPTION_TYPES` in `packages/shared/src/constants.ts`: statuses, priorities, impacts, urgencies, closure codes and asset categories, labels only; settings under `platform.*` and `portal.*`; no teams, services, SLA policies, calendars or configuration item schemas), and the portal forms read what they need from `GET /portal/options` and `GET /portal/classification`, which are computed for the caller's organisation (covered services, its sites, the scope-annotated classification) and never list another customer's data. `POST /portal/tickets` refuses a service the organisation's contracts do not cover and a classification outside the served list (422), and applies the `portal.issue_form.*` required-field rules server-side, so a scripted client meets the same refusal as the form.
+
 ## Tenant isolation
 
 PostgreSQL row-level security with `FORCE ROW LEVEL SECURITY` on every customer-owned table; policies evaluated from per-transaction settings that default to "no customers" (fail closed). The runtime role is `NOSUPERUSER NOBYPASSRLS`. See `drizzle/sql/platform.sql`.

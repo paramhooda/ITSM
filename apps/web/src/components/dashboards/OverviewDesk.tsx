@@ -73,6 +73,13 @@ export function OpenByTypePanel({ desk, open, className }: { desk: Desk; open: T
         </Link>
         {desk.kpis.other > 0 && <span> · review the classification</span>}
       </div>
+      {/* Its sibling: tickets whose requester knew the area but not the category (the portal's Not sure); the same count the list reproduces with `areaOnly=true`. */}
+      <div className="mt-1 text-[12px] text-muted">
+        <Link to={ticketListPath({ ...open, areaOnly: true })} className="hover:text-default hover:underline underline-offset-2" data-testid="area-only-door">
+          <span className="tnum font-medium text-default">{fmtNumber(desk.kpis.areaOnly ?? 0)}</span> classified to an area only
+        </Link>
+        {(desk.kpis.areaOnly ?? 0) > 0 && <span> · pick the category</span>}
+      </div>
     </Panel>
   );
 }

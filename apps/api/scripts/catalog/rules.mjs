@@ -118,6 +118,99 @@ export const EXPECTED_ROOT_KEYS = [
 ];
 
 /**
+ * Customer-facing words for the portal issue form (`metadata.customerLabel`, editable
+ * on Option lists). The portal prints a category without its " Incident" suffix by
+ * rule; this table overrides the rule where the master's wording is the provider's
+ * (Managed Hosting, IIS, MPLS, Security SOC) rather than the customer's. Keyed by the
+ * root key and by the category key the generator produces; a key the masters no
+ * longer carry fails the generator. UK spelling, sentence case.
+ */
+export const CUSTOMER_LABELS = {
+  roots: {
+    aws_cloud: 'AWS cloud',
+    azure_cloud: 'Azure cloud',
+    backup_recovery: 'Backup & restore',
+    database: 'Databases',
+    dc_colocation: 'Data centre',
+    disaster_recovery: 'Disaster recovery',
+    end_user_computing: 'Computers, printers & applications',
+    managed_file_transfer: 'File transfer',
+    managed_hosting: 'Servers & hosting',
+    microsoft_365: 'Email & Microsoft 365',
+    monitoring_tooling: 'Monitoring alerts',
+    network: 'Network, Wi-Fi & VPN',
+    security_soc: 'Security',
+    vulnerability_management: 'Vulnerabilities & patching',
+  },
+  categories: {
+    microsoft_365__exchange_online_incident: 'Email (Exchange Online)',
+    microsoft_365__microsoft_teams_incident: 'Microsoft Teams',
+    microsoft_365__onedrive_incident: 'OneDrive',
+    microsoft_365__sharepoint_online_incident: 'SharePoint',
+    microsoft_365__microsoft_365_general_incident: 'Microsoft 365 (general)',
+    network__firewall_incident: 'Firewall',
+    network__vpn_incident: 'VPN',
+    network__internet_isp_incident: 'Internet / ISP line',
+    network__mpls_incident: 'MPLS links between sites',
+    network__sd_wan_incident: 'SD-WAN links',
+    network__switch_incident: 'Switches',
+    network__wireless_incident: 'Wi-Fi',
+    network__lan_incident: 'Office LAN',
+    network__wan_incident: 'WAN links',
+    network__dns_incident: 'DNS (name resolution)',
+    network__dhcp_incident: 'DHCP (IP addresses)',
+    managed_hosting__server_infrastructure_incident: 'Servers',
+    managed_hosting__virtualization_incident: 'Virtual machines',
+    managed_hosting__storage_incident: 'Storage',
+    managed_hosting__active_directory_incident: 'Active Directory & logins',
+    managed_hosting__dns_incident: 'DNS (name resolution)',
+    managed_hosting__dhcp_incident: 'DHCP (IP addresses)',
+    managed_hosting__iis_incident: 'Web server (Windows)',
+    managed_hosting__apache_web_server_incident: 'Web server (Linux)',
+    managed_hosting__rds_rdp_incident: 'Remote desktop',
+    backup_recovery__backup_incident: 'Backups',
+    backup_recovery__restore_incident: 'Restores',
+    backup_recovery__replication_incident: 'Replication',
+    backup_recovery__backup_infrastructure_incident: 'Backup systems',
+    disaster_recovery__disaster_recovery_incident: 'Disaster recovery',
+    database__database_incident: 'Databases',
+    vulnerability_management__vulnerability_management_incident: 'Vulnerabilities & patching',
+    security_soc__identity_access_security_incident: 'Suspicious logins & access',
+    security_soc__email_security_incident: 'Phishing & email security',
+    security_soc__endpoint_security_incident: 'Malware & endpoint security',
+    security_soc__security_monitoring_incident: 'Security alerts',
+    security_soc__security_incident_response: 'Security incident',
+    security_soc__security_log_management_incident: 'Security logs',
+    monitoring_tooling__monitoring_platform_incident: 'Monitoring platform',
+    monitoring_tooling__monitoring_agent_incident: 'Monitoring agents',
+    monitoring_tooling__alerting_incident: 'Alerts & notifications',
+    monitoring_tooling__dashboard_reporting_incident: 'Dashboards & reports',
+    monitoring_tooling__monitoring_integration_incident: 'Monitoring integrations',
+    dc_colocation__power_electrical_incident: 'Power',
+    dc_colocation__cooling_environmental_incident: 'Cooling & environment',
+    dc_colocation__rack_space_incident: 'Racks & space',
+    dc_colocation__connectivity_incident: 'Data centre connectivity',
+    dc_colocation__physical_security_access_incident: 'Physical access',
+    dc_colocation__datacenter_monitoring_incident: 'Data centre monitoring',
+    managed_file_transfer__file_transfer_incident: 'File transfers',
+    managed_file_transfer__trading_partner_connectivity_incident: 'Partner connections',
+    managed_file_transfer__protocol_connectivity_incident: 'SFTP / FTPS connections',
+    managed_file_transfer__job_workflow_incident: 'Transfer jobs & workflows',
+    managed_file_transfer__security_certificate_incident: 'Certificates & keys',
+    managed_file_transfer__mft_platform_incident: 'Transfer platform',
+    managed_file_transfer__data_processing_incident: 'File processing',
+    end_user_computing__desktop_laptop_incident: 'Desktop or laptop',
+    end_user_computing__user_authentication_incident: 'Passwords & sign-in',
+    end_user_computing__printer_peripheral_incident: 'Printers & peripherals',
+    end_user_computing__software_application_incident: 'Software & applications',
+    end_user_computing__endpoint_connectivity_incident: 'Device connectivity',
+    end_user_computing__endpoint_security_incident: 'Malware & endpoint security',
+    end_user_computing__mobile_device_incident: 'Mobile devices',
+    end_user_computing__workspace_user_experience_incident: 'Slow or unstable workstation',
+  },
+};
+
+/**
  * Q10 (owner: MSP & MSSP best practice, one active node per concept): the
  * Network copies of DNS and DHCP and the End User Computing copy of Endpoint
  * Security load inactive; their leaves load inactive with them. Inactive rows

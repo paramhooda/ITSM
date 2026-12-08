@@ -4,7 +4,7 @@ import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import { OPTION_SEEDS, PRIORITY_MATRIX, TEAM_SEEDS, CI_TYPE_SEEDS, RELATIONSHIP_TYPE_SEEDS, KB_CATEGORY_SEEDS } from './options';
 import { NOTIFICATION_TEMPLATE_SEEDS_ALL, NOTIFICATION_RULE_SEEDS } from './templates';
-import { applyOptionUpgrades, applyTicketUpgrades } from './upgrades';
+import { applyOptionUpgrades, applyCustomerLabelUpgrade, applyTicketUpgrades } from './upgrades';
 import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDefaults } from './catalog';
 import { once } from './catalog/stamps';
 import { applyCatalogKeysUpgrade, applyLegacyPoliciesUpgrade, seedCalendarsByKey, seedSlaPoliciesByKey, seedApprovalWorkflowsByKey, CUSTOMER_APPROVAL_DESCRIPTION } from './catalog/sla';
@@ -17,6 +17,8 @@ export async function seedDefaults(tx: Tx) {
   await seedOptions(tx);
   // Seed values that changed after an installation was first seeded (idempotent; an administrator's edits survive).
   await applyOptionUpgrades(tx);
+  // The portal's customer-facing words on the classification roots and catalogs of an installation seeded before they existed (stamped, once).
+  await applyCustomerLabelUpgrade(tx);
   // Legacy classification on an installation that predates the trees: AMC under its root, workplace items, unused rows off, referenced ones gathered (stamped, once).
   await applyClassificationUpgrades(tx);
   await seedPriorityMatrix(tx);
@@ -366,6 +368,18 @@ async function seedSystemSettings(tx: Tx) {
     'reports.narrative': { value: true, description: 'Let the assistant rephrase the insights and next steps of HTML and PDF reports when a provider is configured (the figures always come from the rules)' },
     'reports.print_rows': { value: 50, description: 'Rows printed per table in PDF documents of review packs (10-500); the Excel workbook always holds every row' },
     'portal.allow_self_registration': { value: false, description: 'Allow customer contacts to self-register in the portal' },
+    // The portal issue form (Report an issue): what the requester must give before the ticket is accepted; the API refuses the same things the form marks required.
+    'portal.issue_form.area_required': { value: true, description: 'Report an issue: the requester must say what it is about (an area of the classification tree, or Something else for the desk to classify)' },
+    'portal.issue_form.category_required': { value: false, description: 'Report an issue: the requester must also pick the category under the area (off: Not sure stores the area alone and triage proposes the category)' },
+    'portal.issue_form.details_required': { value: true, description: 'Report an issue: the requester must describe what happened (what they see, since when, what they tried)' },
+    'portal.issue_form.details_min_chars': { value: 10, description: 'Report an issue: the fewest characters the description must have when it is required (0 to 1000)' },
+    'portal.issue_form.impact_urgency_required': { value: true, description: 'Report an issue: who is affected and how urgent it is are both required, so the priority comes from the matrix instead of the default' },
+    'portal.issue_form.site_required': { value: 'multi', description: 'When the portal requires a site on a new ticket (issue and request): multi (only when the organisation has more than one active site), always, never' },
+    'portal.issue_form.device_required': { value: false, description: 'Report an issue: the requester must name the affected device or system from the inventory' },
+    'portal.issue_form.ask_affected_users': { value: true, description: 'Report an issue: ask how many people are affected when the impact is wider than one person (stored on the ticket as a custom field)' },
+    'portal.issue_form.ask_contact_phone': { value: true, description: 'Report an issue: ask for the best number to call, prefilled from the profile (stored on the ticket as a custom field)' },
+    'portal.issue_form.show_out_of_scope': { value: true, description: 'Report an issue: areas and categories a contract excludes stay in the list with a "not covered by your contract" note (off: they are hidden)' },
+    'portal.show_assigned_team': { value: true, description: 'Customers see the name of the team handling their ticket (on the ticket, the confirmation and the e-mail); off, the service name stands in for providers that keep team names private' },
     'security.password_min_length': { value: 10, description: 'Minimum password length' },
     'security.lockout_attempts': { value: 5, description: 'Failed logins before temporary lockout' },
     'security.lockout_minutes': { value: 15, description: 'Lockout duration in minutes' },

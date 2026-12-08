@@ -53,6 +53,8 @@ export interface NotifyExtra {
   purpose?: string | null;
   dueAt?: Date | null;
   approver?: string | null;
+  /** `ticket.created`: the ticket will wait for an approval the moment the notification is queued (the step starts right after), so the confirmation line says so. */
+  approvalRequired?: boolean;
 }
 
 const fmtDay = (d: Date | null | undefined) => (d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '');
@@ -199,14 +201,27 @@ export async function resolveRecipients(tx: Tx, ticket: TicketRow, flags: Recipi
   return { msp, portal };
 }
 
+const fmtWhen = (d: Date | null | undefined) => (d ? d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hour12: false }) + ' UTC' : '');
+
 async function templateData(tx: Tx, ticket: TicketRow, actorName: string, extra: NotifyExtra, portal: boolean) {
-  const ids = [ticket.statusId, ticket.priorityId].filter((x): x is string => !!x);
+  const ids = [ticket.statusId, ticket.priorityId, ticket.impactId, ticket.urgencyId].filter((x): x is string => !!x);
   const opts = ids.length ? await tx.select({ id: schema.configOptions.id, label: schema.configOptions.label }).from(schema.configOptions).where(inArray(schema.configOptions.id, ids)) : [];
   const label = (id: string | null) => opts.find((o) => o.id === id)?.label ?? '';
   const [customer] = await tx.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, ticket.customerId)).limit(1);
   const [service] = ticket.serviceId ? await tx.select({ name: schema.services.name }).from(schema.services).where(eq(schema.services.id, ticket.serviceId)).limit(1) : [];
   const [assignee] = ticket.assigneeId ? await tx.select({ name: schema.users.name }).from(schema.users).where(eq(schema.users.id, ticket.assigneeId)).limit(1) : [];
-  const [reopen] = await tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, 'tickets.reopen_window_days')).limit(1);
+  const [team] = ticket.assignedTeamId ? await tx.select({ name: schema.teams.name }).from(schema.teams).where(eq(schema.teams.id, ticket.assignedTeamId)).limit(1) : [];
+  const [contract] = ticket.contractId ? await tx.select({ name: schema.contracts.name }).from(schema.contracts).where(eq(schema.contracts.id, ticket.contractId)).limit(1) : [];
+  const settings = await tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, ['tickets.reopen_window_days', 'portal.show_assigned_team']));
+  const reopen = settings.find((s) => s.key === 'tickets.reopen_window_days');
+  const showTeamRow = settings.find((s) => s.key === 'portal.show_assigned_team');
+  const showTeam = !portal || !showTeamRow || (showTeamRow.value !== false && showTeamRow.value !== 'false');
+  // The clocks `applySlas` started (the creation notification is queued right after): the response and resolution due times and the policy they run on.
+  const clocks = await tx.select({ metric: schema.ticketSlas.metric, dueAt: schema.ticketSlas.dueAt, policyId: schema.ticketSlas.policyId }).from(schema.ticketSlas).where(eq(schema.ticketSlas.ticketId, ticket.id));
+  const clock = (metric: string) => clocks.find((c) => c.metric === metric)?.dueAt ?? null;
+  const policyId = clocks.find((c) => c.policyId)?.policyId ?? null;
+  const [policy] = policyId ? await tx.select({ name: schema.slaPolicies.name }).from(schema.slaPolicies).where(eq(schema.slaPolicies.id, policyId)).limit(1) : [];
+  const approvalPending = !!extra.approvalRequired || ticket.approvalStatus === 'pending';
   return {
     ticket: {
       id: ticket.id,
@@ -216,9 +231,19 @@ async function templateData(tx: Tx, ticket: TicketRow, actorName: string, extra:
       typeLabel: TYPE_LABEL[ticket.type],
       status: label(ticket.statusId),
       priority: label(ticket.priorityId),
+      impact: label(ticket.impactId),
+      urgency: label(ticket.urgencyId),
       customerName: customer?.name ?? '',
       service: service?.name ?? '',
       assignee: assignee?.name ?? '',
+      team: team?.name ?? '',
+      /** Who handles it, in the customer's words: the team under `portal.show_assigned_team`, else the service; the staff always read the team. */
+      handledBy: showTeam && team?.name ? team.name : service?.name ? `our ${service.name} team` : 'our service desk',
+      responseDue: fmtWhen(clock('response')),
+      resolutionDue: fmtWhen(clock('resolution')),
+      slaPolicy: policy?.name ?? '',
+      contractName: contract?.name ?? '',
+      approvalLine: approvalPending ? "Waiting for one of your organisation's approvers" : 'No approval needed',
       link: ticketLink(ticket.id, portal),
       description: ticket.description ?? '',
       resolutionNotes: ticket.resolutionNotes ?? '',

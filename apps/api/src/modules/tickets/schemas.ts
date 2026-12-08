@@ -287,6 +287,8 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   categoryId: uuid.optional(),
   /** Only tickets whose leaf is a catalog's `Other` (the taxonomy review loop). */
   other: boolQ,
+  /** Only tickets classified to an area alone (`category_id` names a classification root: the requester knew the area, not the catalog). */
+  areaOnly: boolQ,
   domain: csvOf(z.string().max(40)).optional(),
   scopeStatus: z.enum(SCOPE_STATUSES).optional(),
   slaState: csvOf(z.enum(SLA_STATES), 40).optional(),

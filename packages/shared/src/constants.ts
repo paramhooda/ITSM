@@ -197,6 +197,18 @@ export const OPTIONAL_PARENT_TYPES: readonly OptionType[] = ['ticket_category'];
  */
 export const HEAVY_OPTION_TYPES = ['ticket_subcategory'] as const;
 
+/**
+ * What `/config/lookups` serves a customer principal: the option lists the portal pages read (labels of the ticket
+ * vocabulary and the asset categories the portal inventory filters by) and the settings under these prefixes; never
+ * the teams, the services, the SLA policies, the calendars, the CI type schemas or any other setting. A portal page
+ * that needs more reads `/portal/options`; a further type is added here, never served ad hoc.
+ */
+export const PORTAL_LOOKUP_OPTION_TYPES = ['ticket_status', 'ticket_priority', 'ticket_impact', 'ticket_urgency', 'closure_code', 'asset_category'] as const;
+export const PORTAL_LOOKUP_SETTING_PREFIXES = ['platform.', 'portal.'] as const;
+/** `portal.issue_form.site_required`: ask for the site only when the organisation has more than one, always, or never (both portal paths). */
+export const PORTAL_SITE_REQUIRED_MODES = ['multi', 'always', 'never'] as const;
+export type PortalSiteRequiredMode = (typeof PORTAL_SITE_REQUIRED_MODES)[number];
+
 export const CHANGE_TYPES = ['standard', 'normal', 'emergency'] as const;
 export const LINK_TYPES = ['related', 'duplicate_of', 'caused_by', 'blocks', 'child_of', 'problem_of', 'change_for', 'resolved_by'] as const;
 export const ENTITLEMENT_UNITS = ['visits', 'hours', 'count', 'incidents'] as const;

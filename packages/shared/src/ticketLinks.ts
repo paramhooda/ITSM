@@ -49,6 +49,8 @@ export interface TicketListLink {
   isMajor?: boolean | null;
   /** Only tickets whose leaf is a catalog's `Other` (the taxonomy review loop: the Overview's count line and the list's "Classified as Other" chip). */
   other?: boolean | null;
+  /** Only tickets classified to an area alone (`category_id` is a classification root): the Overview's "Classified to area only" count and the "{root} (no category)" drill-down rows. */
+  areaOnly?: boolean | null;
   /** Period bounds as YYYY-MM-DD days (inclusive) or timestamps. */
   createdFrom?: string | null;
   createdTo?: string | null;
@@ -99,6 +101,7 @@ export function ticketListQuery(link: TicketListLink): string {
   if (link.knownError) put('knownError', 'true');
   if (link.isMajor) put('isMajor', 'true');
   if (link.other) put('other', 'true');
+  if (link.areaOnly) put('areaOnly', 'true');
   put('createdFrom', link.createdFrom);
   put('createdTo', link.createdTo);
   put('resolvedFrom', link.resolvedFrom);

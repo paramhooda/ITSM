@@ -114,11 +114,28 @@ export async function optionMap(tx: Tx, ids: (string | null | undefined)[]): Pro
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-/** Validates an option id belongs to the expected type (and is active). */
+/** Validates an option id belongs to the expected type and is active (a retired impact, urgency or code is refused even when a replayed or prefilled body still names it). */
 export async function requireOption(tx: Tx, type: string, id: string | null | undefined, label = type): Promise<OptionRow | null> {
   if (!id) return null;
   const opt = await optionById(tx, id);
   if (!opt || opt.type !== type) throw new ValidationError(`Invalid ${label.replace(/_/g, ' ')}`);
+  if (!opt.isActive) throw new ValidationError(`The ${label.replace(/_/g, ' ')} "${opt.label}" is no longer active`);
+  return opt;
+}
+
+/**
+ * The classification a ticket stores in `category_id`: an active `ticket_category`, or,
+ * with `allowRoot`, an active `ticket_service_area` as well (a requester who knows the
+ * area but not the catalog: the scope engine, the path label, the routing rules and
+ * the dashboards all accept a root there; a root never counts as classified for the
+ * rules that need a category).
+ */
+export async function requireClassification(tx: Tx, id: string | null | undefined, opts: { allowRoot?: boolean; label?: string } = {}): Promise<OptionRow | null> {
+  if (!id) return null;
+  const label = opts.label ?? 'category';
+  const opt = await optionById(tx, id);
+  if (!opt || (opt.type !== 'ticket_category' && !(opts.allowRoot && opt.type === 'ticket_service_area'))) throw new ValidationError(`Invalid ${label}`);
+  if (!opt.isActive) throw new ValidationError(`The ${label} "${opt.label}" is no longer active`);
   return opt;
 }
 

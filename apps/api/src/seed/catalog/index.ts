@@ -55,13 +55,13 @@ import { logger } from '@/core/logger';
 import { seedTree, type OptionIds } from './tree';
 import { applyLegacyCategoryUpgrade, applyLegacyTemplateUpgrade, applyIntegrationDefaultsUpgrade } from './legacy';
 import { CATALOG_REPORT, CLASSIFICATION_ROWS } from './rows';
-import { seedAssignmentRules, ASSIGNMENT_RULE_SPECS } from './routing';
+import { seedAssignmentRules, upgradeAssignmentRuleRoots, ASSIGNMENT_RULE_SPECS } from './routing';
 import { seedRequestItems } from './items';
 import { seedChangeTemplates } from './templates';
 
 export { CATALOG_REPORT, CLASSIFICATION_ROWS };
 export { REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, seedRequestItems, type RequestItemRow, type RequestFormField } from './items';
-export { TEAMS_MAP, ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_STAMP } from './routing';
+export { TEAMS_MAP, ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, seedAssignmentRules, assignmentRulesSeeded, addRootsToSeededRules, upgradeAssignmentRuleRoots, ASSIGNMENT_RULES_STAMP, ASSIGNMENT_RULES_ROOTS_STAMP } from './routing';
 export { CHANGE_TEMPLATE_ROWS, CHANGE_TEMPLATE_KEYS, CHANGE_TEMPLATE_JUSTIFICATION, DESTRUCTIVE_LOW_RISK_KEYS, READY_TO_ACTIVATE_KEYS, seedChangeTemplates, type ChangeTemplateRow } from './templates';
 
 export interface ClassificationCounts {
@@ -109,6 +109,9 @@ export async function applyClassificationUpgrades(tx: Tx) {
 export async function seedCatalogDefaults(tx: Tx): Promise<void> {
   const rules = await seedAssignmentRules(tx);
   logger.info({ rules: rules.total, seeded: rules.applied }, `catalog defaults: ${ASSIGNMENT_RULE_SPECS.length} assignment rules (${rules.applied ? 'seeded once' : 'already seeded'})`);
+  // The root rules name their root (stamp assignment_rules_v2): an installation whose rules predate it gets the root added once; a fresh seed finds nothing to change.
+  const roots = await upgradeAssignmentRuleRoots(tx);
+  if (roots.applied) logger.info({ updated: roots.updated }, `catalog defaults: root rules name their service area (${roots.updated} rule${roots.updated === 1 ? '' : 's'} updated)`);
   const items = await seedRequestItems(tx);
   logger.info(
     { items: items.total, inserted: items.inserted, tombstoned: items.tombstoned, withoutApproval: items.withoutApproval.length },

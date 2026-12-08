@@ -73,7 +73,7 @@ const ASSIGNEE_VIEWS = [
 ];
 const DOMAIN_LABELS: Record<string, string> = { general: 'General', noc: 'NOC', soc: 'SOC', amc: 'AMC', service_desk: 'Service desk' };
 /** Every filter the page owns; sort/order/page live beside them in the URL but are not filters. */
-const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other'];
+const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly'];
 /** Who an open ticket waits on (`pending_waiting_on`): one word with the dashboards' "Awaiting customer" and the portal's "Waiting on you" (`customer`); the other parties are the desk's own pills. */
 const WAITING_ON_OPTIONS: { value: WaitingOn; label: string; dot: string }[] = [
   { value: 'customer', label: 'Customer', dot: 'amber' },
@@ -415,6 +415,8 @@ export default function TicketListPage() {
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
       // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback): the toggle under More, the Overview's count line and the assistant all arrive here.
       case 'other': return state.other === 'true' && addApplied('other', 'Classified as Other');
+      // Tickets classified to a service area alone (the portal's Not sure): the Overview's sibling door and the toggle under More land here.
+      case 'areaOnly': return state.areaOnly === 'true' && addApplied('areaOnly', 'Classified to area only');
       case 'changeType': return state.changeType && addApplied('changeType', `Change type: ${CHANGE_TYPE_OPTIONS.find((o) => o.value === state.changeType)?.label ?? state.changeType}`);
       case 'riskLevel': return state.riskLevel && addApplied('riskLevel', `Risk: ${RISK_LEVEL_OPTIONS.find((o) => o.value === state.riskLevel)?.label ?? state.riskLevel}`);
       case 'scheduledFrom':
@@ -524,6 +526,12 @@ export default function TicketListPage() {
           hint="Tickets whose incident type is a catalog's Other: nothing in the tree matched, so the classification wants a review"
           checked={state.other === 'true'}
           onChange={(v) => set({ other: v ? 'true' : undefined })}
+        />
+        <FilterToggle
+          label="Classified to area only"
+          hint="Tickets whose requester knew the service area but not the category: the category is still to be picked"
+          checked={state.areaOnly === 'true'}
+          onChange={(v) => set({ areaOnly: v ? 'true' : undefined })}
         />
       </FilterGroup>
       {applied.length > 0 && (

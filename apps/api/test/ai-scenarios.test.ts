@@ -310,7 +310,8 @@ describe('skills, one scripted conversation each', () => {
   });
 
   it('self-service: the portal user sees only self-service tools, and a ticket lands on their own organisation whatever the model says', async () => {
-    const fake = new Scripted().script(tool('create_ticket', { customer: 'Somebody Else', type: 'incident', title: `Printer down ${S}`, description: 'The office printer is offline' }), say('I will raise it. Shall I proceed?'));
+    // The portal path meets the issue form's rules: the area, what happened, who is affected and how urgent travel with the proposal.
+    const fake = new Scripted().script(tool('create_ticket', { customer: 'Somebody Else', type: 'incident', title: `Printer down ${S}`, description: 'The office printer is offline since this morning', category: 'Printers & peripherals', impact: 'low', urgency: 'low' }), say('I will raise it. Shall I proceed?'));
     ai.setProviderForTests(fake);
     const res = await asPortal((ctx) => ai.chat(ctx, { message: `raise a ticket: printer down ${S}`, skill: 'selfservice' }));
     const names = toolNames(fake.seen[0]!);

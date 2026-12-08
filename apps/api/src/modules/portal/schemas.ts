@@ -67,6 +67,15 @@ export type TicketListQuery = z.infer<typeof ticketListQuery>;
 export const portalTicketStatsQuery = ticketListQuery.omit({ page: true, pageSize: true, sort: true, order: true });
 export type PortalTicketStatsQuery = z.infer<typeof portalTicketStatsQuery>;
 
+/**
+ * `POST /portal/tickets`. Every field stays optional in the schema: which ones an
+ * incident needs is decided at runtime by the `portal.issue_form.*` settings
+ * (`createPortalTicket` refuses with `{ missing }`), so an administrator's change
+ * applies without a deployment. `categoryId` is a root or a category of the list
+ * `GET /portal/classification` serves (a root alone when the requester is not sure
+ * of the category); `areaOther` with no `categoryId` is "Something else" (the desk
+ * classifies). `affectedUsers` and `contactPhone` land in the ticket's custom fields.
+ */
 export const createTicketBody = z.object({
   type: z.enum(['incident', 'request']),
   title: z.string().trim().min(3).max(300),
@@ -75,12 +84,41 @@ export const createTicketBody = z.object({
   serviceId: nullableUuid,
   catalogItemId: nullableUuid,
   formData: z.record(z.string(), z.unknown()).optional(),
+  categoryId: nullableUuid,
+  areaOther: z.boolean().optional(),
+  impactId: nullableUuid,
+  urgencyId: nullableUuid,
+  ciId: nullableUuid,
+  assetId: nullableUuid,
+  affectedUsers: z.number().int().min(1).max(100000).nullable().optional(),
+  contactPhone: z.string().trim().max(50).nullable().optional(),
+});
+export type CreateTicketBody = z.infer<typeof createTicketBody>;
+
+/** `GET /portal/classification`: the customer-safe areas and categories for one ticket type (incidents for now). */
+export const classificationQuery = previewQuery.extend({ type: z.enum(['incident']).default('incident') });
+export type ClassificationQuery = z.infer<typeof classificationQuery>;
+
+/**
+ * `POST /portal/tickets/preview`: what the issue form shows before submitting (the
+ * priority from the matrix, the scope, the contract and its targets in words, the
+ * team) and which required fields are still missing. Every field is optional: the
+ * form calls it as the requester picks; the summary and the details travel only so
+ * the missing line (and the assistant's preview) can name them.
+ */
+export const previewBody = z.object({
+  title: z.string().trim().max(300).nullable().optional(),
+  description: z.string().max(50000).nullable().optional(),
+  siteId: nullableUuid,
+  serviceId: nullableUuid,
+  categoryId: nullableUuid,
+  areaOther: z.boolean().optional(),
   impactId: nullableUuid,
   urgencyId: nullableUuid,
   ciId: nullableUuid,
   assetId: nullableUuid,
 });
-export type CreateTicketBody = z.infer<typeof createTicketBody>;
+export type PreviewBody = z.infer<typeof previewBody>;
 
 export const commentBody = z.object({ body: z.string().trim().min(1).max(50000) });
 export const reopenBody = z.object({ reason: z.string().trim().min(1).max(20000) });

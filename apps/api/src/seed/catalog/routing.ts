@@ -14,12 +14,21 @@ import teamsMapJson from './data/teams-map.json';
  * changes follow seeded assignment rules, one per classification root, with the
  * overrides the operating model needs sorted before their root rule:
  *
- *   Incidents · <root>                        ticketTypes incident, problem; categoryIds = the root's catalogs   15 rules
+ *   Incidents · <root>                        ticketTypes incident, problem; categoryIds = the root and its catalogs   15 rules
  *   Incidents · Network › Firewall, VPN       -> Network Security & Firewall                                       2 overrides
  *   Incidents · Managed Hosting › Storage     -> Storage, Backup & DR
  *   Changes · Commercial-first activities     subcategoryIds = the 28 commercial_first change activities -> Service Desk (Q24)
  *   Changes · Network › Firewall, IDS & DDoS  -> Network Security & Firewall
- *   Changes · <main>                          ticketTypes change; categoryIds = the main's subs                    19 rules
+ *   Changes · <main>                          ticketTypes change; categoryIds = the main and its subs                19 rules
+ *
+ * A root rule names the root itself beside its catalogs, so a ticket classified
+ * to the area alone (the portal's *Not sure*: the root in `category_id`) routes
+ * with the catalogs under it instead of falling through to the contract team or
+ * the service-desk fallback (`evaluateAssignment` matches a rule's `categoryIds`
+ * against the ticket's classification and its ancestors). Rules seeded before
+ * the root was named get it through the stamped upgrade `assignment_rules_v2`,
+ * which touches only a root rule whose categories are still exactly the seeded
+ * catalog set (a rule an administrator re-scoped is left alone).
  *
  * Rules are named by scope only: the team is a column on the Assignment rules
  * page, so a re-routed rule's name never lies. They are seeded once, under the
@@ -50,7 +59,8 @@ export const TEAMS_MAP = teamsMapJson as unknown as TeamsMapFile;
 export interface AssignmentRuleSpec {
   name: string;
   teamKey: string;
-  conditions: { ticketTypes: string[]; categoryKeys?: string[]; subcategoryKeys?: string[] };
+  /** `rootKey`: the service area or change main a root rule covers; seeded into `categoryIds` beside `categoryKeys`. */
+  conditions: { ticketTypes: string[]; rootKey?: string; categoryKeys?: string[]; subcategoryKeys?: string[] };
 }
 
 const TEAM_KEYS = new Set(TEAM_SEEDS.map((t) => t.key));
@@ -103,7 +113,7 @@ function buildSpecs(): AssignmentRuleSpec[] {
     for (const o of TEAMS_MAP.incidentOverrides.filter((x) => x.root === root)) {
       specs.push({ name: `Incidents · ${label} › ${o.label}`, teamKey: team(o.team, `incident override ${o.label}`), conditions: { ticketTypes: ['incident', 'problem'], categoryKeys: categories(o.categories, `incident override ${o.label}`) } });
     }
-    specs.push({ name: `Incidents · ${label}`, teamKey: team(teamKey, `incident root ${root}`), conditions: { ticketTypes: ['incident', 'problem'], categoryKeys: categoriesUnder(root, ['incident', 'problem']) } });
+    specs.push({ name: `Incidents · ${label}`, teamKey: team(teamKey, `incident root ${root}`), conditions: { ticketTypes: ['incident', 'problem'], rootKey: root, categoryKeys: categoriesUnder(root, ['incident', 'problem']) } });
   }
   // Changes: the commercial-first rule crosses every main, so it leads; then each main with its overrides first.
   if (!COMMERCIAL_FIRST_LEAF_KEYS.length) fail('no change activity is marked commercial_first');
@@ -113,7 +123,7 @@ function buildSpecs(): AssignmentRuleSpec[] {
     for (const o of TEAMS_MAP.changeOverrides.filter((x) => x.root === main)) {
       specs.push({ name: `Changes · ${label} › ${o.label}`, teamKey: team(o.team, `change override ${o.label}`), conditions: { ticketTypes: ['change'], categoryKeys: categories(o.categories, `change override ${o.label}`) } });
     }
-    specs.push({ name: `Changes · ${label}`, teamKey: team(teamKey, `change main ${main}`), conditions: { ticketTypes: ['change'], categoryKeys: categoriesUnder(main, ['change']) } });
+    specs.push({ name: `Changes · ${label}`, teamKey: team(teamKey, `change main ${main}`), conditions: { ticketTypes: ['change'], rootKey: main, categoryKeys: categoriesUnder(main, ['change']) } });
   }
   for (const o of [...TEAMS_MAP.incidentOverrides, ...TEAMS_MAP.changeOverrides]) if (!ROOT_LABELS.has(o.root)) fail(`override ${o.label} names root ${o.root}, which is not in the trees`);
   for (const t of Object.values(TEAMS_MAP.groups)) team(t, 'the assignment-group map');
@@ -124,6 +134,8 @@ function buildSpecs(): AssignmentRuleSpec[] {
 export const ASSIGNMENT_RULE_SPECS: AssignmentRuleSpec[] = buildSpecs();
 
 export const ASSIGNMENT_RULES_STAMP = 'assignment_rules_v1';
+/** The root rules name their root beside the catalogs (a root-only ticket routes with the area). */
+export const ASSIGNMENT_RULES_ROOTS_STAMP = 'assignment_rules_v2';
 
 async function idsByKey(tx: Tx, type: string, keys: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
@@ -144,22 +156,79 @@ async function idsByKey(tx: Tx, type: string, keys: string[]): Promise<Map<strin
 export async function seedAssignmentRules(tx: Tx): Promise<{ applied: boolean; total: number }> {
   const { applied } = await once(tx, ASSIGNMENT_RULES_STAMP, async () => {
     const teams = new Map((await tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams).where(inArray(schema.teams.key, [...TEAM_KEYS]))).map((t) => [t.key, t.id]));
-    const categoryIds = await idsByKey(tx, 'ticket_category', [...new Set(ASSIGNMENT_RULE_SPECS.flatMap((s) => s.conditions.categoryKeys ?? []))]);
-    const leafIds = await idsByKey(tx, 'ticket_subcategory', [...new Set(ASSIGNMENT_RULE_SPECS.flatMap((s) => s.conditions.subcategoryKeys ?? []))]);
-    const resolve = (map: Map<string, string>, keys: string[], type: string, rule: string) => keys.map((k) => map.get(k) ?? fail(`rule "${rule}" names ${type} ${k}, which is not seeded`));
+    const ids = await specIds(tx);
     const [{ max }] = await tx.select({ max: sql<number>`coalesce(max(${schema.assignmentRules.sortOrder}), 0)::int` }).from(schema.assignmentRules);
     let order = Number(max ?? 0);
     for (const spec of ASSIGNMENT_RULE_SPECS) {
       const teamId = teams.get(spec.teamKey) ?? fail(`rule "${spec.name}" names team ${spec.teamKey}, which is not seeded`);
       order += 10;
       const conditions: Record<string, unknown> = { ticketTypes: spec.conditions.ticketTypes };
-      if (spec.conditions.categoryKeys) conditions.categoryIds = resolve(categoryIds, spec.conditions.categoryKeys, 'category', spec.name);
-      if (spec.conditions.subcategoryKeys) conditions.subcategoryIds = resolve(leafIds, spec.conditions.subcategoryKeys, 'leaf', spec.name);
+      const categoryIds = ruleCategoryIds(spec, ids);
+      if (categoryIds) conditions.categoryIds = categoryIds;
+      if (spec.conditions.subcategoryKeys) conditions.subcategoryIds = ids.resolve(ids.leaves, spec.conditions.subcategoryKeys, 'leaf', spec.name);
       await tx.insert(schema.assignmentRules).values({ name: spec.name, sortOrder: order, conditions, teamId, strategy: 'team', isActive: true });
     }
     return { rules: ASSIGNMENT_RULE_SPECS.length };
   });
   return { applied, total: ASSIGNMENT_RULE_SPECS.length };
+}
+
+interface SpecIds {
+  roots: Map<string, string>;
+  categories: Map<string, string>;
+  leaves: Map<string, string>;
+  resolve: (map: Map<string, string>, keys: string[], type: string, rule: string) => string[];
+}
+
+/** The ids every spec's keys resolve to (roots, categories, leaves), failing on a key the trees did not seed. */
+async function specIds(tx: Tx): Promise<SpecIds> {
+  const roots = await idsByKey(tx, 'ticket_service_area', [...new Set(ASSIGNMENT_RULE_SPECS.flatMap((s) => (s.conditions.rootKey ? [s.conditions.rootKey] : [])))]);
+  const categories = await idsByKey(tx, 'ticket_category', [...new Set(ASSIGNMENT_RULE_SPECS.flatMap((s) => s.conditions.categoryKeys ?? []))]);
+  const leaves = await idsByKey(tx, 'ticket_subcategory', [...new Set(ASSIGNMENT_RULE_SPECS.flatMap((s) => s.conditions.subcategoryKeys ?? []))]);
+  const resolve = (map: Map<string, string>, keys: string[], type: string, rule: string) => keys.map((k) => map.get(k) ?? fail(`rule "${rule}" names ${type} ${k}, which is not seeded`));
+  return { roots, categories, leaves, resolve };
+}
+
+/** A spec's `categoryIds` condition: the root first (when the rule covers one), then its catalogs; undefined for a rule on leaves alone. */
+function ruleCategoryIds(spec: AssignmentRuleSpec, ids: SpecIds): string[] | undefined {
+  if (!spec.conditions.rootKey && !spec.conditions.categoryKeys) return undefined;
+  const root = spec.conditions.rootKey ? ids.resolve(ids.roots, [spec.conditions.rootKey], 'root', spec.name) : [];
+  return [...root, ...(spec.conditions.categoryKeys ? ids.resolve(ids.categories, spec.conditions.categoryKeys, 'category', spec.name) : [])];
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && new Set(a).size === a.length && b.every((x) => a.includes(x));
+
+/**
+ * Adds the root id to every seeded root rule that still names exactly the seeded
+ * catalog set (whatever its name, team or order now: those are the administrator's
+ * to change); a rule whose categories were re-scoped is left as it stands. Returns
+ * the number of rules changed. On a fresh database the rules are seeded with the
+ * root already named, so this finds nothing to do.
+ */
+export async function addRootsToSeededRules(tx: Tx): Promise<number> {
+  const ids = await specIds(tx);
+  const rules = await tx.select({ id: schema.assignmentRules.id, conditions: schema.assignmentRules.conditions }).from(schema.assignmentRules);
+  let updated = 0;
+  for (const spec of ASSIGNMENT_RULE_SPECS) {
+    if (!spec.conditions.rootKey || !spec.conditions.categoryKeys) continue;
+    const rootId = ids.resolve(ids.roots, [spec.conditions.rootKey], 'root', spec.name)[0]!;
+    const catalogs = ids.resolve(ids.categories, spec.conditions.categoryKeys, 'category', spec.name);
+    for (const rule of rules) {
+      const c = (rule.conditions ?? {}) as { ticketTypes?: unknown; categoryIds?: unknown };
+      const types = Array.isArray(c.ticketTypes) ? c.ticketTypes.map(String) : [];
+      const cats = Array.isArray(c.categoryIds) ? c.categoryIds.map(String) : [];
+      if (!sameSet(types, spec.conditions.ticketTypes) || !sameSet(cats, catalogs)) continue;
+      await tx.update(schema.assignmentRules).set({ conditions: { ...(rule.conditions as Record<string, unknown>), categoryIds: [rootId, ...cats] } }).where(eq(schema.assignmentRules.id, rule.id));
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+/** The stamped upgrade `assignment_rules_v2`: runs `addRootsToSeededRules` once per installation (after the rules themselves are seeded). */
+export async function upgradeAssignmentRuleRoots(tx: Tx): Promise<{ applied: boolean; updated: number }> {
+  const { applied, detail } = await once(tx, ASSIGNMENT_RULES_ROOTS_STAMP, async () => ({ updated: await addRootsToSeededRules(tx) }));
+  return { applied, updated: Number(detail?.updated ?? 0) };
 }
 
 /** Whether the routing rules were seeded on this installation (the log line and the tests read it). */

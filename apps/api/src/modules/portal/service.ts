@@ -1,10 +1,10 @@
 import { eq, and, or, inArray, asc, desc, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Permission } from '@itsm/shared';
-import { schema } from '@/db/client';
+import { schema, type Tx } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
-import { createTicket, customerPendingView, getTicket, reopenTicket } from '@/modules/tickets/service';
+import { assertCustomerEntities, createTicket, customerPendingView, getTicket, reopenTicket } from '@/modules/tickets/service';
 import { countTickets, listTickets, ticketStats, TILE_KEYS } from '@/modules/tickets/list';
 import type { StatsQuery } from '@/modules/tickets/schemas';
 import { addComment, timeline } from '@/modules/tickets/activity';
@@ -16,6 +16,8 @@ import { listItems as listCatalogItems, effectiveFormSchema } from '@/modules/ca
 import { listAttachments } from '@/modules/attachments/service';
 import { customerEntitlements } from '@/modules/contracts/entitlements';
 import { customerScope, selectContractForTicket } from '@/modules/contracts/scope';
+import { classifyScope, contractForTicket } from '@/modules/tickets/scope';
+import { assignmentPreview } from '@/modules/tickets/assignment';
 import { selectPolicy, resolveCalendar } from '@/modules/sla/select';
 import { fulfilmentClassColumns, fulfilmentClassOf, fulfilmentMinutes, type FulfilmentClass } from '@/modules/sla/engine';
 import { workingDayMinutes, formatTarget, fulfilmentWords } from '@/lib/calendar';
@@ -37,7 +39,9 @@ import { plannedChangeBuckets, upcomingVisitCond, upcomingOccurrenceCond, visitW
 import type { PortalKnownError } from '@/modules/known-errors/service';
 import { surveyRowFor, surveyView } from '@/modules/surveys/service';
 import { effectivePolicy, voluntaryRatingOpen } from '@/modules/surveys/policy';
-import { APPROVER_ROLE_KEY, PORTAL_ROLE_KEYS, type AcknowledgeBody, type AssetListQuery, type CiListQuery, type CreateTicketBody, type CreateUserBody, type PlannedChangesQuery, type PortalInstallationQuery, type PortalLicenceQuery, type PortalRoleKey, type PortalTicketStatsQuery, type TicketListQuery, type UpdateUserBody, type UserListQuery } from './schemas';
+import { APPROVER_ROLE_KEY, PORTAL_ROLE_KEYS, type AcknowledgeBody, type AssetListQuery, type CiListQuery, type ClassificationQuery, type CreateTicketBody, type CreateUserBody, type PlannedChangesQuery, type PortalInstallationQuery, type PortalLicenceQuery, type PortalRoleKey, type PortalTicketStatsQuery, type PreviewBody, type TicketListQuery, type UpdateUserBody, type UserListQuery } from './schemas';
+import { assertPortalCategory, customerPathLabels, portalClassification, type PortalCoverage } from './classification';
+import { SHOW_ASSIGNED_TEAM_KEY, issueFormMissing, issueFormSettingsAsRows, loadIssueFormSettings, missingWords, siteRequiredFor } from './issue-form';
 
 /**
  * Customer portal: a thin, customer-safe facade over the module services.
@@ -290,10 +294,12 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     open: undefined,
     knownError: undefined,
     other: undefined,
+    areaOnly: undefined,
   });
   const requesterNames = await userNamesOnly(ctx, res.items.map((r) => r.requesterUserId));
   const statusOf = await portalStatusOf(ctx);
-  const items = res.items.map((r) => ({
+  const [paths, showTeam] = [await customerPathLabels(ctx.tx, res.items), await showAssignedTeam(ctx.tx)];
+  const items = res.items.map((r, i) => ({
     id: r.id,
     number: r.number,
     type: r.type,
@@ -305,13 +311,13 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     siteName: r.siteName,
     serviceName: r.serviceName,
     categoryLabel: r.categoryLabel,
-    /** "Root › Category": the badge reads the whole path, so "Firewall Incident" never appears without its area. */
-    pathLabel: r.pathLabel,
+    /** "Area › Category" in the customer's words (the same helper as the issue form and the ticket page), so "Firewall Incident" never appears without its area. */
+    pathLabel: paths[i] ?? null,
     requesterUserId: r.requesterUserId,
     requesterName: r.requesterUserId ? requesterNames.get(r.requesterUserId) ?? null : null,
     isMine: r.requesterUserId === ctx.user.id,
     assigneeName: firstName(r.assigneeName),
-    teamName: r.teamName,
+    teamName: showTeam ? r.teamName : null,
     approvalStatus: r.approvalStatus,
     // One word for what waits on the organisation (a reply or an approval); the party in the customer's vocabulary, never an internal hold.
     awaitingCustomer: r.waitingOn === 'customer',
@@ -388,6 +394,8 @@ export async function getPortalTicket(ctx: Ctx, id: string, requested?: string |
   const policy = await effectivePolicy(ctx.tx, { customerId: t.customerId, contractId: t.contractId });
   const survey = await surveyView(ctx, await surveyRowFor(ctx.tx, t.id));
   const scopeContract = t.scopeContract ?? (t.contract ? { id: t.contract.id, number: t.contract.number, name: t.contract.name } : null);
+  const [customerPath] = await customerPathLabels(ctx.tx, [{ categoryId: raw.categoryId, subcategoryId: raw.subcategoryId }]);
+  const showTeam = await showAssignedTeam(ctx.tx);
   // The item's form, or the implicit Details field a form-less item asks; values outside the schema (an item whose form changed since) keep their keys as labels.
   const formSchema = t.catalogItem ? (effectiveFormSchema(t.catalogItem.formSchema) as { key: string; label?: string; type?: string }[]) : [];
   const form = t.catalogItem
@@ -410,14 +418,19 @@ export async function getPortalTicket(ctx: Ctx, id: string, requested?: string |
     impact: t.impact,
     urgency: t.urgency,
     category: t.category,
-    pathLabel: t.pathLabel,
+    /** The classification in the customer's words ("Network, Wi-Fi & VPN › VPN"), as the form and the list print it; the area alone when the requester was not sure of the category. */
+    pathLabel: customerPath ?? null,
+    /** True when the ticket is classified to its area only (the desk or triage still picks the category). */
+    areaOnly: !!t.category && t.root?.id === t.category.id,
     site: t.site,
     service: t.service,
     requester: t.requester ? { id: t.requester.id, name: t.requester.name } : null,
     requesterContact: t.requesterContact ? { name: t.requesterContact.name } : null,
     isMine: t.requesterUserId === ctx.user.id,
     assignee: t.assignee ? { name: t.assignee.name, firstName: firstName(t.assignee.name) } : null,
-    team: t.team ? { id: t.team.id, name: t.team.name } : null,
+    team: showTeam && t.team ? { id: t.team.id, name: t.team.name } : null,
+    /** "Handled by …" on the confirmation: the team by name under `portal.show_assigned_team`, else the service (never the engineer until assigned). */
+    handledBy: handledByLabel(showTeam ? t.team?.name ?? null : null, t.service?.name ?? null),
     catalogItem: t.catalogItem ? { id: t.catalogItem.id, name: t.catalogItem.name } : null,
     form,
     cis: t.cis.map((c) => ({ id: c.id, name: c.name, hostname: c.hostname, ipAddress: c.ipAddress, role: c.role })),
@@ -484,16 +497,85 @@ async function portalKnownErrorOf(ctx: Ctx, t: { type: string; knownError: { lin
   }
 }
 
+const PORTAL_CUSTOM_FIELD_KEYS = { affectedUsers: 'affectedUsers', contactPhone: 'contactPhone', areaOther: 'areaOther' } as const;
+
+/** `portal.show_assigned_team`: customers see the handling team by name (the shipped default); off, the service stands in. */
+export async function showAssignedTeam(tx: Tx): Promise<boolean> {
+  const [row] = await tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, SHOW_ASSIGNED_TEAM_KEY)).limit(1);
+  return row ? row.value !== false && row.value !== 'false' : true;
+}
+
+const handledByLabel = (teamName: string | null, serviceName: string | null) => teamName ?? (serviceName ? `our ${serviceName} team` : 'our service desk');
+
+const activeSiteCount = async (tx: Tx, customerId: string) => {
+  const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(schema.sites).where(and(eq(schema.sites.customerId, customerId), eq(schema.sites.isActive, true)));
+  return row?.count ?? 0;
+};
+
+/** The services the organisation's covering contracts name (id → name): the fence on `serviceId` and the issue form's Service select. */
+const coveredServicesOf = (coverage: PortalCoverage) => {
+  const out = new Map<string, string>();
+  for (const c of coverage) for (const s of c.services) if (!out.has(s.serviceId)) out.set(s.serviceId, s.serviceName);
+  return out;
+};
+
+/**
+ * The fence on a portal `serviceId`: one of the covered services, or (on the request
+ * path) the item's own service, which `createTicket` would take anyway. A foreign or
+ * unknown id is refused as a 422 instead of an out-of-scope ticket or a database error.
+ */
+async function assertCoveredService(tx: Tx, covered: Map<string, string>, serviceId: string | null | undefined, catalogItemId?: string | null) {
+  if (!serviceId || covered.has(serviceId)) return;
+  if (catalogItemId) {
+    const [item] = await tx.select({ serviceId: schema.catalogItems.serviceId }).from(schema.catalogItems).where(eq(schema.catalogItems.id, catalogItemId)).limit(1);
+    if (item?.serviceId === serviceId) return;
+  }
+  throw new ValidationError('Service not covered by your contracts', { field: 'serviceId' });
+}
+
+/**
+ * The form's rules applied on the server, so a stale or scripted client cannot skip
+ * them: for an incident the area (or Something else), the details, who is affected
+ * and how urgent per `portal.issue_form.*`, the site when the organisation has
+ * several, the category and the device when the settings say so; the chosen area or
+ * category must be one of the list the organisation is served; the service one of the
+ * covered services. The refusal names the missing fields in the customer's words
+ * (`details.missing`), the same words the form prints under Submit. The request
+ * path meets the site rule and the service fence only; its form is the item's.
+ */
 export async function createPortalTicket(ctx: Ctx, input: CreateTicketBody) {
   const scope = resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  const cid = scope.customerId;
   if (input.type === 'request' && !input.catalogItemId && !input.title) throw new ValidationError('Pick a request type or give the request a title');
+  const [settings, siteCount, coverage] = [await loadIssueFormSettings(ctx.tx), await activeSiteCount(ctx.tx, cid), await customerScope(ctx, cid)];
+  const covered = coveredServicesOf(coverage);
+  let categoryId: string | null = null;
+  const customFields: Record<string, unknown> = {};
+  if (input.type === 'incident') {
+    const node = input.categoryId ? await assertPortalCategory(ctx, cid, input.categoryId, { settings, coverage }) : null;
+    const areaOther = !node && !!input.areaOther;
+    const missing = issueFormMissing({ ...input, categoryIsRoot: node?.isRoot ?? false, areaOther }, settings, siteCount);
+    if (missing.length) {
+      const words = missingWords(missing);
+      throw new ValidationError(`Required fields missing: ${words.join(', ')}`, { missing: words, fields: missing });
+    }
+    categoryId = node?.id ?? null;
+    if (areaOther) customFields[PORTAL_CUSTOM_FIELD_KEYS.areaOther] = true;
+    if (settings.askAffectedUsers && input.affectedUsers) customFields[PORTAL_CUSTOM_FIELD_KEYS.affectedUsers] = input.affectedUsers;
+    if (settings.askContactPhone && input.contactPhone?.trim()) customFields[PORTAL_CUSTOM_FIELD_KEYS.contactPhone] = input.contactPhone.trim();
+  } else if (siteRequiredFor(settings, siteCount) && !input.siteId) {
+    const words = missingWords(['site']);
+    throw new ValidationError(`Required fields missing: ${words.join(', ')}`, { missing: words, fields: ['site'] });
+  }
+  await assertCoveredService(ctx.tx, covered, input.serviceId, input.type === 'request' ? input.catalogItemId : null);
   const ticket = await createTicket(ctx, {
     type: input.type,
-    customerId: scope.customerId,
+    customerId: cid,
     siteId: input.siteId ?? null,
     serviceId: input.serviceId ?? null,
     title: input.title,
     description: input.description ?? null,
+    categoryId,
     impactId: input.impactId ?? null,
     urgencyId: input.urgencyId ?? null,
     catalogItemId: input.type === 'request' ? (input.catalogItemId ?? null) : null,
@@ -502,9 +584,107 @@ export async function createPortalTicket(ctx: Ctx, input: CreateTicketBody) {
     ciIds: input.ciId ? [input.ciId] : [],
     primaryAssetId: input.assetId ?? null,
     assetIds: input.assetId ? [input.assetId] : [],
+    customFields,
     requesterUserId: ctx.user.id,
   });
   return getPortalTicket(ctx, ticket.id);
+}
+
+/** `GET /portal/classification`: the customer-safe areas and categories, ordered and annotated by the organisation's scope (a staff preview reads it too). */
+export async function portalClassificationFor(ctx: Ctx, q: ClassificationQuery) {
+  const scope = resolvePortalCustomer(ctx, 'portal:tickets', q.customerId);
+  return portalClassification(ctx, scope.customerId, { type: q.type });
+}
+
+const optionLite = (o: { id: string; key: string; label: string; level: number | null; color: string | null; isDefault: boolean }) => ({ id: o.id, key: o.key, label: o.label, level: o.level, color: o.color, isDefault: o.isDefault });
+
+/**
+ * `GET /portal/options`: what the issue form needs beside the classification, and
+ * nothing a customer should not see: the active impact, urgency and priority
+ * options, the priority matrix, the covered services (id and name), the organisation's
+ * site count with the site the form should start on (the viewer's own site when a
+ * contact links them, else the primary site), the `portal.issue_form.*` rules, and
+ * the configuration item types by name (the inventory's Type pill; the lookups no
+ * longer carry them for a customer).
+ */
+export async function portalOptions(ctx: Ctx, requested?: string | null) {
+  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const cid = scope.customerId;
+  const active = (rows: OptionRowLite[]) => rows.filter((o) => o.isActive).map(optionLite);
+  const [impacts, urgencies, priorities, matrix, coverage, settings] = [
+    active(await optionsOfType(ctx.tx, 'ticket_impact')),
+    active(await optionsOfType(ctx.tx, 'ticket_urgency')),
+    active(await optionsOfType(ctx.tx, 'ticket_priority')),
+    await ctx.tx.select({ impactId: schema.priorityMatrix.impactId, urgencyId: schema.priorityMatrix.urgencyId, priorityId: schema.priorityMatrix.priorityId }).from(schema.priorityMatrix),
+    await customerScope(ctx, cid),
+    await loadIssueFormSettings(ctx.tx),
+  ];
+  const services = [...coveredServicesOf(coverage).entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  const sites = await ctx.tx.select({ id: schema.sites.id, isPrimary: schema.sites.isPrimary }).from(schema.sites).where(and(eq(schema.sites.customerId, cid), eq(schema.sites.isActive, true))).orderBy(desc(schema.sites.isPrimary), asc(schema.sites.name));
+  // The requester's own site when a contact row links the viewer (the onboarding stepper writes that link), else the primary site, else the only or first one.
+  const [contact] = scope.preview ? [] : await ctx.tx.select({ siteId: schema.contacts.siteId }).from(schema.contacts).where(and(eq(schema.contacts.customerId, cid), eq(schema.contacts.userId, ctx.user.id))).limit(1);
+  const contactSite = contact?.siteId && sites.some((s) => s.id === contact.siteId) ? contact.siteId : null;
+  const defaultSiteId = contactSite ?? sites.find((s) => s.isPrimary)?.id ?? sites[0]?.id ?? null;
+  const ciTypes = await ctx.tx.select({ id: schema.ciTypes.id, key: schema.ciTypes.key, name: schema.ciTypes.name }).from(schema.ciTypes).where(eq(schema.ciTypes.isActive, true)).orderBy(asc(schema.ciTypes.sortOrder), asc(schema.ciTypes.name));
+  return { impacts, urgencies, priorities, matrix, services, sites: { count: sites.length, defaultSiteId, required: siteRequiredFor(settings, sites.length) }, settings: issueFormSettingsAsRows(settings), ciTypes, preview: scope.preview };
+}
+
+type OptionRowLite = Awaited<ReturnType<typeof optionsOfType>>[number];
+
+/**
+ * `POST /portal/tickets/preview`: what the ticket being typed would get, computed the
+ * way `createTicket` and `applySlas` compute it (the matrix priority, the contract
+ * `contractForTicket` picks, the scope, the policy `selectPolicy` resolves and its
+ * targets for the priority in the words of the policy's calendar, the team the
+ * routing would choose), and the required fields still missing. Customer users only;
+ * nothing is stored. The chosen area and service meet the same fences as creation.
+ */
+export async function portalTicketPreview(ctx: Ctx, body: PreviewBody) {
+  const scope = resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  const cid = scope.customerId;
+  const [settings, coverage, siteCount] = [await loadIssueFormSettings(ctx.tx), await customerScope(ctx, cid), await activeSiteCount(ctx.tx, cid)];
+  const covered = coveredServicesOf(coverage);
+  const node = body.categoryId ? await assertPortalCategory(ctx, cid, body.categoryId, { settings, coverage }) : null;
+  await assertCoveredService(ctx.tx, covered, body.serviceId);
+  // The same ownership fence creation runs: a foreign site, device or system is refused, never silently steering the scope.
+  await assertCustomerEntities(ctx, cid, { siteId: body.siteId, primaryCiId: body.ciId, primaryAssetId: body.assetId });
+  const categoryId = node?.id ?? null;
+  const serviceId = body.serviceId ?? null;
+  const siteId = body.siteId ?? null;
+  const missing = issueFormMissing({ ...body, categoryIsRoot: node?.isRoot ?? false, areaOther: !node && !!body.areaOther }, settings, siteCount, { includeSummary: true });
+
+  // Priority: the matrix cell when both inputs are given (a customer's own priority is never honoured).
+  const [cell] = body.impactId && body.urgencyId ? await ctx.tx.select({ priorityId: schema.priorityMatrix.priorityId }).from(schema.priorityMatrix).where(and(eq(schema.priorityMatrix.impactId, body.impactId), eq(schema.priorityMatrix.urgencyId, body.urgencyId))).limit(1) : [];
+  const priorityRow = cell ? await optionById(ctx.tx, cell.priorityId) : null;
+  const priority = priorityRow ? { id: priorityRow.id, key: priorityRow.key, label: priorityRow.label, level: priorityRow.level } : null;
+
+  const [scopeEval, contractSel] = [await classifyScope(ctx.tx, { customerId: cid, serviceId, siteId, ticketCategoryId: categoryId, primaryCiId: body.ciId ?? null }), await contractForTicket(ctx.tx, { customerId: cid, serviceId, siteId })];
+  const contractId = contractSel?.contractId ?? scopeEval.contractId ?? null;
+  const [contractRow] = contractId ? await ctx.tx.select({ id: schema.contracts.id, number: schema.contracts.number, name: schema.contracts.name }).from(schema.contracts).where(eq(schema.contracts.id, contractId)).limit(1) : [];
+  const sel = await selectPolicy(ctx.tx, { ticketType: 'incident', customerId: cid, serviceId, contractId });
+  const [policy] = sel ? await ctx.tx.select({ id: schema.slaPolicies.id, name: schema.slaPolicies.name, calendarId: schema.slaPolicies.calendarId, holidayCalendarId: schema.slaPolicies.holidayCalendarId }).from(schema.slaPolicies).where(eq(schema.slaPolicies.id, sel.policyId)).limit(1) : [];
+  const targets: { metric: string; minutes: number; words: string; calendarTime: boolean; dayMinutes: number }[] = [];
+  if (policy) {
+    const rows = await ctx.tx.select({ ticketType: schema.slaTargets.ticketType, priorityId: schema.slaTargets.priorityId, metric: schema.slaTargets.metric, minutes: schema.slaTargets.minutes, calendarTime: schema.slaTargets.calendarTime }).from(schema.slaTargets).where(eq(schema.slaTargets.policyId, policy.id));
+    for (const t of resolveTargets(rows, 'incident', priority?.id ?? null)) {
+      const cal = await resolveCalendar(ctx.tx, { policy, contractId, serviceId, calendarTime: t.calendarTime });
+      const dayMinutes = workingDayMinutes(cal);
+      targets.push({ metric: t.metric, minutes: t.minutes, words: formatTarget(t.minutes, dayMinutes, t.calendarTime), calendarTime: t.calendarTime, dayMinutes });
+    }
+  }
+  const sourceId = (await optionByKey(ctx.tx, 'ticket_source', 'portal'))?.id ?? null;
+  const routed = await assignmentPreview(ctx.tx, { ticketType: 'incident', customerId: cid, categoryId, serviceId, siteId, priorityId: priority?.id ?? null, sourceId });
+  const showTeam = await showAssignedTeam(ctx.tx);
+  const serviceName = serviceId ? covered.get(serviceId) ?? null : null;
+  return {
+    priority,
+    scope: { status: scopeEval.status, label: scopeLabel(scopeEval.status, contractRow ? { number: contractRow.number, name: contractRow.name } : null), note: node?.covered === false ? node.note : null },
+    contract: contractRow ? { number: contractRow.number, name: contractRow.name, slaPolicyName: policy?.name ?? null } : null,
+    targets,
+    team: showTeam && routed.teamName ? { name: routed.teamName } : null,
+    handledBy: handledByLabel(showTeam ? routed.teamName : null, serviceName),
+    missing: missingWords(missing),
+  };
 }
 
 export async function commentOnTicket(ctx: Ctx, id: string, body: string) {

@@ -30,6 +30,7 @@ export function toStatsParams(state: ListState): Record<string, string> {
   if (state.isMajor === 'true') p.isMajor = 'true';
   if (state.knownError === 'true') p.knownError = 'true';
   if (state.other === 'true') p.other = 'true';
+  if (state.areaOnly === 'true') p.areaOnly = 'true';
   const assignee = state.assignee ?? '';
   if (assignee === 'me') p.mine = 'true';
   else if (assignee === 'unassigned') p.unassigned = 'true';

@@ -158,7 +158,8 @@ describe('action tools', () => {
     expect(refused.isError).toBe(true);
     expect(refused.record.error).toBe('forbidden');
 
-    const created = (await asCustomer((ctx) => tool.run(ctx, { customer: `AI Customer Beta ${S}`, type: 'incident', title: `Network down at Alpha HQ ${S}`, site: `Alpha HQ ${S}`, priority: 'p1' }))) as { number: string; id: string; customer: string; link: string };
+    // The portal path goes through the issue form's rules: the area, the details, who is affected and how urgent are required (the priority is never the customer's to pick).
+    const created = (await asCustomer((ctx) => tool.run(ctx, { customer: `AI Customer Beta ${S}`, type: 'incident', title: `Network down at Alpha HQ ${S}`, description: 'The office network has been down since nine this morning', category: 'network', impact: 'low', urgency: 'low', site: `Alpha HQ ${S}`, priority: 'p1' }))) as { number: string; id: string; customer: string; link: string };
     ticketIds.push(created.id);
     expect(created.customer).toBe(`AI Customer Alpha ${S}`);
     expect(created.number).toMatch(/^INC-\d+$/);

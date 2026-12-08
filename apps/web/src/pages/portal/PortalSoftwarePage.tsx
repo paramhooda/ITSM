@@ -77,7 +77,7 @@ export default function PortalSoftwarePage() {
       <PageHeader
         title="Software"
         subtitle={`The titles we track for your organisation and how their licences are used${d?.preview ? ' · preview' : ''}`}
-        actions={<Button size="sm" variant="outline" icon={<LifeBuoy className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>Report an issue</Button>}
+        actions={<Button size="sm" variant="outline" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: 'Problem with software' })}`)}>Report an issue</Button>}
       />
       <ModuleNav items={PORTAL_ASSET_MODULES} />
       {summary.isError && <ErrorBlock error={summary.error} retry={() => summary.refetch()} />}
@@ -128,7 +128,8 @@ export default function PortalSoftwarePage() {
         )}
       </div>
 
-      <Drawer open={!!selected} onClose={() => setSelected(null)} title={selected ? titleOf(selected) : ''} footer={<Button variant="outline" size="sm" icon={<LifeBuoy className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>Report an issue</Button>}>
+      {/* Report an issue arrives with the title filled in ("Problem with <publisher> <product>"); a software title is not one device, so no device is prefilled. */}
+      <Drawer open={!!selected} onClose={() => setSelected(null)} title={selected ? titleOf(selected) : ''} footer={<Button variant="outline" size="sm" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-title-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: `Problem with ${selected ? titleOf(selected) : 'software'}` })}`)}>Report an issue</Button>}>
         {selected && (
           <div className="flex flex-col gap-4">
             <KeyValue

@@ -115,7 +115,13 @@ export interface Lookups {
   settings: Record<string, unknown>;
 }
 
-/** All configurable option lists in one cached call (used by forms, filters and badges). */
+/**
+ * All configurable option lists in one cached call (used by forms, filters and badges). A customer (portal) user
+ * receives the portal subset only (`PORTAL_LOOKUP_OPTION_TYPES`: statuses, priorities, impacts, urgencies, closure
+ * codes and asset categories, labels only; `platform.*` and `portal.*` settings; empty teams, services, CI types,
+ * relationship types, policies and calendars), so a portal page reads anything else through `/portal/options`
+ * (`portalApi.options`); every accessor below returns an empty list or `undefined` for what the subset leaves out.
+ */
 export function useLookups() {
   const q = useQuery({ queryKey: ['lookups'], queryFn: () => get<Lookups>('/config/lookups'), staleTime: 5 * 60_000 });
   // Re-render when a lazily fetched option lands, so a chip that read "…" shows its label.

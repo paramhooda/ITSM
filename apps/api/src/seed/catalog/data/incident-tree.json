@@ -29,7 +29,8 @@
         "source": "incident",
         "sourceNames": [
           "AWS Cloud"
-        ]
+        ],
+        "customerLabel": "AWS cloud"
       }
     },
     {
@@ -45,7 +46,8 @@
         "source": "incident",
         "sourceNames": [
           "Azure Cloud"
-        ]
+        ],
+        "customerLabel": "Azure cloud"
       }
     },
     {
@@ -59,7 +61,8 @@
         "sourceNames": [
           "Backup & Recovery",
           "Backup"
-        ]
+        ],
+        "customerLabel": "Backup & restore"
       }
     },
     {
@@ -72,7 +75,8 @@
         "source": "both",
         "sourceNames": [
           "Database"
-        ]
+        ],
+        "customerLabel": "Databases"
       }
     },
     {
@@ -88,7 +92,8 @@
         "source": "incident",
         "sourceNames": [
           "DC & Colocation"
-        ]
+        ],
+        "customerLabel": "Data centre"
       }
     },
     {
@@ -101,7 +106,8 @@
         "source": "both",
         "sourceNames": [
           "Disaster Recovery"
-        ]
+        ],
+        "customerLabel": "Disaster recovery"
       }
     },
     {
@@ -114,7 +120,8 @@
         "source": "incident",
         "sourceNames": [
           "End User Computing"
-        ]
+        ],
+        "customerLabel": "Computers, printers & applications"
       }
     },
     {
@@ -128,7 +135,8 @@
         "sourceNames": [
           "Managed File Transfer",
           "GoAnywhere MFT"
-        ]
+        ],
+        "customerLabel": "File transfer"
       }
     },
     {
@@ -144,7 +152,8 @@
         "source": "incident",
         "sourceNames": [
           "Managed Hosting"
-        ]
+        ],
+        "customerLabel": "Servers & hosting"
       }
     },
     {
@@ -157,7 +166,8 @@
         "source": "both",
         "sourceNames": [
           "Microsoft 365"
-        ]
+        ],
+        "customerLabel": "Email & Microsoft 365"
       }
     },
     {
@@ -171,7 +181,8 @@
         "sourceNames": [
           "Monitoring & Tooling",
           "Monitoring"
-        ]
+        ],
+        "customerLabel": "Monitoring alerts"
       }
     },
     {
@@ -184,7 +195,8 @@
         "source": "both",
         "sourceNames": [
           "Network"
-        ]
+        ],
+        "customerLabel": "Network, Wi-Fi & VPN"
       }
     },
     {
@@ -198,7 +210,8 @@
         "sourceNames": [
           "Security SOC",
           "SOC"
-        ]
+        ],
+        "customerLabel": "Security"
       }
     },
     {
@@ -211,7 +224,8 @@
         "source": "both",
         "sourceNames": [
           "Vulnerability Management"
-        ]
+        ],
+        "customerLabel": "Vulnerabilities & patching"
       }
     }
   ],
@@ -228,7 +242,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Exchange Online Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Email (Exchange Online)"
       }
     },
     {
@@ -243,7 +258,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Microsoft Teams Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Microsoft Teams"
       }
     },
     {
@@ -258,7 +274,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "OneDrive Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "OneDrive"
       }
     },
     {
@@ -273,7 +290,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "SharePoint Online Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "SharePoint"
       }
     },
     {
@@ -288,7 +306,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Microsoft 365 General Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Microsoft 365 (general)"
       }
     },
     {
@@ -303,7 +322,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Firewall Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Firewall"
       }
     },
     {
@@ -318,7 +338,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "VPN Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "VPN"
       }
     },
     {
@@ -333,7 +354,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Internet / ISP Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Internet / ISP line"
       }
     },
     {
@@ -348,7 +370,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "MPLS Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "MPLS links between sites"
       }
     },
     {
@@ -363,7 +386,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "SD-WAN Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "SD-WAN links"
       }
     },
     {
@@ -378,7 +402,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "Switch Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Switches"
       }
     },
     {
@@ -393,7 +418,8 @@
       "sortOrder": 70,
       "metadata": {
         "sourceName": "Wireless Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Wi-Fi"
       }
     },
     {
@@ -408,7 +434,8 @@
       "sortOrder": 80,
       "metadata": {
         "sourceName": "LAN Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Office LAN"
       }
     },
     {
@@ -423,7 +450,8 @@
       "sortOrder": 90,
       "metadata": {
         "sourceName": "WAN Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "WAN links"
       }
     },
     {
@@ -438,7 +466,8 @@
       "sortOrder": 100,
       "metadata": {
         "sourceName": "DNS Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "DNS (name resolution)"
       },
       "inactive": true
     },
@@ -454,7 +483,8 @@
       "sortOrder": 110,
       "metadata": {
         "sourceName": "DHCP Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "DHCP (IP addresses)"
       },
       "inactive": true
     },
@@ -470,7 +500,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Server Infrastructure Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Servers"
       }
     },
     {
@@ -485,7 +516,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Virtualization Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Virtual machines"
       }
     },
     {
@@ -500,7 +532,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Storage Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Storage"
       }
     },
     {
@@ -515,7 +548,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Active Directory Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Active Directory & logins"
       }
     },
     {
@@ -530,7 +564,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "DNS Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "DNS (name resolution)"
       }
     },
     {
@@ -545,7 +580,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "DHCP Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "DHCP (IP addresses)"
       }
     },
     {
@@ -560,7 +596,8 @@
       "sortOrder": 70,
       "metadata": {
         "sourceName": "IIS Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Web server (Windows)"
       }
     },
     {
@@ -575,7 +612,8 @@
       "sortOrder": 80,
       "metadata": {
         "sourceName": "Apache / Web Server Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Web server (Linux)"
       }
     },
     {
@@ -590,7 +628,8 @@
       "sortOrder": 90,
       "metadata": {
         "sourceName": "RDS / RDP Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Remote desktop"
       }
     },
     {
@@ -605,7 +644,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Backup Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Backups"
       }
     },
     {
@@ -620,7 +660,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Restore Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Restores"
       }
     },
     {
@@ -635,7 +676,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Replication Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Replication"
       }
     },
     {
@@ -650,7 +692,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Backup Infrastructure Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Backup systems"
       }
     },
     {
@@ -665,7 +708,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Disaster Recovery Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Disaster recovery"
       }
     },
     {
@@ -680,7 +724,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Database Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Databases"
       }
     },
     {
@@ -695,7 +740,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Vulnerability Management Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Vulnerabilities & patching"
       }
     },
     {
@@ -710,7 +756,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Identity & Access Security Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Suspicious logins & access"
       }
     },
     {
@@ -725,7 +772,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Email Security Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Phishing & email security"
       }
     },
     {
@@ -740,7 +788,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Endpoint Security Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Malware & endpoint security"
       }
     },
     {
@@ -755,7 +804,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Security Monitoring Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Security alerts"
       }
     },
     {
@@ -770,7 +820,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Security Incident Response",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Security incident"
       }
     },
     {
@@ -785,7 +836,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "Security Log Management Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Security logs"
       }
     },
     {
@@ -800,7 +852,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Monitoring Platform Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Monitoring platform"
       }
     },
     {
@@ -815,7 +868,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Monitoring Agent Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Monitoring agents"
       }
     },
     {
@@ -830,7 +884,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Alerting Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Alerts & notifications"
       }
     },
     {
@@ -845,7 +900,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Dashboard & Reporting Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Dashboards & reports"
       }
     },
     {
@@ -860,7 +916,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Monitoring Integration Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Monitoring integrations"
       }
     },
     {
@@ -1115,7 +1172,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Power & Electrical Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Power"
       }
     },
     {
@@ -1130,7 +1188,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Cooling & Environmental Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Cooling & environment"
       }
     },
     {
@@ -1145,7 +1204,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Rack & Space Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Racks & space"
       }
     },
     {
@@ -1160,7 +1220,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Connectivity Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Data centre connectivity"
       }
     },
     {
@@ -1175,7 +1236,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Physical Security & Access Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Physical access"
       }
     },
     {
@@ -1190,7 +1252,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "Datacenter Monitoring Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Data centre monitoring"
       }
     },
     {
@@ -1205,7 +1268,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "File Transfer Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "File transfers"
       }
     },
     {
@@ -1220,7 +1284,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "Trading Partner Connectivity Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Partner connections"
       }
     },
     {
@@ -1235,7 +1300,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Protocol Connectivity Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "SFTP / FTPS connections"
       }
     },
     {
@@ -1250,7 +1316,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Job & Workflow Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Transfer jobs & workflows"
       }
     },
     {
@@ -1265,7 +1332,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Security & Certificate Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Certificates & keys"
       }
     },
     {
@@ -1280,7 +1348,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "MFT Platform Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Transfer platform"
       }
     },
     {
@@ -1295,7 +1364,8 @@
       "sortOrder": 70,
       "metadata": {
         "sourceName": "Data Processing Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "File processing"
       }
     },
     {
@@ -1310,7 +1380,8 @@
       "sortOrder": 10,
       "metadata": {
         "sourceName": "Desktop & Laptop Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Desktop or laptop"
       }
     },
     {
@@ -1325,7 +1396,8 @@
       "sortOrder": 20,
       "metadata": {
         "sourceName": "User Authentication Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Passwords & sign-in"
       }
     },
     {
@@ -1340,7 +1412,8 @@
       "sortOrder": 30,
       "metadata": {
         "sourceName": "Printer & Peripheral Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Printers & peripherals"
       }
     },
     {
@@ -1355,7 +1428,8 @@
       "sortOrder": 40,
       "metadata": {
         "sourceName": "Software & Application Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Software & applications"
       }
     },
     {
@@ -1370,7 +1444,8 @@
       "sortOrder": 50,
       "metadata": {
         "sourceName": "Endpoint Connectivity Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Device connectivity"
       }
     },
     {
@@ -1385,7 +1460,8 @@
       "sortOrder": 60,
       "metadata": {
         "sourceName": "Endpoint Security Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Malware & endpoint security"
       },
       "inactive": true
     },
@@ -1401,7 +1477,8 @@
       "sortOrder": 70,
       "metadata": {
         "sourceName": "Mobile Device Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Mobile devices"
       }
     },
     {
@@ -1416,7 +1493,8 @@
       "sortOrder": 80,
       "metadata": {
         "sourceName": "Workspace & User Experience Incident",
-        "sourceLevel": "catalog"
+        "sourceLevel": "catalog",
+        "customerLabel": "Slow or unstable workstation"
       }
     }
   ],

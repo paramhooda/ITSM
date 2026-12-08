@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Save, RotateCcw } from 'lucide-react';
 import { get, put } from '@/api/client';
-import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, REQUEST_ROUTING_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS } from '@itsm/shared';
+import { PENDING_REASON_MODES, PORTAL_SITE_REQUIRED_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, REQUEST_ROUTING_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS } from '@itsm/shared';
 import { Button, Card, Input, Select, Toggle, LoadingBlock, ErrorBlock } from '@/components/ui';
 import { MultiSelect } from '@/components/admin/inputs';
 import { useLookups } from '@/hooks/useLookups';
@@ -31,8 +31,9 @@ const ENUM_SETTINGS: Record<string, readonly string[]> = {
   'approvals.rejection_note_required': REJECTION_NOTE_MODES,
   'approvals.expiry_policy': ['return', 'reject', 'none'],
   'tickets.request_routing': REQUEST_ROUTING_MODES,
+  'portal.issue_form.site_required': PORTAL_SITE_REQUIRED_MODES,
 };
-const ENUM_LABELS: Record<string, string> = { strict: 'Strict', standard: 'Standard', loose: 'Loose', customer: 'Customer waits only', always: 'Always', never: 'Never', return: 'Return', rejected: 'Rejected', none: 'None', portal: 'Portal', all: 'All', reject: 'Reject', item_team_first: "Catalog item's team first, then the rules", rules_first: "Assignment rules first, the item's team when none matches" };
+const ENUM_LABELS: Record<string, string> = { strict: 'Strict', standard: 'Standard', loose: 'Loose', customer: 'Customer waits only', always: 'Always', never: 'Never', return: 'Return', rejected: 'Rejected', none: 'None', portal: 'Portal', all: 'All', reject: 'Reject', item_team_first: "Catalog item's team first, then the rules", rules_first: "Assignment rules first, the item's team when none matches", multi: 'Only when the organisation has more than one site' };
 
 /**
  * The settings whose value is a list drawn from a vocabulary the platform holds (ticket types, team types): rendered as a

@@ -54,7 +54,7 @@ The inventory was taken from the code (routes, navigator, API modules, schema, p
 
 | Gap | Why it matters | Priority | Effort |
 |---|---|---|---|
-| Asset detail in the portal with ticket history and "report an issue with this asset" | Delivered partly this round (inventory, cover, detail drawer); the ticket link closes the loop | P1 | S |
+| Asset detail in the portal with ticket history and "report an issue with this asset" | Closed: the inventory drawer's *Report an issue* opens the issue form with the device and a summary prefilled, and the form itself is structured (what it is about, who is affected, how urgent, the derived priority and targets, a confirmation after submitting); the ticket history on the drawer remains | — | — |
 | Service health page (business services with current status from monitoring) | What customers open first during an outage | P2 | M |
 | "My items" widget: requests, approvals and tasks in one place | Employee Center pattern | P2 | S |
 | Staff preview of the portal as a given customer | The API already accepts a customer id for tenant-wide users | P2 | S |

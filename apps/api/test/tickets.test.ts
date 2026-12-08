@@ -324,6 +324,18 @@ describe('tickets + SLA engine', () => {
     expect(actions).toContain('ticket.resolve');
   });
 
+  it('refuses an inactive impact, urgency or priority option on create (requireOption), naming the retired option', async () => {
+    const [retired] = await withSystem((tx) => tx.insert(schema.configOptions).values({ type: 'ticket_impact', key: `retired_impact_${suffix}`, label: `Retired impact ${suffix}`, level: 9, sortOrder: 9000, isActive: false }).returning({ id: schema.configOptions.id }));
+    try {
+      await expect(asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, title: `Retired impact ${suffix}`, impactId: retired!.id }))).rejects.toMatchObject({ statusCode: 422, message: `The impact "Retired impact ${suffix}" is no longer active` });
+      // An id of another type is refused as invalid, an unknown id too.
+      await expect(asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, title: `Wrong type ${suffix}`, impactId: ids.p1 }))).rejects.toMatchObject({ statusCode: 422, message: /Invalid impact/ });
+      await expect(asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, title: `Unknown ${suffix}`, urgencyId: '00000000-0000-4000-8000-000000000321' }))).rejects.toMatchObject({ statusCode: 422, message: /Invalid urgency/ });
+    } finally {
+      await withSystem((tx) => tx.delete(schema.configOptions).where(eq(schema.configOptions.id, retired!.id)));
+    }
+  });
+
   it('measures a P4 ticket on the default policy in business hours: 10 business days (5,400 working minutes), due later than elapsed time', async () => {
     // Back on the platform default (the contract no longer names a policy).
     await withSystem((tx) => tx.update(schema.contracts).set({ slaPolicyId: null }).where(eq(schema.contracts.id, ids.contractId)));

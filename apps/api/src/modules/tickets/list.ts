@@ -14,7 +14,7 @@ import type { ListQuery, StatsQuery } from './schemas';
 import { toDay, addDays, daysBetween } from '@/modules/reports/dates';
 import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { surveyPendingCond } from '@/modules/surveys/figures';
-import { categoryIdsUnder, OTHER_LEAF_IDS, joinPath } from './classification';
+import { categoryIdsUnder, AREA_ROOT_IDS, OTHER_LEAF_IDS, joinPath } from './classification';
 
 const T = schema.tickets;
 const st = alias(schema.configOptions, 'st');
@@ -109,6 +109,8 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
   if (q.categoryId) conds.push(or(eq(T.categoryId, q.categoryId), eq(T.subcategoryId, q.categoryId), inArray(T.categoryId, categoryIdsUnder(q.categoryId)))!);
   // The per-catalog `Other` leaves: the tickets whose classification stopped at "something else", for the taxonomy review loop.
   if (q.other) conds.push(inArray(T.subcategoryId, OTHER_LEAF_IDS));
+  // Classified to an area only: the portal's "Not sure" and the assistant's area-level choice, until triage or the desk picks the catalog.
+  if (q.areaOnly) conds.push(inArray(T.categoryId, AREA_ROOT_IDS));
   const domains = csv(q.domain);
   if (domains.length) conds.push(inArray(T.domain, domains));
   if (q.scopeStatus) conds.push(eq(T.scopeStatus, q.scopeStatus));

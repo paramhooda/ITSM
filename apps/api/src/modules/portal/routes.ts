@@ -33,12 +33,18 @@ export default async function routes(app: FastifyInstance) {
   r.get('/portal/catalog', { preHandler: read, schema: { tags, querystring: S.previewQuery } }, h((ctx, req) => svc.portalCatalog(ctx, q(req).customerId)));
   r.get('/portal/catalog/:id', { preHandler: read, schema: { tags, params: z.object({ id: z.string().uuid() }), querystring: S.previewQuery } }, h((ctx, req) => svc.portalCatalogItem(ctx, (req.params as { id: string }).id, q(req).customerId)));
 
+  // ---- the issue form's inputs: the customer-safe classification sliced by scope, the option lists and the rules the form follows, the live preview
+  r.get('/portal/classification', { preHandler: read, schema: { tags, querystring: S.classificationQuery } }, h((ctx, req) => svc.portalClassificationFor(ctx, req.query as S.ClassificationQuery)));
+  r.get('/portal/options', { preHandler: read, schema: { tags, querystring: S.previewQuery } }, h((ctx, req) => svc.portalOptions(ctx, q(req).customerId)));
+
   // ---- tickets
   r.get('/portal/tickets', { preHandler: read, schema: { tags, querystring: S.ticketListQuery } }, h((ctx, req) => svc.listPortalTickets(ctx, req.query as S.TicketListQuery)));
   r.post('/portal/tickets', { preHandler: act, schema: { tags, body: S.createTicketBody } }, h(async (ctx, req, reply) => {
     reply.status(201);
     return svc.createPortalTicket(ctx, req.body as S.CreateTicketBody);
   }));
+  // What the ticket being typed would get (priority, targets, team, scope) and what is still missing; customer users only, nothing is stored.
+  r.post('/portal/tickets/preview', { preHandler: act, schema: { tags, body: S.previewBody } }, h((ctx, req) => svc.portalTicketPreview(ctx, req.body as S.PreviewBody)));
   // The list's tiles, chips and pills under the same scope as the list (static path ahead of /portal/tickets/:id).
   r.get('/portal/tickets/stats', { preHandler: read, schema: { tags, querystring: S.portalTicketStatsQuery } }, h((ctx, req) => svc.portalTicketStats(ctx, req.query as S.PortalTicketStatsQuery)));
   r.get('/portal/tickets/:id', { preHandler: read, schema: { tags, params: idParam, querystring: S.previewQuery } }, h((ctx, req) => svc.getPortalTicket(ctx, (req.params as { id: string }).id, q(req).customerId)));

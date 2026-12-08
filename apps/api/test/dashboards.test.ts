@@ -330,7 +330,7 @@ describe('dashboards', () => {
     // desk: present with tickets:read; every panel the plan names
     const desk = d.desk as Record<string, unknown>;
     expect(desk).not.toBeNull();
-    expect(Object.keys(desk.kpis as object).sort()).toEqual(['atRisk', 'breached', 'major', 'open', 'openedInPeriod', 'openedToday', 'other', 'resolutionBreached', 'resolutionMet', 'resolvedInPeriod', 'slaCompliancePct', 'unassigned']);
+    expect(Object.keys(desk.kpis as object).sort()).toEqual(['areaOnly', 'atRisk', 'breached', 'major', 'open', 'openedInPeriod', 'openedToday', 'other', 'resolutionBreached', 'resolutionMet', 'resolvedInPeriod', 'slaCompliancePct', 'unassigned']);
     expect(Object.keys(desk.deltas as object).sort()).toEqual(['breaches', 'open', 'openedInPeriod', 'resolvedInPeriod', 'slaCompliancePct']);
     const series = desk.series as { day: string; opened: number; resolved: number; breaches: number; compliancePct: number | null }[];
     expect(series).toHaveLength(30);

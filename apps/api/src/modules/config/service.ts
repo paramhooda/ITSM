@@ -1,7 +1,7 @@
 import { resetWhatsAppSettingsCache, assertWebhookUrl } from '@/modules/notifications/channels';
 import { resetNotificationCategoryCache } from '@/modules/notifications/preferences';
 import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ilike, getTableName } from 'drizzle-orm';
-import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
+import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
 import { workingDayMinutes } from '@/lib/calendar';
 import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
@@ -10,6 +10,7 @@ import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
 import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
+import { validateIssueFormSetting } from '@/modules/portal/issue-form';
 
 /**
  * Everything the UI needs to render forms, filters and badges, in one call. The
@@ -19,6 +20,7 @@ import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
  * `/config/options/:id`.
  */
 export async function lookups(ctx: Ctx) {
+  if (ctx.user.userType === 'customer') return portalLookups(ctx);
   const [options, teams, ciTypes, relationshipTypes, slaPolicies, calendars, services, settings] = await Promise.all([
     ctx.tx.select().from(schema.configOptions).where(sql`${schema.configOptions.type} NOT IN (${sql.join(HEAVY_OPTION_TYPES.map((t) => sql`${t}`), sql`, `)})`).orderBy(asc(schema.configOptions.type), asc(schema.configOptions.sortOrder), asc(schema.configOptions.label)),
     ctx.tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name, teamType: schema.teams.teamType, isActive: schema.teams.isActive }).from(schema.teams).where(eq(schema.teams.isActive, true)).orderBy(asc(schema.teams.name)),
@@ -44,6 +46,25 @@ export async function lookups(ctx: Ctx) {
     services,
     settings: publicSettings,
   };
+}
+
+/**
+ * The same shape for a customer principal, fenced to the portal subset: the option
+ * lists the portal pages read (`PORTAL_LOOKUP_OPTION_TYPES`, labels only: no
+ * description, no metadata) and the settings under `platform.` and `portal.`; the
+ * teams, the services, the SLA policies, the calendars and the CI type schemas are
+ * empty lists. What the issue form needs beyond this comes from `/portal/options`.
+ */
+async function portalLookups(ctx: Ctx) {
+  const [options, settings] = await Promise.all([
+    ctx.tx.select().from(schema.configOptions).where(inArray(schema.configOptions.type, [...PORTAL_LOOKUP_OPTION_TYPES])).orderBy(asc(schema.configOptions.type), asc(schema.configOptions.sortOrder), asc(schema.configOptions.label)),
+    ctx.tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings),
+  ]);
+  const grouped: Record<string, typeof options> = {};
+  for (const o of options) (grouped[o.type] ??= []).push({ ...o, description: null, metadata: {} });
+  const publicSettings: Record<string, unknown> = {};
+  for (const s of settings) if (PORTAL_LOOKUP_SETTING_PREFIXES.some((p) => s.key.startsWith(p))) publicSettings[s.key] = s.value;
+  return { options: grouped, teams: [], ciTypes: [], relationshipTypes: [], slaPolicies: [], calendars: [], services: [], settings: publicSettings };
 }
 
 // ---------------------------------------------------------------- option lists
@@ -372,6 +393,8 @@ export async function updateSettings(ctx: Ctx, patch: Record<string, unknown>) {
   for (const [key, value] of Object.entries(patch)) {
     if (value === '********') continue;
     if (key === 'whatsapp.webhook_url') assertWebhookUrl(value);
+    // The portal issue form's rules are read at every creation: a value outside its kind is refused rather than silently falling back.
+    validateIssueFormSetting(key, value);
     const stored = key.endsWith('.password') || key.endsWith('.secret') || key.endsWith('.api_key') ? encryptSecret(String(value)) : value;
     await ctx.tx
       .insert(schema.systemSettings)

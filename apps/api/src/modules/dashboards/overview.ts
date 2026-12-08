@@ -11,7 +11,7 @@ import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { arrivalHeatmap, backlogAgeing, responsiveness, changeOutcomes, scopeTimezone } from '@/modules/reports/analytics';
 import { resolutionCompliance } from '@/modules/sla/compliance';
 import { q, one, num, pct, isCustomerUser, openCond, custCond, socCond, BREACHED, AT_RISK, EMPTY, delta, toDay, addDays, clampDays, arrivalsWeek, attentionByCustomer, accountCounts } from './common';
-import { OTHER_LEAF_IDS } from '@/modules/tickets/classification';
+import { AREA_ROOT_IDS, OTHER_LEAF_IDS } from '@/modules/tickets/classification';
 import { nocTotals, socTotals, amcTotals, type NocTotals, type SocTotals, type AmcTotals } from './totals';
 
 /**
@@ -133,8 +133,10 @@ export interface LoadRow {
   open: number;
   breached: number;
   atRisk: number;
-  /** The category dimension only: the categories under the root, largest first (each a `categoryId` door like the root). */
+  /** The category dimension only: the categories under the root, largest first (each a `categoryId` door like the root), ending with the "{root} (no category)" row when tickets stop at the area. */
   children?: LoadRow[];
+  /** The "{root} (no category)" row: tickets classified to the area alone; its door is the root's `categoryId` with `areaOnly`. */
+  areaOnly?: boolean;
 }
 
 /** Open tickets now grouped by one dimension (the "who carries the load" panel), the shared SLA vocabulary on each row, largest first; every row, so the web can fold the tail into a true "Other". */
@@ -151,6 +153,11 @@ export async function openLoad(ctx: Ctx, by: LoadDimension, cond: ReturnType<typ
     FROM tickets t JOIN config_options cat ON cat.id = t.category_id WHERE cat.parent_id IS NOT NULL AND ${openCond()} ${cond} GROUP BY cat.parent_id, cat.id, cat.label ORDER BY open DESC, cat.label`);
   const byRoot = new Map<string, LoadRow[]>();
   for (const c of cats) byRoot.set(String(c.root_id), [...(byRoot.get(String(c.root_id)) ?? []), { id: String(c.id), label: String(c.label), open: num(c.open), breached: num(c.breached), atRisk: num(c.at_risk) }]);
+  // Tickets classified to the area alone (the portal's "Not sure", the assistant's area-level choice): one "{root} (no category)" row per root, after its categories.
+  const areaOnly = await q<Row>(ctx, sql`
+    SELECT root.id::text AS id, root.label, count(*)::int AS open, count(*) FILTER (WHERE ${BREACHED})::int AS breached, count(*) FILTER (WHERE ${AT_RISK})::int AS at_risk
+    FROM tickets t JOIN config_options root ON root.id = t.category_id WHERE root.type = 'ticket_service_area' AND ${openCond()} ${cond} GROUP BY root.id, root.label ORDER BY open DESC, root.label`);
+  for (const a of areaOnly) byRoot.set(String(a.id), [...(byRoot.get(String(a.id)) ?? []), { id: String(a.id), label: `${String(a.label)} (no category)`, open: num(a.open), breached: num(a.breached), atRisk: num(a.at_risk), areaOnly: true }]);
   return out.map((r) => ({ ...r, children: r.id ? byRoot.get(r.id) ?? [] : [] }));
 }
 
@@ -235,7 +242,8 @@ export async function overview(ctx: Ctx, opts: { days?: number; customerId?: str
         count(*) FILTER (WHERE ${inRange(sql`t.created_at`, prevFrom, prevTo)})::int AS opened_previous, count(*) FILTER (WHERE ${inRange(sql`t.resolved_at`, prevFrom, prevTo)})::int AS resolved_previous,
         count(*) FILTER (WHERE t.created_at < ${from}::date AND (t.resolved_at IS NULL OR t.resolved_at >= ${from}::date) AND (t.closed_at IS NULL OR t.closed_at >= ${from}::date))::int AS open_at_start,
         count(*) FILTER (WHERE t.created_at >= current_date)::int AS opened_today,
-        count(*) FILTER (WHERE ${openCond()} AND t.subcategory_id IN ${OTHER_LEAF_IDS})::int AS other
+        count(*) FILTER (WHERE ${openCond()} AND t.subcategory_id IN ${OTHER_LEAF_IDS})::int AS other,
+        count(*) FILTER (WHERE ${openCond()} AND t.category_id IN ${AREA_ROOT_IDS})::int AS area_only
       FROM tickets t WHERE (${openCond()} OR t.created_at >= ${prevFrom}::date OR t.resolved_at >= ${prevFrom}::date OR t.closed_at >= ${prevFrom}::date OR (t.resolved_at IS NULL AND t.closed_at IS NULL)) ${fence}`);
     // SLA compliance: resolution clocks that ended in the period, by the one helper every dashboard shows (this period and the previous one).
     const sla = await resolutionCompliance(ctx, { from, to: today, fence, previous: { from: prevFrom, to: prevTo } });
@@ -272,6 +280,8 @@ export async function overview(ctx: Ctx, opts: { days?: number; customerId?: str
         resolutionBreached: sla.breached,
         /** Open tickets whose leaf is a catalog's `Other` (the taxonomy review loop); a door to the list with `other=true`. */
         other: num(live.other),
+        /** Open tickets classified to an area alone (the requester knew the area, not the catalog); a door to the list with `areaOnly=true`, beside the Other review loop. */
+        areaOnly: num(live.area_only),
       },
       /** SLA compliance · Nd: resolution clocks that ended in the period (met and breached are doors: `slaOutcome` with `slaEndedFrom/To` = the period) and the open clocks now. */
       sla: { met: sla.met, breached: sla.breached, compliancePct: sla.compliancePct, previous: sla.previous, open: { atRisk: num(live.at_risk), breached: num(live.breached) } },

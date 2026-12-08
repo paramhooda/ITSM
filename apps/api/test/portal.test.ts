@@ -21,6 +21,11 @@ import { ValidationError } from '@/core/errors';
 import { hashPassword } from '@/lib/crypto';
 import { buildApp } from '@/core/app';
 import { REQUEST_ITEMS } from '@/seed/catalog';
+import { PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES } from '@itsm/shared';
+import { lookups, updateSettings } from '@/modules/config/service';
+import { getTicket } from '@/modules/tickets/service';
+import { toolByName } from '@/modules/ai/tools';
+import { withSetting } from './_settings';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 const ids = {
@@ -41,6 +46,23 @@ const ids = {
   visitB: '',
   sourcePortal: '',
   adminUser: '',
+  // The issue form's fixtures: the Network root and two of its categories, the impact and urgency words, a foreign service, two routing rules and a temporary request-only root.
+  networkRoot: '',
+  hostingRoot: '',
+  vpnCategory: '',
+  ispCategory: '',
+  impactHigh: '',
+  impactLow: '',
+  urgencyHigh: '',
+  urgencyLow: '',
+  foreignService: '',
+  rootTeam: '',
+  categoryTeam: '',
+  ruleRoot: '',
+  ruleCategory: '',
+  tmpRoot: '',
+  tmpRequestCategory: '',
+  tmpIncidentCategory: '',
 };
 let admin: Principal;
 let portalA: Principal;
@@ -95,10 +117,36 @@ beforeAll(async () => {
     ids.contract = contract.id;
     await tx.insert(schema.contractServices).values({ contractId: contract.id, customerId: a.id, serviceId: service.id });
     await tx.insert(schema.contractEntitlements).values({ contractId: contract.id, customerId: a.id, name: 'Site visits', quantity: '4', unit: 'visits', period: 'quarterly' });
+    // The classification the issue form slices by: the Network root covered, its Internet / ISP catalog excluded (the demo's shape).
+    ids.networkRoot = await optionId(tx, 'ticket_service_area', 'network');
+    ids.hostingRoot = await optionId(tx, 'ticket_service_area', 'managed_hosting');
+    ids.vpnCategory = await optionId(tx, 'ticket_category', 'network__vpn_incident');
+    ids.ispCategory = await optionId(tx, 'ticket_category', 'network__internet_isp_incident');
+    ids.impactHigh = await optionId(tx, 'ticket_impact', 'high');
+    ids.impactLow = await optionId(tx, 'ticket_impact', 'low');
+    ids.urgencyHigh = await optionId(tx, 'ticket_urgency', 'high');
+    ids.urgencyLow = await optionId(tx, 'ticket_urgency', 'low');
     await tx.insert(schema.scopeItems).values([
       { contractId: contract.id, customerId: a.id, serviceId: service.id, name: 'Core network', classification: 'in_scope' },
       { contractId: contract.id, customerId: a.id, name: 'End-user laptops', classification: 'out_of_scope' },
+      { contractId: contract.id, customerId: a.id, name: `Network incidents ${suffix}`, classification: 'in_scope', ticketCategoryId: ids.networkRoot },
+      { contractId: contract.id, customerId: a.id, name: `Third-party ISP escalation ${suffix}`, classification: 'out_of_scope', ticketCategoryId: ids.ispCategory },
     ]);
+    const [foreign] = await tx.insert(schema.services).values({ key: `portal_foreign_${suffix}`, name: `Foreign Service ${suffix}`, domain: 'noc' }).returning();
+    ids.foreignService = foreign.id;
+    // Two routing rules ahead of the seeded ones, fenced to customer A: one written on the Network root, one on its VPN catalog.
+    const teams = await tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams).where(and(eq(schema.teams.isActive, true), inArray(schema.teams.key, ['network', 'service_desk'])));
+    ids.rootTeam = teams.find((t) => t.key === 'network')!.id;
+    ids.categoryTeam = teams.find((t) => t.key === 'service_desk')!.id;
+    const [ruleCategory] = await tx.insert(schema.assignmentRules).values({ name: `Portal VPN rule ${suffix}`, conditions: { customerIds: [a.id], categoryIds: [ids.vpnCategory] }, teamId: ids.categoryTeam, strategy: 'team', sortOrder: -2000, isActive: true }).returning();
+    const [ruleRoot] = await tx.insert(schema.assignmentRules).values({ name: `Portal Network rule ${suffix}`, conditions: { customerIds: [a.id], categoryIds: [ids.networkRoot] }, teamId: ids.rootTeam, strategy: 'team', sortOrder: -1000, isActive: true }).returning();
+    ids.ruleCategory = ruleCategory.id;
+    ids.ruleRoot = ruleRoot.id;
+    // A root shared with the request mains whose only category applies to requests: never on the issue form until an incident category exists under it.
+    const [tmpRoot] = await tx.insert(schema.configOptions).values({ type: 'ticket_service_area', key: `ux2_root_${suffix}`, label: `Requests Only Root ${suffix}`, domain: 'general', appliesTo: [], sortOrder: 9000, isActive: true }).returning();
+    const [tmpReq] = await tx.insert(schema.configOptions).values({ type: 'ticket_category', key: `ux2_req_${suffix}`, label: `Request sub ${suffix}`, parentId: tmpRoot.id, domain: 'general', appliesTo: ['request'], sortOrder: 10, isActive: true }).returning();
+    ids.tmpRoot = tmpRoot.id;
+    ids.tmpRequestCategory = tmpReq.id;
     const [plain] = await tx.insert(schema.catalogItems).values({ key: `portal_item_${suffix}`, name: `Portal request ${suffix}`, formSchema: [{ key: 'who', label: 'Who', type: 'text', required: true }], portalVisible: true, serviceId: service.id }).returning();
     const [withApproval] = await tx.insert(schema.catalogItems).values({ key: `portal_appr_${suffix}`, name: `Approved request ${suffix}`, formSchema: [], portalVisible: true, approvalWorkflowId: workflow.id }).returning();
     ids.catalogPlain = plain.id;
@@ -156,6 +204,11 @@ afterAll(async () => {
     if (ids.catalogPlain || ids.catalogApproval) await tx.delete(schema.catalogItems).where(inArray(schema.catalogItems.id, [ids.catalogPlain, ids.catalogApproval].filter(Boolean)));
     if (ids.customerA || ids.customerB) await tx.delete(schema.customers).where(inArray(schema.customers.id, [ids.customerA, ids.customerB].filter(Boolean)));
     if (ids.service) await tx.delete(schema.services).where(eq(schema.services.id, ids.service));
+    if (ids.foreignService) await tx.delete(schema.services).where(eq(schema.services.id, ids.foreignService));
+    const rules = [ids.ruleRoot, ids.ruleCategory].filter(Boolean);
+    if (rules.length) await tx.delete(schema.assignmentRules).where(inArray(schema.assignmentRules.id, rules));
+    const tmp = [ids.tmpIncidentCategory, ids.tmpRequestCategory, ids.tmpRoot].filter(Boolean);
+    if (tmp.length) await tx.delete(schema.configOptions).where(inArray(schema.configOptions.id, tmp));
   });
   await closeDb();
 });
@@ -197,7 +250,7 @@ describe('customer portal', () => {
   });
 
   it('creates a ticket as the requester with the portal source and in-scope classification', async () => {
-    const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'incident', title: `Portal raised ${suffix}`, description: 'from the portal', siteId: ids.siteA, serviceId: ids.service }));
+    const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'incident', title: `Portal raised ${suffix}`, description: 'from the portal, since this morning', siteId: ids.siteA, serviceId: ids.service, categoryId: ids.vpnCategory, impactId: ids.impactLow, urgencyId: ids.urgencyLow }));
     createdTickets.push(t.id);
     expect(t.requester?.id).toBe(ids.userA);
     expect(t.isMine).toBe(true);
@@ -349,7 +402,7 @@ describe('customer portal', () => {
     const contract = view.contracts.find((c) => c.id === ids.contract)!;
     expect(contract).toBeTruthy();
     expect(contract.services.map((s) => s.id)).toEqual([ids.service]);
-    expect(contract.scopeGroups.flatMap((g) => g.items.map((i) => i.classification)).sort()).toEqual(['in_scope', 'out_of_scope']);
+    expect(contract.scopeGroups.flatMap((g) => g.items.map((i) => i.classification)).sort()).toEqual(['in_scope', 'in_scope', 'out_of_scope', 'out_of_scope']);
     expect(contract.slaPolicy?.targets.length).toBeGreaterThan(0);
     expect(contract.escalationMatrix[0]).toMatchObject({ level: 1, name: 'Service Desk' });
     expect(Object.keys(contract)).not.toContain('value');
@@ -824,5 +877,268 @@ describe('the request catalog in the portal (the loaded defaults)', () => {
     for (const id of res.frequentItemIds) expect(res.items.some((i) => i.id === id), id).toBe(true);
     // Another organisation has none of these requests.
     expect((await asB((ctx) => portal.portalCatalog(ctx))).frequentItemIds).toEqual([]);
+  });
+});
+
+
+// ---------------------------------------------------------------- the portal issue form (commit 2 of the UX batch)
+
+describe('the portal issue form', () => {
+  const missingOf = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ValidationError);
+      return (err as ValidationError & { details?: { missing?: string[] } }).details?.missing ?? [];
+    }
+    throw new Error('expected a refusal');
+  };
+  const full = () => ({ type: 'incident' as const, title: `Issue ${suffix}`, description: 'The VPN drops every ten minutes since this morning; reconnecting does not help', categoryId: ids.vpnCategory, impactId: ids.impactHigh, urgencyId: ids.urgencyHigh, siteId: ids.siteA });
+
+  it('(a) lists every customer-safe incident area, covered roots first, annotated by the scope items on the node or an ancestor, in the customer\'s words', async () => {
+    const res = await asA((ctx) => portal.portalClassificationFor(ctx, { type: 'incident' }));
+    expect(res.source).toBe('scope');
+    const keys = res.roots.map((r) => r.key);
+    expect(keys).not.toContain('legacy');
+    expect(keys).not.toContain('amc_field');
+    expect(keys).toEqual(expect.arrayContaining(['network', 'managed_hosting', 'microsoft_365', 'security_soc', 'end_user_computing']));
+    // Every root listed has at least one incident category; nothing inactive; no " Incident" suffix in the customer's words.
+    for (const r of res.roots) {
+      expect(r.categories.length).toBeGreaterThan(0);
+      for (const c of r.categories) expect(c.customerLabel).not.toMatch(/\sIncident$/);
+    }
+    const network = res.roots.find((r) => r.key === 'network')!;
+    expect(res.roots[0]!.key).toBe('network');
+    expect(network).toMatchObject({ covered: true, note: `Network incidents ${suffix}`, customerLabel: 'Network, Wi-Fi & VPN' });
+    expect(network.categories.map((c) => c.key)).not.toContain('network__dns_incident');
+    expect(network.categories.find((c) => c.key === 'network__vpn_incident')).toMatchObject({ covered: true, note: `Network incidents ${suffix}`, customerLabel: 'VPN' });
+    expect(network.categories.find((c) => c.key === 'network__internet_isp_incident')).toMatchObject({ covered: false, note: `Third-party ISP escalation ${suffix}`, customerLabel: 'Internet / ISP line' });
+    const hosting = res.roots.find((r) => r.key === 'managed_hosting')!;
+    expect(hosting).toMatchObject({ covered: null, note: null, customerLabel: 'Servers & hosting' });
+    expect(hosting.categories.find((c) => c.key === 'managed_hosting__iis_incident')?.customerLabel).toBe('Web server (Windows)');
+    expect(res.roots.find((r) => r.key === 'microsoft_365')?.customerLabel).toBe('Email & Microsoft 365');
+    // The rule where no override is seeded: the label without " Incident".
+    expect(res.roots.find((r) => r.key === 'azure_cloud')?.categories.find((c) => c.key === 'azure_cloud__azure_compute_incident')?.customerLabel).toBe('Azure Compute');
+    // A root whose categories all apply to requests is not offered; it appears once an incident category exists under it.
+    expect(keys).not.toContain(`ux2_root_${suffix}`);
+    await withSystem(async (tx) => {
+      const [c] = await tx.insert(schema.configOptions).values({ type: 'ticket_category', key: `ux2_inc_${suffix}`, label: `Incident catalog ${suffix}`, parentId: ids.tmpRoot, domain: 'general', appliesTo: ['incident', 'problem'], sortOrder: 20, isActive: true }).returning();
+      ids.tmpIncidentCategory = c.id;
+    });
+    const again = await asA((ctx) => portal.portalClassificationFor(ctx, { type: 'incident' }));
+    expect(again.roots.map((r) => r.key)).toContain(`ux2_root_${suffix}`);
+    // A customer without a contract gets the same areas, none covered, and the list says it came from no scope item.
+    const resB = await asB((ctx) => portal.portalClassificationFor(ctx, { type: 'incident' }));
+    expect(resB.source).toBe('all');
+    expect(resB.roots.map((r) => r.key).sort()).toEqual(again.roots.map((r) => r.key).sort());
+    expect(resB.roots.every((r) => r.covered === null && r.categories.every((c) => c.covered === null))).toBe(true);
+    // `show_out_of_scope` off hides the excluded catalog instead of annotating it.
+    await withSetting('portal.issue_form.show_out_of_scope', false, async () => {
+      const hidden = await asA((ctx) => portal.portalClassificationFor(ctx, { type: 'incident' }));
+      expect(hidden.roots.find((r) => r.key === 'network')!.categories.map((c) => c.key)).not.toContain('network__internet_isp_incident');
+    });
+  });
+
+  it('(a) on the demo, ABC Manufacturing lists Servers & hosting and Email & Microsoft 365 although no scope item names them, and Apex Retail gets a non-empty list', async () => {
+    const demo = await withSystem((tx) => tx.select({ id: schema.customers.id, code: schema.customers.code }).from(schema.customers).where(inArray(schema.customers.code, ['ABC', 'APEX'])));
+    const abc = demo.find((c) => c.code === 'ABC');
+    const apex = demo.find((c) => c.code === 'APEX');
+    if (!abc || !apex) return; // not a demo-seeded database: the demo assertions have nothing to read
+    const res = await asAdmin((ctx) => portal.portalClassificationFor(ctx, { customerId: abc.id, type: 'incident' }));
+    const labels = res.roots.map((r) => r.customerLabel);
+    expect(labels).toEqual(expect.arrayContaining(['Servers & hosting', 'Email & Microsoft 365', 'Network, Wi-Fi & VPN', 'Monitoring alerts', 'Security']));
+    expect(res.roots.find((r) => r.key === 'network')?.covered).toBe(true);
+    expect(res.roots.find((r) => r.key === 'monitoring_tooling')?.covered).toBe(true);
+    expect(res.roots.find((r) => r.key === 'security_soc')?.covered).toBe(null);
+    expect(res.roots.find((r) => r.key === 'network')?.categories.find((c) => c.key === 'network__internet_isp_incident')?.covered).toBe(false);
+    const apx = await asAdmin((ctx) => portal.portalClassificationFor(ctx, { customerId: apex.id, type: 'incident' }));
+    expect(apx.roots.length).toBeGreaterThan(5);
+  });
+
+  it('(b) refuses a missing area, details, impact or urgency under the default settings with the customer labels, and accepts when the settings are relaxed', async () => {
+    expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { type: 'incident', title: `Bare issue ${suffix}` })))).toEqual(['what it is about', 'what happened', 'who is affected', 'how urgent']);
+    expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { ...full(), description: 'short' })))).toEqual(['what happened']);
+    expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { ...full(), urgencyId: null })))).toEqual(['how urgent']);
+    await withSetting('portal.issue_form.site_required', 'always', async () => {
+      expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { ...full(), siteId: null })))).toEqual(['the site']);
+      // The same site rule on the request path.
+      expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `Request without site ${suffix}`, catalogItemId: ids.catalogPlain, formData: { who: 'Alice' } })))).toEqual(['the site']);
+    });
+    await withSetting('portal.issue_form.category_required', true, async () => {
+      expect(await missingOf(() => asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: ids.networkRoot })))).toEqual(['more precisely']);
+    });
+    await withSetting('portal.issue_form.area_required', false, () =>
+      withSetting('portal.issue_form.details_required', false, () =>
+        withSetting('portal.issue_form.impact_urgency_required', false, async () => {
+          const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'incident', title: `Relaxed issue ${suffix}` }));
+          createdTickets.push(t.id);
+          expect(t.category).toBeNull();
+          expect(t.priority?.key).toBe('p3');
+        }),
+      ),
+    );
+  });
+
+  it('(c) refuses a category outside the list and a foreign or unknown service with 422', async () => {
+    const [leaf] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_subcategory'), eq(schema.configOptions.parentId, ids.vpnCategory))).limit(1));
+    const amc = await withSystem((tx) => optionId(tx, 'ticket_category', 'preventive_maintenance'));
+    for (const categoryId of [leaf!.id, amc, ids.tmpRequestCategory]) {
+      await expect(asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId }))).rejects.toMatchObject({ statusCode: 422, message: /Choose what the issue is about/ });
+    }
+    await expect(asA((ctx) => portal.createPortalTicket(ctx, { ...full(), serviceId: ids.foreignService }))).rejects.toMatchObject({ statusCode: 422, message: /Service not covered/ });
+    await expect(asA((ctx) => portal.createPortalTicket(ctx, { ...full(), serviceId: '00000000-0000-4000-8000-000000000123' }))).rejects.toMatchObject({ statusCode: 422, message: /Service not covered/ });
+    await expect(asA((ctx) => portal.portalTicketPreview(ctx, { categoryId: leaf!.id }))).rejects.toMatchObject({ statusCode: 422 });
+    await expect(asA((ctx) => portal.portalTicketPreview(ctx, { serviceId: ids.foreignService }))).rejects.toMatchObject({ statusCode: 422 });
+    // The preview fences the device as creation does: another customer's configuration item, asset or site is refused in the same words.
+    const [type] = await withSystem((tx) => tx.select({ id: schema.ciTypes.id }).from(schema.ciTypes).where(eq(schema.ciTypes.isActive, true)).limit(1));
+    const [ciB] = await withSystem((tx) => tx.insert(schema.cis).values({ customerId: ids.customerB, typeId: type!.id, name: `B core switch ${suffix}` }).returning({ id: schema.cis.id }));
+    const [assetB] = await withSystem((tx) => tx.insert(schema.assets).values({ customerId: ids.customerB, siteId: ids.siteB, tag: `B-AST-${suffix}`, name: `B laptop ${suffix}` }).returning({ id: schema.assets.id }));
+    await expect(asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), ciId: ciB!.id }))).rejects.toMatchObject({ statusCode: 422, message: /configuration items do not belong to the customer/ });
+    await expect(asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), assetId: assetB!.id }))).rejects.toMatchObject({ statusCode: 422, message: /assets do not belong to the customer/ });
+    await expect(asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), siteId: ids.siteB }))).rejects.toMatchObject({ statusCode: 422, message: /Site does not belong to the customer/ });
+    await expect(asA((ctx) => portal.createPortalTicket(ctx, { ...full(), ciId: ciB!.id }))).rejects.toMatchObject({ statusCode: 422, message: /configuration items do not belong to the customer/ });
+    const [ciA] = await withSystem((tx) => tx.insert(schema.cis).values({ customerId: ids.customerA, typeId: type!.id, name: `A core switch ${suffix}` }).returning({ id: schema.cis.id }));
+    expect((await asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), ciId: ciA!.id }))).priority?.key).toBe('p1');
+  });
+
+  it('(d) a root-level choice is in scope through the root item, takes the matrix priority, prints the root as the path with its domain and routes by the rule on the root; Something else passes area_required; the rule on the root fires for a classified ticket too', async () => {
+    const t = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: ids.networkRoot, title: `Area only ${suffix}`, affectedUsers: 12, contactPhone: '+91 98 0000 1234' }));
+    createdTickets.push(t.id);
+    expect(t.scope.status).toBe('in_scope');
+    expect(t.priority?.key).toBe('p1');
+    expect(t.pathLabel).toBe('Network, Wi-Fi & VPN');
+    expect(t.areaOnly).toBe(true);
+    expect(t.team?.id).toBe(ids.rootTeam);
+    expect(t.handledBy).toBe('Network Team');
+    const [row] = await withSystem((tx) => tx.select({ categoryId: schema.tickets.categoryId, domain: schema.tickets.domain, scopeNote: schema.tickets.scopeNote, customFields: schema.tickets.customFields, assignedTeamId: schema.tickets.assignedTeamId }).from(schema.tickets).where(eq(schema.tickets.id, t.id)));
+    expect(row!.categoryId).toBe(ids.networkRoot);
+    expect(row!.domain).toBe('noc');
+    expect(row!.scopeNote).toContain(`Network incidents ${suffix}`);
+    expect(row!.customFields).toEqual({ affectedUsers: 12, contactPhone: '+91 98 0000 1234' });
+    expect(row!.assignedTeamId).toBe(ids.rootTeam);
+    // The staff record prints the root alone as the path.
+    const staff = await asAdmin((ctx) => getTicket(ctx, t.id));
+    expect(staff.pathLabel).toBe('Network');
+    expect(staff.root?.id).toBe(ids.networkRoot);
+    // Something else: no category, the flag in the custom fields, the ticket unclassified and area_required satisfied.
+    const other = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: null, areaOther: true, title: `Something else ${suffix}` }));
+    createdTickets.push(other.id);
+    expect(other.category).toBeNull();
+    expect(other.pathLabel).toBeNull();
+    const [orow] = await withSystem((tx) => tx.select({ categoryId: schema.tickets.categoryId, customFields: schema.tickets.customFields }).from(schema.tickets).where(eq(schema.tickets.id, other.id)));
+    expect(orow!.categoryId).toBeNull();
+    expect(orow!.customFields).toMatchObject({ areaOther: true });
+    // A ticket classified under Network › VPN: the VPN rule (first by order) wins, so the rule on the root is proved on a catalog it does not name.
+    const vpn = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), title: `VPN issue ${suffix}` }));
+    createdTickets.push(vpn.id);
+    expect(vpn.pathLabel).toBe('Network, Wi-Fi & VPN › VPN');
+    expect(vpn.team?.id).toBe(ids.categoryTeam);
+    const [fw] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_category'), eq(schema.configOptions.key, 'network__firewall_incident'))));
+    const firewall = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: fw!.id, title: `Firewall issue ${suffix}` }));
+    createdTickets.push(firewall.id);
+    expect(firewall.team?.id).toBe(ids.rootTeam);
+    // The list prints the same words as the ticket page.
+    const list = await asA((ctx) => portal.listPortalTickets(ctx, { page: 1, pageSize: 50, status: 'all' }));
+    expect(list.items.find((i) => i.id === t.id)?.pathLabel).toBe('Network, Wi-Fi & VPN');
+    expect(list.items.find((i) => i.id === vpn.id)?.pathLabel).toBe('Network, Wi-Fi & VPN › VPN');
+    // With the team name private, the portal reads the service instead.
+    await withSetting('portal.show_assigned_team', false, async () => {
+      const hidden = await asA((ctx) => portal.getPortalTicket(ctx, t.id));
+      expect(hidden.team).toBeNull();
+      expect(hidden.handledBy).toBe('our service desk');
+    });
+    // The assistant on the portal meets the same rules with the same words.
+    const tool = toolByName('create_ticket')!;
+    const refused = await asA((ctx) => tool.run(ctx, { type: 'incident', title: `Assistant bare ${suffix}` }).catch((e: unknown) => e));
+    expect(refused).toBeInstanceOf(ValidationError);
+    expect((refused as ValidationError & { details?: { missing?: string[] } }).details?.missing).toEqual(['what it is about', 'what happened', 'who is affected', 'how urgent']);
+    const previewed = await asA((ctx) => tool.preview!(ctx, { type: 'incident', title: `Assistant bare ${suffix}`, category: 'Network, Wi-Fi & VPN' }));
+    expect(typeof previewed === 'string' ? previewed : previewed.text).toMatch(/Still needed before it can be raised: what happened, who is affected, how urgent/);
+    const created = (await asA((ctx) => tool.run(ctx, { type: 'incident', title: `Assistant VPN ${suffix}`, description: 'VPN keeps dropping since the morning', category: 'vpn', impact: 'high', urgency: 'high' }))) as { id: string; area: string; priority: string };
+    createdTickets.push(created.id);
+    expect(created.area).toBe('Network, Wi-Fi & VPN › VPN');
+    expect(created.priority).toMatch(/P1/);
+    await expect(asA((ctx) => tool.run(ctx, { type: 'incident', title: `Assistant odd ${suffix}`, category: 'Mainframe', impact: 'high', urgency: 'high', description: 'something long enough' }))).rejects.toThrow(/Unknown area "Mainframe"/);
+  });
+
+  it('(e) a staff preview reads the list and the options but cannot create or preview a ticket', async () => {
+    const list = await asAdmin((ctx) => portal.portalClassificationFor(ctx, { customerId: ids.customerA, type: 'incident' }));
+    expect(list.roots.find((r) => r.key === 'network')?.covered).toBe(true);
+    const opts = await asAdmin((ctx) => portal.portalOptions(ctx, ids.customerA));
+    expect(opts.preview).toBe(true);
+    expect(opts.services.map((s) => s.id)).toEqual([ids.service]);
+    await expect(asAdmin((ctx) => portal.createPortalTicket(ctx, full()))).rejects.toThrow(/only available to customer users/);
+    await expect(asAdmin((ctx) => portal.portalTicketPreview(ctx, { categoryId: ids.vpnCategory }))).rejects.toThrow(/only available to customer users/);
+    await expect(asAdmin((ctx) => portal.portalClassificationFor(ctx, { type: 'incident' }))).rejects.toThrow(/customerId is required/);
+  });
+
+  it('(f) /portal/options carries the three option lists, the matrix, the covered services, the site default and the issue-form settings only', async () => {
+    const opts = await asA((ctx) => portal.portalOptions(ctx));
+    expect(opts.impacts.map((i) => i.key).sort()).toEqual(['high', 'low', 'medium']);
+    expect(opts.urgencies.map((i) => i.key).sort()).toEqual(['high', 'low', 'medium']);
+    expect(opts.priorities.length).toBeGreaterThanOrEqual(4);
+    expect(opts.matrix.length).toBe(9);
+    expect(opts.services).toEqual([{ id: ids.service, name: `Portal Service ${suffix}` }]);
+    expect(opts.sites).toEqual({ count: 1, defaultSiteId: ids.siteA, required: false });
+    expect(Object.keys(opts.settings).every((k) => k.startsWith('portal.issue_form.'))).toBe(true);
+    expect(Object.keys(opts.settings)).toHaveLength(10);
+    expect(opts.settings['portal.issue_form.site_required']).toBe('multi');
+    expect(Object.keys(opts)).not.toContain('teams');
+    // The configuration item types by name only (the portal inventory's Type pill), never their attribute schemas.
+    expect(opts.ciTypes.length).toBeGreaterThan(0);
+    expect(Object.keys(opts.ciTypes[0]!).sort()).toEqual(['id', 'key', 'name']);
+    const optsB = await asB((ctx) => portal.portalOptions(ctx));
+    expect(optsB.services).toEqual([]);
+    // A written value outside a rule's kind is refused rather than silently falling back at the next creation.
+    await expect(asAdmin((ctx) => updateSettings(ctx, { 'portal.issue_form.site_required': 'sometimes' }))).rejects.toThrow(/must be one of multi, always, never/);
+    await expect(asAdmin((ctx) => updateSettings(ctx, { 'portal.issue_form.details_min_chars': -1 }))).rejects.toThrow(/whole number/);
+    await expect(asAdmin((ctx) => updateSettings(ctx, { 'portal.issue_form.area_required': 'yes' }))).rejects.toThrow(/true or false/);
+  });
+
+  it('(g) the preview returns the priority, the targets and the team the created ticket then has', async () => {
+    const p = await asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), serviceId: ids.service }));
+    expect(p.missing).toEqual([]);
+    expect(p.priority?.key).toBe('p1');
+    expect(p.scope.status).toBe('in_scope');
+    expect(p.contract?.number).toBe(`PCT-${suffix}`);
+    expect(p.team?.name).toBe('Service Desk');
+    expect(p.targets.map((t) => t.metric)).toEqual(expect.arrayContaining(['response', 'resolution']));
+    for (const t of p.targets) expect(t.words).toMatch(/^\d+ (min|bh|bd|h|d)|^\d+h|^\d+ day/);
+    const t = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), serviceId: ids.service, title: `Preview parity ${suffix}` }));
+    createdTickets.push(t.id);
+    expect(t.priority?.key).toBe(p.priority?.key);
+    expect(t.team?.name).toBe(p.team?.name);
+    expect(t.scope.status).toBe(p.scope.status);
+    const slas = await withSystem((tx) => tx.select({ metric: schema.ticketSlas.metric, targetMinutes: schema.ticketSlas.targetMinutes }).from(schema.ticketSlas).where(eq(schema.ticketSlas.ticketId, t.id)));
+    for (const target of p.targets) expect(slas.find((s) => s.metric === target.metric)?.targetMinutes).toBe(target.minutes);
+    // Before who is affected and how urgent are chosen: no priority, the missing line names them.
+    const partial = await asA((ctx) => portal.portalTicketPreview(ctx, { categoryId: ids.vpnCategory }));
+    expect(partial.priority).toBeNull();
+    expect(partial.missing).toEqual(['a summary', 'what happened', 'who is affected', 'how urgent']);
+    // An excluded catalog says so before submitting.
+    const excluded = await asA((ctx) => portal.portalTicketPreview(ctx, { ...full(), categoryId: ids.ispCategory }));
+    expect(excluded.scope.status).toBe('out_of_scope');
+    expect(excluded.scope.note).toBe(`Third-party ISP escalation ${suffix}`);
+  });
+
+  it('(h) /config/lookups for a customer carries only the portal subset: no teams, services, SLA policies, calendars, CI type schemas or staff settings', async () => {
+    const res = await asA((ctx) => lookups(ctx));
+    expect(Object.keys(res.options).sort()).toEqual([...PORTAL_LOOKUP_OPTION_TYPES].sort().filter((t) => Object.keys(res.options).includes(t)));
+    expect(Object.keys(res.options)).toEqual(expect.arrayContaining(['ticket_status', 'ticket_priority', 'ticket_impact', 'ticket_urgency']));
+    expect(res.teams).toEqual([]);
+    expect(res.services).toEqual([]);
+    expect(res.slaPolicies).toEqual([]);
+    expect(res.calendars).toEqual([]);
+    expect(res.ciTypes).toEqual([]);
+    expect(res.relationshipTypes).toEqual([]);
+    const keys = Object.keys(res.settings);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.every((k) => PORTAL_LOOKUP_SETTING_PREFIXES.some((p) => k.startsWith(p)))).toBe(true);
+    expect(keys.some((k) => k.startsWith('ai.') || k.startsWith('tickets.') || k.startsWith('approvals.'))).toBe(false);
+    for (const rows of Object.values(res.options)) for (const o of rows) expect(o.metadata).toEqual({});
+    // Staff keep the whole set.
+    const staff = await asAdmin((ctx) => lookups(ctx));
+    expect(staff.teams.length).toBeGreaterThan(0);
+    expect(Object.keys(staff.options)).toContain('ticket_category');
   });
 });

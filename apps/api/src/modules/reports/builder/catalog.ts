@@ -144,7 +144,8 @@ function ticketFields(omit: string[] = []): FieldDef[] {
     ref('service', 'Service', G.classification, sql`sv.name`, 'service', sql`t.service_id`, ['sv']),
     // The classification tree: the root (the category's parent, or the category itself when it has none), the category and the leaf, each printed with its path so two "DNS Incident" bars never appear unlabelled.
     option('root', 'Service area', G.classification, sql`coalesce(root.label, cat.label)`, 'ticket_service_area', sql`coalesce(root.id, cat.id)`, ['cat', 'root']),
-    option('category', 'Category', G.classification, sql`CASE WHEN cat.id IS NULL THEN NULL ELSE concat_ws(' › ', root.label, cat.label) END`, 'ticket_category', sql`t.category_id`, ['cat', 'root']),
+    // A ticket classified to its area alone (a root in `category_id`) prints "{root} (no category)" rather than posing as a category.
+    option('category', 'Category', G.classification, sql`CASE WHEN cat.id IS NULL THEN NULL WHEN cat.type = 'ticket_service_area' THEN cat.label || ' (no category)' ELSE concat_ws(' › ', root.label, cat.label) END`, 'ticket_category', sql`t.category_id`, ['cat', 'root']),
     option('subcategory', 'Subcategory', G.classification, sql`CASE WHEN sub.id IS NULL THEN NULL ELSE concat_ws(' › ', root.label, cat.label, sub.label) END`, 'ticket_subcategory', sql`t.subcategory_id`, ['cat', 'root', 'sub']),
     option('priority', 'Priority', G.classification, sql`pr.label`, 'ticket_priority', sql`t.priority_id`, ['pr']),
     f('priority_level', 'Priority level', G.classification, 'number', sql`pr.level`, { aggregatable: true, joins: ['pr'] }),

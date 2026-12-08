@@ -134,7 +134,7 @@ const slaRows = (prefix: string, sla: SlaBlock, scope: Omit<TicketListLink, 'sta
 
 interface AgeRow { bucket: string; count: number; breached: number; createdFrom: string | null; createdTo: string | null }
 interface HeatCell { day: string; row: string; col: string; value: number; createdFrom: string; createdTo: string }
-interface LoadRow { id: string | null; label?: string; name?: string; open: number; breached: number; atRisk: number }
+interface LoadRow { id: string | null; label?: string; name?: string; open: number; breached: number; atRisk: number; children?: LoadRow[]; areaOnly?: boolean }
 
 /** The five ageing bars: each carries the exact created window it was counted with (an open-status link plus the window); the stacked bar's two segments are the breached tickets and the rest (on track or at risk). */
 const ageingRows = (prefix: string, ageing: AgeRow[], base: TicketListLink): Row[] =>
@@ -609,6 +609,8 @@ describe('dashboard numbers reproduce on the list they open', () => {
           row('desk.kpis.major', k.major!, { ...base, isMajor: true }),
           // The Other count line: open tickets whose leaf is a catalog's Other, a door to the list's "Classified as Other" chip.
           row('desk.kpis.other', k.other!, { ...base, other: true }),
+          // Its sibling: open tickets classified to an area alone (a root in category_id), a door to the list with areaOnly.
+          row('desk.kpis.areaOnly', k.areaOnly!, { ...base, areaOnly: true }),
           row('desk.kpis.openedInPeriod', k.openedInPeriod!, { customerId, status: 'any', ...period(d) }),
           row('desk.kpis.resolvedInPeriod', k.resolvedInPeriod!, { customerId, status: 'any', ...resolvedIn(d) }),
           row('desk.kpis.openedToday', k.openedToday!, { customerId, status: 'any', createdFrom: toDay(new Date()) }),
@@ -623,6 +625,8 @@ describe('dashboard numbers reproduce on the list they open', () => {
           ...loadRows('desk.breakdowns.service', (desk.breakdowns as Record<string, LoadRow[]>).service!, base, (id) => ({ serviceId: id })),
           ...loadRows('desk.breakdowns.customer', (desk.breakdowns as Record<string, LoadRow[]>).customer!, { status: 'open' }, (id) => ({ customerId: id })),
           ...loadRows('desk.breakdowns.category', (desk.breakdowns as Record<string, LoadRow[]>).category!, base, (id) => ({ categoryId: id })),
+          // The category drill-down: every catalog under a root, and the "{root} (no category)" row, whose door is the root with areaOnly.
+          ...(desk.breakdowns as Record<string, LoadRow[]>).category!.flatMap((r) => (r.children ?? []).flatMap((c) => (c.id ? [row(`desk.breakdowns.category[${r.label}].children[${c.label}]`, c.open, { ...base, categoryId: c.id, areaOnly: c.areaOnly ? true : null })] : []))),
           ...(desk.byPriority as { id: string | null; priority: string; opened: number; resolved: number }[]).filter((r) => r.id).flatMap((r) => [
             row(`desk.byPriority[${r.priority}].opened`, r.opened, { customerId, status: 'any', priorityIds: [r.id!], ...period(d) }),
             row(`desk.byPriority[${r.priority}].resolved`, r.resolved, { customerId, status: 'any', priorityIds: [r.id!], ...resolvedIn(d) }),

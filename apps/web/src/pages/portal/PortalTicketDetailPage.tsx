@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CheckCircle2, RotateCcw, ShieldCheck, ShieldOff, ShieldQuestion, Check, X, MessageSquare, Info, ClipboardCheck, FileSignature, Flame } from 'lucide-react';
+import { CheckCircle2, RotateCcw, ShieldCheck, ShieldOff, ShieldQuestion, Check, X, MessageSquare, Info, ClipboardCheck, FileSignature, Flame, PartyPopper } from 'lucide-react';
 import { Button, Badge, LoadingBlock, ErrorBlock, Dialog, Textarea, Field } from '@/components/ui';
 import { RecordLayout, RecordHeader, RecordRibbon, RecordForm, ActivityStream, RailTabs, RailCard, RailRows, fromTimeline, type FormSection, type FieldDef } from '@/components/record';
 import { useUiStore } from '@/stores/ui';
+import { useAuthStore } from '@/stores/auth';
+import { IMPACT_WORDS, URGENCY_WORDS } from '@/components/portal/issueForm';
 import { fmtDateTime, fmtDuration, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { TicketStatusBadge, TypeBadge } from '@/components/tickets/TicketStatusBadge';
@@ -36,6 +38,61 @@ function ScopeCard({ ticket }: { ticket: PortalTicket }) {
         ]}
       />
     </RailCard>
+  );
+}
+
+/**
+ * What happens next, on the first visit after the ticket was raised (`?created=1`; the form redirects here):
+ * the number and the summary, the priority with the two answers it came from, the response and resolution
+ * targets as times with the policy and the contract, who handles it (the team by name, or the service when
+ * the provider keeps team names private; never the engineer until assigned), whether an approval is waited
+ * for, and what the requester can do. Dismiss rewrites the URL without the key, so a reload or a shared link
+ * opens the plain ticket. The same four lines go out in the `ticket.created` e-mail.
+ */
+function CreatedPanel({ ticket, onDismiss }: { ticket: PortalTicket; onDismiss: () => void }) {
+  const email = useAuthStore((s) => s.user?.email);
+  const response = ticket.slas.find((m) => m.metric === 'response');
+  const resolution = ticket.slas.find((m) => m.metric === 'resolution');
+  const impactWords = ticket.impact ? IMPACT_WORDS[ticket.impact.key]?.label ?? ticket.impact.label : null;
+  const urgencyWords = ticket.urgency ? URGENCY_WORDS[ticket.urgency.key]?.label ?? ticket.urgency.label : null;
+  const policy = [ticket.contract?.slaPolicyName ?? ticket.slaPolicy?.name, ticket.contract?.name ?? ticket.scope.contract?.name].filter(Boolean).join(' · ');
+  const approval = ticket.approvalStatus === 'pending' ? 'Waiting for one of your organisation’s approvers before work starts.' : ticket.approvalStatus && ticket.approvalStatus !== 'none' ? `Approval: ${ticket.approvalStatus.replace(/_/g, ' ')}.` : 'No approval needed.';
+  const handledBy = ticket.handledBy ?? (ticket.team ? ticket.team.name : ticket.service ? `our ${ticket.service.name} team` : 'our service desk');
+  return (
+    <section className="card relative overflow-hidden px-4 py-3" data-testid="ticket-created-panel" aria-label="What happens next">
+      <div className="absolute left-0 top-0 bottom-0 w-[3px] bg-emerald-500" aria-hidden />
+      <div className="flex items-start gap-3">
+        <span className="h-8 w-8 rounded-md bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0" aria-hidden>
+          <PartyPopper className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1 flex flex-col gap-1.5 text-[13px]">
+          <p className="font-semibold text-[14px] leading-snug" data-testid="created-headline">
+            {ticket.number} raised <span className="font-normal text-muted">— {ticket.title}</span>
+          </p>
+          {ticket.priority && (
+            <p data-testid="created-priority">
+              Priority <span className="font-medium">{ticket.priority.label}</span>
+              {impactWords && urgencyWords ? <span className="text-muted">, from who is affected ({impactWords}) and how urgent ({urgencyWords})</span> : null}
+            </p>
+          )}
+          {(response || resolution) && (
+            <p data-testid="created-targets">
+              {response && <span>First response <span className="font-medium" title={fmtDateTime(response.dueAt)}>{relativeTime(response.dueAt)}</span></span>}
+              {response && resolution && <span className="text-subtle"> · </span>}
+              {resolution && <span>resolution by <span className="font-medium">{fmtDateTime(resolution.dueAt)}</span></span>}
+              {policy && <span className="text-muted"> ({policy})</span>}
+            </p>
+          )}
+          <p data-testid="created-handled-by">
+            Handled by <span className="font-medium">{handledBy}</span>. <span className="text-muted">{approval}</span>
+          </p>
+          <p className="text-muted">What you can do: reply here any time, add screenshots or files{email ? <>; we e-mail every update to <span className="text-default">{email}</span></> : null}.</p>
+        </div>
+        <button type="button" onClick={onDismiss} className="text-subtle hover:text-default inline-flex items-center justify-center h-8 w-8 -mr-2 shrink-0" aria-label="Dismiss" data-testid="created-dismiss">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -115,8 +172,15 @@ export default function PortalTicketDetailPage() {
   const [approvalComment, setApprovalComment] = useState('');
   const entries = useMemo(() => (ticket?.timeline ?? []).map(fromTimeline), [ticket?.timeline]);
   // ?survey=1 (the notification and the email for signed-in users) lands on the rating card once per ticket, not after every refetch.
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const wantsSurvey = search.get('survey') === '1';
+  // The confirmation after raising a ticket; dismissing it rewrites the URL without the key.
+  const justCreated = search.get('created') === '1';
+  const dismissCreated = () => {
+    const next = new URLSearchParams(search);
+    next.delete('created');
+    setSearch(next, { replace: true });
+  };
   const ticketId = ticket?.id;
   const scrolledTo = useRef<string | null>(null);
   useEffect(() => {
@@ -311,6 +375,7 @@ export default function PortalTicketDetailPage() {
         }
         main={
           <>
+            {justCreated && <CreatedPanel ticket={ticket} onDismiss={dismissCreated} />}
             {showSurvey && sv && (
               <SurveyCard id="survey-card" compact question={sv.question} commentPrompt={sv.commentPrompt} state={surveyState} onRate={a.rate ? (r, c) => rate.mutateAsync({ rating: r, comment: c }) : undefined} busy={rate.isPending} />
             )}

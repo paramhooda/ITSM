@@ -2,11 +2,15 @@ import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import { contractForTicket } from './scope';
+import { ancestorIdsOf } from './classification';
 import { optionByKey } from './common';
 
 export interface AssignmentInput {
   ticketType: string;
+  /** The category (or the root, when the requester knew the area only); a rule's `categoryIds` condition matches it or any of its ancestors. */
   categoryId?: string | null;
+  /** The category id and its ancestors (`ancestorIdsOf`); resolved by `evaluateAssignment` when a caller gives the category alone. */
+  categoryIds?: string[];
   /** The classification leaf (incident type or change activity); matched by the `subcategoryIds` condition. */
   subcategoryId?: string | null;
   serviceId?: string | null;
@@ -54,8 +58,10 @@ const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 function matches(c: RuleConditions, input: AssignmentInput): boolean {
   const types = [...asList(c.ticketTypes), ...asList(c.ticketType)];
   if (types.length && !types.includes(input.ticketType)) return false;
+  // A rule written on a root matches a classified ticket under it; a rule on a category matches a root-only ticket never (the root is not under the category).
   const cats = asList(c.categoryIds);
-  if (cats.length && (!input.categoryId || !cats.includes(input.categoryId))) return false;
+  const ids = input.categoryIds ?? (input.categoryId ? [input.categoryId] : []);
+  if (cats.length && !ids.some((id) => cats.includes(id))) return false;
   const leaves = asList(c.subcategoryIds);
   if (leaves.length && (!input.subcategoryId || !leaves.includes(input.subcategoryId))) return false;
   const svcs = asList(c.serviceIds);
@@ -79,8 +85,10 @@ function matches(c: RuleConditions, input: AssignmentInput): boolean {
  */
 export async function evaluateAssignment(tx: Tx, input: AssignmentInput): Promise<AssignmentResult> {
   const rules = await tx.select().from(schema.assignmentRules).where(eq(schema.assignmentRules.isActive, true)).orderBy(asc(schema.assignmentRules.sortOrder), asc(schema.assignmentRules.createdAt));
+  // The classification and its ancestors once, so a rule on the root covers every catalog under it (as a scope item does).
+  const match: AssignmentInput = { ...input, categoryIds: input.categoryIds ?? (await ancestorIdsOf(tx, input.categoryId)) };
   for (const rule of rules) {
-    if (!matches((rule.conditions ?? {}) as RuleConditions, input)) continue;
+    if (!matches((rule.conditions ?? {}) as RuleConditions, match)) continue;
     if (!rule.teamId && !rule.userId) continue;
     let userId = rule.userId ?? null;
     let teamId = rule.teamId ?? null;

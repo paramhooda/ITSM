@@ -83,9 +83,10 @@ export async function triageTicket(ticketId: string): Promise<TriageOutcome> {
     const triage = await loadTriageSettings(tx);
     // A request raised from a catalog item is classified by the item (its ticket category and team); only the owner and the knowledge run.
     const fromCatalog = row.type === 'request' && !!row.catalogItemId;
-    const gathered = featureEnabled(settings, 'classify') && !fromCatalog ? await gatherClassification(ctx, { title: row.title, description: row.description, type: row.type, domainHint: row.domain }) : null;
+    // A category (or an area alone) the ticket arrived with constrains the candidates to the subtree: the leaf proposed always sits under the requester's choice.
+    const gathered = featureEnabled(settings, 'classify') && !fromCatalog ? await gatherClassification(ctx, { title: row.title, description: row.description, type: row.type, domainHint: row.domain, withinCategoryId: row.categoryId }) : null;
     const source = await optionById(tx, row.sourceId);
-    return { row, settings, triage, gathered, fromCatalog, sourceKey: source?.key ?? null };
+    return { row, settings, triage, gathered, fromCatalog, sourceKey: source?.key ?? null, arrivedWithCategory: !!row.categoryId };
   });
   if ('skipped' in g) return { ticketId, skipped: g.skipped };
 
@@ -136,7 +137,8 @@ export async function triageTicket(ticketId: string): Promise<TriageOutcome> {
         entityType: 'ticket',
         entityId: row.id,
         kind: 'classification',
-        payload: { ...(result as unknown as Record<string, unknown>), triage: true, aiGenerated, current, applied, pending: differs },
+        // `source: 'requester'` says the area or category came from the person who raised it (the portal or the assistant on the portal): the chip reads "from the requester".
+        payload: { ...(result as unknown as Record<string, unknown>), triage: true, aiGenerated, current, applied, pending: differs, ...(g.arrivedWithCategory ? { withinCategoryId: g.row.categoryId, source: g.sourceKey === 'portal' || (g.sourceKey === 'ai' && !!g.row.requesterUserId) ? 'requester' : 'creator' } : {}) },
         rationale: result.rationale,
         confidence: result.confidence,
         status: differs ? 'proposed' : status,

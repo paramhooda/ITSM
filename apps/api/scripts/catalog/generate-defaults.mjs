@@ -221,6 +221,20 @@ const incLeafRows = incCategoryRows.flatMap((c) => incLeavesByCat.get(c.key));
 assert(incCategoryRows.length === 80, `expected 80 incident catalogs, got ${incCategoryRows.length}`);
 assert(incLeafRows.length === 766, `expected 766 incident types, got ${incLeafRows.length}`);
 
+// Customer-facing words for the portal issue form: `metadata.customerLabel` on the fourteen incident roots and the catalogs
+// whose master label is the provider's vocabulary (the seed inserts it with the row; `customer_labels_v1` stamps it onto an upgraded database).
+for (const [key, customerLabel] of Object.entries(R.CUSTOMER_LABELS.roots)) {
+  const root = rootRows.find((r) => r.key === key);
+  assert(root && root.metadata.source !== 'activity', `customer label: root "${key}" is not an incident root of the masters`);
+  root.metadata.customerLabel = customerLabel;
+}
+for (const [key, customerLabel] of Object.entries(R.CUSTOMER_LABELS.categories)) {
+  const cat = incCategories.get(key);
+  assert(cat, `customer label: catalog "${key}" is not in the incident master`);
+  cat.metadata.customerLabel = customerLabel;
+}
+assert(Object.keys(R.CUSTOMER_LABELS.roots).length === 14, 'customer labels: every one of the fourteen incident roots carries one');
+
 // Q10: the duplicate catalogs that load inactive, with their leaves.
 for (const key of R.INACTIVE_CATEGORY_KEYS) {
   const cat = incCategories.get(key);
@@ -580,6 +594,8 @@ const report = {
     change: { standardCandidates: standardCandidates.length, lowRiskCandidates: standardCandidates.filter((c) => c.risk === 'low').length, mediumRiskCandidates: standardCandidates.filter((c) => c.risk === 'medium').length, destructiveLowRisk: R.DESTRUCTIVE_LOW_RISK_CANDIDATES.length, commercialFirst: commercialFirst.length, sdwanAdditions: sdwanAdditions.length, facetMisassignments: facetMisassignments.length },
   },
   roots: rootRows.map((r) => ({ key: r.key, label: r.label, domain: r.domain, appliesTo: r.appliesTo, source: r.metadata.source, sourceNames: r.metadata.sourceNames })),
+  /** The portal's customer-facing words (`metadata.customerLabel`): the roots and the catalogs that carry an override of the " Incident" rule. */
+  customerLabels: { roots: Object.keys(R.CUSTOMER_LABELS.roots).length, categories: Object.keys(R.CUSTOMER_LABELS.categories).length },
   mergedRoots: rootRows.filter((r) => r.metadata.source === 'both').map((r) => ({ key: r.key, label: r.label, sourceNames: r.metadata.sourceNames, synonym: r.metadata.sourceNames.length > 1 })),
   domainRule: 'incident catalogs inherit the root domain; request and change subs inherit it except under soc roots, where they load general so the Service Desk and the NOC manager keep sight of them',
   normalisations,

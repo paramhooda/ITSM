@@ -23,6 +23,8 @@ interface Chip {
   targetTicketId?: string | null;
   applyLabel?: string;
   link?: { to: string; label: string } | null;
+  /** `requester` when the classification the proposal sits under came from the person who raised the ticket. */
+  source?: 'requester' | null;
 }
 
 const TONE = { info: 'bg-brand-50 text-brand-700 border-brand-200', good: 'bg-emerald-50 text-emerald-700 border-emerald-200', warn: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -79,7 +81,9 @@ export function TriageChips({ ticket, canUpdate, canAssign, canLink, inline }: {
         else if (p.subcategoryId && p.subcategoryId !== ticket.subcategory?.id) parts.push(`type ${labels.subcategory ?? path}`);
         if (p.priorityId && p.priorityId !== ticket.priority?.id && labels.priority) parts.push(`priority ${labels.priority}`);
         if (!parts.length) continue;
-        out.push({ key: s.id, kind, tone: other ? 'warn' : 'info', text: `Grady suggests ${parts.join(' and ')}${conf}${other ? ' · review the classification' : ''}`, detail: s.rationale, suggestion: s, applyLabel: 'Apply' });
+        // `source: 'requester'`: the area or category came from the person who raised it (the portal form, the assistant on the portal) and the leaf was chosen inside it.
+        const fromRequester = p.source === 'requester';
+        out.push({ key: s.id, kind, tone: other ? 'warn' : 'info', text: `Grady suggests ${parts.join(' and ')}${conf}${fromRequester ? ' · under the area the requester chose' : ''}${other ? ' · review the classification' : ''}`, detail: s.rationale, suggestion: s, applyLabel: 'Apply', source: fromRequester ? 'requester' : null });
       } else if (kind === 'assignment') {
         if (s.status !== 'proposed' || !canAssign) continue;
         const userId = typeof p.userId === 'string' ? p.userId : null;
@@ -101,7 +105,7 @@ export function TriageChips({ ticket, canUpdate, canAssign, canLink, inline }: {
 
   if (!chips.length) return null;
   const rendered = chips.map((c) => (
-    <span key={c.key} className={cn('inline-flex items-center gap-1.5 rounded-md border px-2 text-[12.5px] leading-none max-w-full', inline ? 'h-6' : 'h-7', TONE[c.tone])} title={c.detail ?? undefined} data-triage={c.kind}>
+    <span key={c.key} className={cn('inline-flex items-center gap-1.5 rounded-md border px-2 text-[12.5px] leading-none max-w-full', inline ? 'h-6' : 'h-7', TONE[c.tone])} title={c.detail ?? undefined} data-triage={c.kind} data-source={c.source ?? undefined}>
       {inline && <Bot className="h-3.5 w-3.5 shrink-0" aria-label="Grady triage" />}
       <span className="truncate max-w-[48ch]">{c.link ? <Link to={c.link.to} className="hover:underline">{c.text}</Link> : c.text}</span>
       {c.suggestion && (

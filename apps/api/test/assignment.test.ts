@@ -10,10 +10,11 @@ import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket } from '../src/modules/tickets/service';
-import { evaluateAssignment } from '../src/modules/tickets/assignment';
+import { evaluateAssignment, assignmentPreview } from '../src/modules/tickets/assignment';
 import { createConfig, updateConfig } from '../src/modules/config/service';
 import { seedDefaults } from '../src/seed/defaults';
-import { ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, TEAMS_MAP, CATALOG_REPORT, seedAssignmentRules, assignmentRulesSeeded } from '../src/seed/catalog';
+import { ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, TEAMS_MAP, CATALOG_REPORT, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_ROOTS_STAMP } from '../src/seed/catalog';
+import { hasStamp } from '../src/seed/catalog/stamps';
 import { TEAM_SEEDS } from '../src/seed/options';
 import { withSetting } from './_settings';
 
@@ -135,6 +136,55 @@ describe('the seeded routing rules', () => {
     expect(st.assignedTeamId).toBe(team('storage'));
     const pb = await raise({ type: 'problem', title: `Recurring VPN drops ${S}`, categoryId: await withSystem((tx) => optionId(tx, 'ticket_category', 'network__vpn_incident')) });
     expect(pb.assignedTeamId).toBe(team('network_security'));
+  });
+
+  it('routes a root-only incident (the portal\'s Not sure) by the root rule, to the team a catalog with no override gets, and the preview agrees; the root rules name their root', async () => {
+    const root = await withSystem((tx) => optionId(tx, 'ticket_service_area', 'network'));
+    const rules = await seededRules();
+    // Every root rule carries its root first in categoryIds; an override names catalogs alone.
+    const idsOf = (name: string) => ((rules.find((r) => r.name === name)!.conditions as { categoryIds: string[] }).categoryIds);
+    expect(idsOf('Incidents · Network')[0]).toBe(root);
+    expect(idsOf('Changes · Network')[0]).toBe(root);
+    expect(idsOf('Incidents · Network › Firewall, VPN')).not.toContain(root);
+    for (const spec of ASSIGNMENT_RULE_SPECS) if (spec.conditions.rootKey) expect(idsOf(spec.name)).toHaveLength((spec.conditions.categoryKeys?.length ?? 0) + 1);
+    const only = await raise({ type: 'incident', title: `Network trouble, area only ${S}`, categoryId: root });
+    expect(only.assignedTeamId).toBe(team('network'));
+    expect((await activities(only.id)).some((a) => a.type === 'assignment' && a.summary.includes('rule "Incidents · Network"'))).toBe(true);
+    const sw = await raise({ type: 'incident', title: `Switch rebooting ${S}`, categoryId: await withSystem((tx) => optionId(tx, 'ticket_category', 'network__switch_incident')) });
+    expect(sw.assignedTeamId).toBe(only.assignedTeamId);
+    const preview = await withSystem((tx) => assignmentPreview(tx, { ticketType: 'incident', customerId: ids.customer, categoryId: root }));
+    expect(preview).toMatchObject({ teamId: team('network'), teamName: 'Network Team', source: 'rule', ruleName: 'Incidents · Network' });
+  });
+
+  it('the assignment_rules_v2 upgrade adds the root to a seeded root rule still on its seeded catalogs and leaves a re-scoped rule alone', async () => {
+    const root = await withSystem((tx) => optionId(tx, 'ticket_service_area', 'network'));
+    const rules = await seededRules();
+    const network = rules.find((r) => r.name === 'Incidents · Network')!;
+    const hosting = rules.find((r) => r.name === 'Incidents · Managed Hosting')!;
+    const original = { network: network.conditions, hosting: hosting.conditions };
+    const strip = (c: unknown, n: number) => ({ ...(c as Record<string, unknown>), categoryIds: ((c as { categoryIds: string[] }).categoryIds).slice(n) });
+    try {
+      await withSystem(async (tx) => {
+        // The Network rule as v1 seeded it (catalogs alone); the Managed Hosting rule re-scoped by an administrator (the root and its first catalog gone).
+        await tx.update(schema.assignmentRules).set({ conditions: strip(original.network, 1) }).where(eq(schema.assignmentRules.id, network.id));
+        await tx.update(schema.assignmentRules).set({ conditions: strip(original.hosting, 2) }).where(eq(schema.assignmentRules.id, hosting.id));
+        await tx.delete(schema.seedStamps).where(eq(schema.seedStamps.name, ASSIGNMENT_RULES_ROOTS_STAMP));
+      });
+      expect(await withSystem((tx) => evaluateAssignment(tx, { ticketType: 'incident', customerId: ids.customer, categoryId: root }))).toMatchObject({ source: 'fallback' });
+      await withSystem((tx) => seedDefaults(tx));
+      const after = await seededRules();
+      expect((after.find((r) => r.id === network.id)!.conditions as { categoryIds: string[] }).categoryIds).toEqual((original.network as { categoryIds: string[] }).categoryIds);
+      expect(after.find((r) => r.id === hosting.id)!.conditions).toEqual(strip(original.hosting, 2));
+      expect(await withSystem((tx) => hasStamp(tx, ASSIGNMENT_RULES_ROOTS_STAMP))).toBe(true);
+      const [stamp] = await withSystem((tx) => tx.select({ detail: schema.seedStamps.detail }).from(schema.seedStamps).where(eq(schema.seedStamps.name, ASSIGNMENT_RULES_ROOTS_STAMP)));
+      expect(stamp!.detail).toEqual({ updated: 1 });
+      expect(await withSystem((tx) => evaluateAssignment(tx, { ticketType: 'incident', customerId: ids.customer, categoryId: root }))).toMatchObject({ source: 'rule', ruleName: 'Incidents · Network' });
+      // Stamped: a further seed changes nothing, so the re-scoped rule stays as the administrator left it.
+      await withSystem((tx) => seedDefaults(tx));
+      expect((await seededRules()).find((r) => r.id === hosting.id)!.conditions).toEqual(strip(original.hosting, 2));
+    } finally {
+      await withSystem((tx) => tx.update(schema.assignmentRules).set({ conditions: original.hosting }).where(eq(schema.assignmentRules.id, hosting.id)));
+    }
   });
 
   it('routes a change on Server › OS Administration to Server & Virtualization and a licence activation to the Service Desk through subcategoryIds', async () => {

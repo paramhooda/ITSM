@@ -243,7 +243,8 @@ async function priorityFromMatrix(ctx: Ctx, impactId: string | null, urgencyId: 
   return cell ? await optionById(ctx.tx, cell.priorityId) : null;
 }
 
-type ClassifyInput = { title: string; description?: string | null; type?: string | null; domainHint?: string | null };
+/** `withinCategoryId`: the requester's choice (a root or a category); the candidates are the categories under it, so the proposed leaf always sits under what the requester said it was about. */
+type ClassifyInput = { title: string; description?: string | null; type?: string | null; domainHint?: string | null; withinCategoryId?: string | null };
 type Gathered = Awaited<ReturnType<typeof gatherClassification>>;
 
 /**
@@ -258,7 +259,13 @@ export async function gatherClassification(ctx: Ctx, input: ClassifyInput) {
   // The `Legacy classification` root and the categories under it are historical: people can still name them (pickers, resolveOption), the assistant never proposes them for a new ticket.
   const legacyRootIds = new Set(roots.filter((r) => r.key === LEGACY_ROOT_KEY).map((r) => r.id));
   const rootById = new Map(roots.filter((r) => active(r) && !legacyRootIds.has(r.id)).map((r) => [r.id, r]));
-  const cats = categories.filter(active).filter((c) => appliesTo(c, type) && !(c.parentId && legacyRootIds.has(c.parentId)));
+  let cats = categories.filter(active).filter((c) => appliesTo(c, type) && !(c.parentId && legacyRootIds.has(c.parentId)));
+  // The requester's constraint: a root narrows the candidates to its categories, a category to itself (an unknown id leaves the list whole).
+  if (input.withinCategoryId) {
+    const within = input.withinCategoryId;
+    const narrowed = rootById.has(within) ? cats.filter((c) => c.parentId === within) : cats.filter((c) => c.id === within);
+    if (narrowed.length) cats = narrowed;
+  }
   const catIds = new Set(cats.map((c) => c.id));
   const subs = subcategories.filter(active).filter((s) => appliesTo(s, type) && (!s.parentId || catIds.has(s.parentId)));
   const leavesOf = new Map<string, OptionRow[]>();

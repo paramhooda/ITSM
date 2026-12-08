@@ -15,12 +15,34 @@ import { loadLifecycleSettings, reasonRequired } from '@/modules/tickets/setting
 import { activeSlaRows, statusPausesSla, metricLabel } from '@/modules/sla/engine';
 import { loadPauseRule, metricPauses, waitPauses } from '@/modules/sla/pause';
 import { WAITING_ON, waitingOnLabels, type WaitingOn } from '@itsm/shared';
-import { reopenPortalTicket, confirmResolution } from '@/modules/portal/service';
+import { reopenPortalTicket, confirmResolution, createPortalTicket, portalTicketPreview } from '@/modules/portal/service';
+import { portalClassification } from '@/modules/portal/classification';
 import { engineerDirectory } from '@/modules/iam/service';
 import { define, type PreviewDetail } from './types';
 import { ticketRef } from './core';
 import { calendar as changeCalendar } from '@/modules/changes/service';
 import { isCustomerUser, ticketLink, trunc, iso, listQuery, resolveTicket, resolveCustomerId, resolveOption, resolveService, resolveSite, resolveCi, resolveEngineer, resolveTeam, resolveUser, parseWhen, compactTicket } from '../helpers';
+
+/**
+ * The area or category a portal user names for a new incident, resolved inside the
+ * list the portal serves them (`/portal/classification`): by id, key, the customer's
+ * word or the master's label, exact first, then a prefix, then a contained word; two
+ * equal hits name their paths so the user picks one. A word outside the list is
+ * refused with the areas offered, never silently dropped.
+ */
+async function resolvePortalArea(ctx: Ctx, customerId: string, ref?: string | null) {
+  const r = ref?.trim();
+  if (!r) return null;
+  const list = await portalClassification(ctx, customerId);
+  const nodes = list.roots.flatMap((root) => [{ id: root.id, key: root.key, label: root.label, customerLabel: root.customerLabel, path: root.customerLabel }, ...root.categories.map((c) => ({ id: c.id, key: c.key, label: c.label, customerLabel: c.customerLabel, path: `${root.customerLabel} › ${c.customerLabel}` }))]);
+  const low = r.toLowerCase();
+  const words = (n: (typeof nodes)[number]) => [n.id, n.key, n.customerLabel, n.label].map((w) => w.toLowerCase());
+  const tiers = [nodes.filter((n) => words(n).includes(low)), nodes.filter((n) => words(n).some((w) => w.startsWith(low))), nodes.filter((n) => words(n).some((w) => w.includes(low)))];
+  const hits = tiers.find((t) => t.length) ?? [];
+  if (hits.length === 1) return hits[0]!;
+  if (!hits.length) throw new ValidationError(`Unknown area "${r}". The areas you can report an issue about: ${list.roots.map((x) => x.customerLabel).join(', ')}, or Something else.`);
+  throw new ValidationError(`"${r}" is ambiguous: ${hits.slice(0, 8).map((n) => n.path).join(', ')}. Ask the user which one they mean.`);
+}
 
 /** Ticket tools: everything the ticket pages can do, each wrapping the same service function the page uses. */
 
@@ -335,7 +357,7 @@ export const TICKETS: ReturnType<typeof define>[] = [
       priority: z.string().max(40).optional().describe('Priority key (p1..p5) or label'),
       impact: z.string().max(40).optional(),
       urgency: z.string().max(40).optional(),
-      category: z.string().max(80).optional().describe('Ticket category key or label'),
+      category: z.string().max(80).optional().describe('Ticket category key or label; for a portal user the area or category of the organisation\'s issue list (required with the description, impact and urgency when reporting an issue)'),
       service: z.string().max(200).optional(),
       site: z.string().max(200).optional(),
       ci: z.string().max(200).optional().describe('Primary CI name, hostname or IP'),
@@ -346,9 +368,17 @@ export const TICKETS: ReturnType<typeof define>[] = [
     invalidates: ['tickets'],
     run: async (ctx, input) => {
       const customerId = (await resolveCustomerId(ctx, input.customer, true))!;
+      if (isCustomerUser(ctx)) {
+        // The portal path: the same rules as Report an issue (the area, the details, who is affected, how urgent, the site, the fences on the area and the service).
+        const [impact, urgency, site, service] = await Promise.all([resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveSite(ctx, customerId, input.site), resolveService(ctx, input.service)]);
+        const [area, ci] = [await resolvePortalArea(ctx, customerId, input.category), input.ci ? await resolveCi(ctx, input.ci, customerId) : null];
+        const t = await createPortalTicket(ctx, { type: input.type, title: input.title, description: input.description ?? null, categoryId: area?.id ?? null, impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, ciId: ci?.id ?? null });
+        const [cust] = await ctx.tx.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, customerId)).limit(1);
+        return { created: true, number: t.number, id: t.id, title: t.title, status: t.status?.label, priority: t.priority?.label ?? null, customer: cust?.name ?? null, scope: t.scope.status, area: t.pathLabel, handledBy: t.handledBy, link: ticketLink(ctx, t.id) };
+      }
       const [priority, impact, urgency, category, service, site, source] = await Promise.all([resolveOption(ctx, 'ticket_priority', input.priority), resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category, { ticketType: input.type }), resolveService(ctx, input.service), resolveSite(ctx, customerId, input.site), optionByKey(ctx.tx, 'ticket_source', 'ai')]);
       const ci = input.ci ? await resolveCi(ctx, input.ci, customerId) : null;
-      const t = await createTicket(ctx, { type: input.type, customerId, title: input.title, description: input.description ?? null, priorityId: isCustomerUser(ctx) ? null : (priority?.id ?? null), impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, categoryId: category?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, primaryCiId: ci?.id ?? null, ciIds: ci ? [ci.id] : undefined, sourceId: source?.id ?? null, requesterUserId: isCustomerUser(ctx) ? ctx.user.id : null });
+      const t = await createTicket(ctx, { type: input.type, customerId, title: input.title, description: input.description ?? null, priorityId: priority?.id ?? null, impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, categoryId: category?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, primaryCiId: ci?.id ?? null, ciIds: ci ? [ci.id] : undefined, sourceId: source?.id ?? null, requesterUserId: null });
       const d = await getTicket(ctx, t.id);
       return { created: true, number: d.number, id: d.id, title: d.title, status: d.status?.label, priority: d.priority?.label ?? null, customer: d.customer?.name, scope: d.scopeStatus, link: ticketLink(ctx, d.id) };
     },
@@ -362,6 +392,16 @@ export const TICKETS: ReturnType<typeof define>[] = [
       parts.push(`titled "${input.title}"`);
       if (priority) parts.push(`with priority ${priority.label}`);
       if (service) parts.push(`on the service ${service.name}`);
+      if (isCustomerUser(ctx) && input.type === 'incident') {
+        // The portal's required fields, named before the person confirms: the same list `createPortalTicket` refuses with.
+        const [impact, urgency, area] = await Promise.all([resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolvePortalArea(ctx, customerId, input.category)]);
+        const p = await portalTicketPreview(ctx, { title: input.title, description: input.description ?? null, categoryId: area?.id ?? null, impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null });
+        if (area) parts.push(`about ${area.customerLabel}`);
+        if (p.priority) parts.push(`as ${p.priority.label}${p.targets.length ? ` (${p.targets.map((t) => `${metricLabel(t.metric as never).toLowerCase()} within ${t.words}`).join(', ')})` : ''}`);
+        const lines = [parts.join(' ')];
+        if (p.missing.length) lines.push(`Still needed before it can be raised: ${p.missing.join(', ')}.`);
+        return { text: lines.join(' '), lines };
+      }
       return parts.join(' ');
     },
   }),

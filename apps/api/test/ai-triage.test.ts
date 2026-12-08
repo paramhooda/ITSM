@@ -368,6 +368,47 @@ describe('triage on arrival', () => {
     }
   });
 
+  it('keeps the area the requester chose and proposes the incident type under it, with or without a provider; the category is never replaced', async () => {
+    const [root, portalSource, vpn] = await withSystem(async (tx) => [await optionId(tx, 'ticket_service_area', 'network'), await optionId(tx, 'ticket_source', 'portal'), await optionId(tx, 'ticket_category', 'network__vpn_incident')]);
+    // A portal incident on the Network area alone (the form's Not sure), with words that name a Network catalog: the heuristic proposes inside the area.
+    const t = await newTicket(`VPN tunnel keeps dropping ${S}`, { sourceId: portalSource, categoryId: root, description: 'The VPN disconnects every few minutes for everyone at the branch; reconnecting does not help.' });
+    expect(t.categoryId).toBe(root);
+    const out = await triageTicket(t.id);
+    expect(out.classification?.status).toBe('proposed');
+    const cls = (await suggestionsFor(t.id)).find((r) => r.kind === 'classification')!;
+    const payload = cls.payload as { withinCategoryId?: string; source?: string; categoryId?: string | null; current?: { categoryId?: string | null } };
+    expect(payload.withinCategoryId).toBe(root);
+    expect(payload.source).toBe('requester');
+    expect(payload.categoryId).toBe(vpn);
+    expect(payload.current?.categoryId).toBe(root);
+    const [row] = await withSystem((tx) => tx.select({ categoryId: schema.tickets.categoryId, parent: schema.configOptions.parentId }).from(schema.tickets).innerJoin(schema.configOptions, eq(schema.configOptions.id, payload.categoryId!)).where(eq(schema.tickets.id, t.id)));
+    expect(row!.categoryId).toBe(root); // the requester's choice stands; the proposal waits for a person
+    expect(row!.parent).toBe(root); // the proposed catalog sits under it
+    // A provider sure about a catalog outside the area is held to the subtree: its category is not among the candidates, so the proposal carries no category outside Network.
+    ai.setProviderForTests(fake(95));
+    try {
+      const t2 = await newTicket(`Wireless keeps dropping in the warehouse ${S}`, { sourceId: portalSource, categoryId: root, description: 'The Wi-Fi drops every few minutes across the warehouse floor.' });
+      await triageTicket(t2.id);
+      const p2 = (await suggestionsFor(t2.id)).find((r) => r.kind === 'classification')!.payload as { withinCategoryId?: string; source?: string; categoryId?: string | null };
+      expect(p2.withinCategoryId).toBe(root);
+      expect(p2.source).toBe('requester');
+      expect(p2.categoryId).not.toBe(ids.backup);
+      if (p2.categoryId) {
+        const [cat] = await withSystem((tx) => tx.select({ parentId: schema.configOptions.parentId }).from(schema.configOptions).where(eq(schema.configOptions.id, p2.categoryId!)));
+        expect(cat!.parentId).toBe(root);
+      }
+      const [row2] = await withSystem((tx) => tx.select({ categoryId: schema.tickets.categoryId }).from(schema.tickets).where(eq(schema.tickets.id, t2.id)));
+      expect(row2!.categoryId).toBe(root);
+    } finally {
+      ai.setProviderForTests(null);
+    }
+    // A ticket raised by staff on a category: the chip says the creator chose it.
+    const t3 = await newTicket(`Firewall licence expiring ${S}`, { sourceId: ids.engineerSrc, categoryId: vpn, description: 'The VPN concentrator reports an expired licence.' });
+    await triageTicket(t3.id);
+    const p3 = (await suggestionsFor(t3.id)).find((r) => r.kind === 'classification')?.payload as { withinCategoryId?: string; source?: string } | undefined;
+    if (p3) expect(p3).toMatchObject({ withinCategoryId: vpn, source: 'creator' });
+  });
+
   it('skips classification for a request raised from a catalog item and proposes the owner within its team', async () => {
     if (!ids.accessRequest) throw new Error('the platform catalog item access_request is not seeded');
     const t = await asAdmin(async (ctx) => {

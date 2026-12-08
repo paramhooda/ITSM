@@ -421,7 +421,7 @@ export const compactTimeline = (items: Awaited<ReturnType<typeof timeline>>['ite
 export const period = (days: number) => new Date(Date.now() - days * 86_400_000);
 
 /** Fills the flag keys `ListQuery` requires (zod transforms make them required-but-undefined). */
-export const listQuery = (q: Partial<ListQuery>): ListQuery => ({ page: 1, pageSize: 20, order: 'desc', unassigned: undefined, mine: undefined, watching: undefined, isMajor: undefined, open: undefined, knownError: undefined, other: undefined, ...q });
+export const listQuery = (q: Partial<ListQuery>): ListQuery => ({ page: 1, pageSize: 20, order: 'desc', unassigned: undefined, mine: undefined, watching: undefined, isMajor: undefined, open: undefined, knownError: undefined, other: undefined, areaOnly: undefined, ...q });
 
 /** Display name of a customer the caller may see (used in previews). */
 export async function customerName(ctx: Ctx, id: string): Promise<string> {

@@ -3,6 +3,8 @@ import type { WaitingOn } from '@itsm/shared';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import { logger } from '@/core/logger';
+import { CLASSIFICATION_ROWS } from './catalog/rows';
+import { once } from './catalog/stamps';
 
 /**
  * Upgrades applied by the seed on every start, never by migration SQL, so an
@@ -65,6 +67,32 @@ export async function applyOptionUpgrades(tx: Tx) {
     const n = await u.apply(tx);
     if (n) logger.info({ type: u.type, key: u.key, rows: n }, `option upgrade: ${u.why}`);
   }
+}
+
+/**
+ * `customer_labels_v1`: the portal's customer-facing words (`metadata.customerLabel`)
+ * on the classification roots and catalogs of the masters, for an installation that
+ * seeded the trees before the words existed. Runs once (`seed_stamps`) and fills only
+ * system rows that carry no `customerLabel` yet, so a label an administrator typed on
+ * Option lists is kept; a fresh database inserts the words with the rows and the
+ * stamp finds nothing to do.
+ */
+export const CUSTOMER_LABELS_STAMP = 'customer_labels_v1';
+
+export async function applyCustomerLabelUpgrade(tx: Tx) {
+  return once(tx, CUSTOMER_LABELS_STAMP, async () => {
+    const rows = [...CLASSIFICATION_ROWS.roots.map((r) => ({ type: 'ticket_service_area', ...r })), ...CLASSIFICATION_ROWS.categories.map((r) => ({ type: 'ticket_category', ...r }))].filter((r) => typeof r.metadata.customerLabel === 'string');
+    let updated = 0;
+    for (const r of rows) {
+      const done = await tx
+        .update(schema.configOptions)
+        .set({ metadata: sql`coalesce(${schema.configOptions.metadata}, '{}'::jsonb) || jsonb_build_object('customerLabel', ${r.metadata.customerLabel as string}::text)` })
+        .where(and(eq(schema.configOptions.type, r.type), eq(schema.configOptions.key, r.key), eq(schema.configOptions.isSystem, true), sql`NOT (coalesce(${schema.configOptions.metadata}, '{}'::jsonb) ? 'customerLabel')`))
+        .returning({ id: schema.configOptions.id });
+      updated += done.length;
+    }
+    return { rows: rows.length, updated };
+  });
 }
 
 const LEGACY_REASON = 'Set before reasons were recorded';

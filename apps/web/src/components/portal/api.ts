@@ -143,15 +143,20 @@ export interface PortalTicket {
   impact: OptionLabel | null;
   urgency: OptionLabel | null;
   category: OptionLabel | null;
-  /** "Service area › Category", so the badge never reads "DNS Incident" without its area. */
+  /** The classification in the customer's words ("Network, Wi-Fi & VPN › VPN"); the area alone when the requester was not sure of the category. */
   pathLabel?: string | null;
+  /** True when the ticket is classified to its area only (the desk or triage still picks the category). */
+  areaOnly?: boolean;
   site: { id: string; name: string; code: string } | null;
   service: { id: string; name: string; key: string } | null;
   requester: { id: string; name: string } | null;
   requesterContact: { name: string } | null;
   isMine: boolean;
   assignee: { name: string; firstName: string | null } | null;
+  /** Null when the provider keeps team names private (`portal.show_assigned_team` off). */
   team: { id: string; name: string } | null;
+  /** "Handled by …": the team by name, else "our {service} team" or "our service desk"; never the engineer until assigned. */
+  handledBy?: string;
   catalogItem: { id: string; name: string } | null;
   form: { key: string; label: string; type: string; value: unknown }[];
   cis: { id: string; name: string; hostname: string | null; ipAddress: string | null; role: string }[];
@@ -735,8 +740,115 @@ export interface PortalHome {
   csat: { avg: number | null; responses: number; satisfiedPct: number | null; pending: { count: number; items: { ticketId: string; number: string; title: string; requestedAt: string; expiresAt: string }[] } };
 }
 
+// ---------------------------------------------------------------- the issue form's inputs (GET /portal/classification, GET /portal/options, POST /portal/tickets/preview)
+
+/** One area or category of the customer-safe classification: the customer's words, and how the organisation's scope annotates it. */
+export interface PortalClassificationNode {
+  id: string;
+  key: string;
+  /** The master's label (what the staff see). */
+  label: string;
+  /** The customer's words (`metadata.customerLabel`, else the label without " Incident"). */
+  customerLabel: string;
+  /** True under an in-scope item of a covering contract, false under an out-of-scope one (the note is the item's name), null when coverage decides. */
+  covered: boolean | null;
+  note: string | null;
+}
+export interface PortalClassificationRoot extends PortalClassificationNode {
+  domain: string;
+  categories: PortalClassificationNode[];
+}
+export interface PortalClassification {
+  /** `scope` when a scope item names a classification (the staff preview says so); the list is the same either way. */
+  source: 'scope' | 'all';
+  /** Covered areas first, then the masters' order; every customer-safe incident area. */
+  roots: PortalClassificationRoot[];
+}
+
+export interface PortalOptionLite {
+  id: string;
+  key: string;
+  label: string;
+  level: number | null;
+  color: string | null;
+  isDefault: boolean;
+}
+/** What the issue form needs beside the classification; nothing a customer should not see. */
+export interface PortalOptions {
+  impacts: PortalOptionLite[];
+  urgencies: PortalOptionLite[];
+  priorities: PortalOptionLite[];
+  matrix: { impactId: string; urgencyId: string; priorityId: string }[];
+  /** The covered services, id and name only. */
+  services: { id: string; name: string }[];
+  /** The organisation's active sites: how many, the one the form starts on (the requester's own, else the primary) and whether the site rule asks for one. */
+  sites: { count: number; defaultSiteId: string | null; required: boolean };
+  /** The ten `portal.issue_form.*` rules as the server enforces them (a missing row reads as its shipped default). */
+  settings: Record<string, unknown>;
+  /** The configuration item types by name (the inventory's Type pill). */
+  ciTypes: { id: string; key: string; name: string }[];
+  preview: boolean;
+}
+
+export interface PortalTicketPreviewBody {
+  title?: string | null;
+  description?: string | null;
+  siteId?: string | null;
+  serviceId?: string | null;
+  categoryId?: string | null;
+  areaOther?: boolean;
+  impactId?: string | null;
+  urgencyId?: string | null;
+  ciId?: string | null;
+  assetId?: string | null;
+}
+export interface PortalTicketPreviewTarget {
+  metric: string;
+  minutes: number;
+  /** In the units of the clock it runs on: "15 min", "4 bh", "2 bd", "4h" (the shared `formatTarget`). */
+  words: string;
+  calendarTime: boolean;
+  dayMinutes: number;
+}
+/** What the ticket being typed would get, computed the way creation computes it; nothing is stored. */
+export interface PortalTicketPreview {
+  priority: { id: string; key: string; label: string; level: number | null } | null;
+  /** `note` is the out-of-scope item's name when the chosen area or category is excluded. */
+  scope: { status: 'in_scope' | 'out_of_scope' | 'unknown'; label: string; note: string | null };
+  contract: { number: string; name: string; slaPolicyName: string | null } | null;
+  targets: PortalTicketPreviewTarget[];
+  /** Null under `portal.show_assigned_team = false`; `handledBy` then names the service. */
+  team: { name: string } | null;
+  handledBy: string;
+  /** The required fields still missing, in the customer's words and the form's order. */
+  missing: string[];
+}
+
+/** `POST /portal/tickets`: which fields an incident needs is decided by the `portal.issue_form.*` settings (the server refuses with `{ missing }`). */
+export interface PortalCreateTicketBody {
+  type: 'incident' | 'request';
+  title: string;
+  description?: string | null;
+  siteId?: string | null;
+  serviceId?: string | null;
+  catalogItemId?: string | null;
+  formData?: Record<string, unknown>;
+  /** A root or a category of the served list; a root alone when the requester is not sure; null with `areaOther` for Something else. */
+  categoryId?: string | null;
+  areaOther?: boolean;
+  impactId?: string | null;
+  urgencyId?: string | null;
+  ciId?: string | null;
+  assetId?: string | null;
+  affectedUsers?: number | null;
+  contactPhone?: string | null;
+}
+
 export const pk = {
   me: ['portal', 'me'] as const,
+  classification: ['portal', 'classification'] as const,
+  options: ['portal', 'options'] as const,
+  ticketPreview: (body: PortalTicketPreviewBody) => ['portal', 'tickets', 'preview', body] as const,
   home: (params: Record<string, unknown>) => ['dashboards', 'customer', 'portal', params] as const,
   catalog: ['portal', 'catalog'] as const,
   catalogItem: (id: string) => ['portal', 'catalog', 'item', id] as const,
@@ -771,7 +883,13 @@ export const portalApi = {
   /** The list's tiles, chips and pills for the same filters (paging and sort left out). */
   ticketStats: (params: Record<string, unknown>) => get<PortalTicketStats>('/portal/tickets/stats', params),
   ticket: (id: string) => get<PortalTicket>(`/portal/tickets/${id}`),
-  createTicket: (body: Record<string, unknown>) => post<PortalTicket>('/portal/tickets', body),
+  createTicket: (body: PortalCreateTicketBody) => post<PortalTicket>('/portal/tickets', body),
+  /** The customer-safe areas and categories for the issue form, ordered and annotated by the organisation's scope. */
+  classification: () => get<PortalClassification>('/portal/classification', { type: 'incident' }),
+  /** The issue form's option lists, the covered services, the site default and the form's rules. */
+  options: () => get<PortalOptions>('/portal/options'),
+  /** The priority, targets, team and scope the ticket being typed would get, and what is still missing. */
+  previewTicket: (body: PortalTicketPreviewBody) => post<PortalTicketPreview>('/portal/tickets/preview', body),
   comment: (id: string, body: string) => post(`/portal/tickets/${id}/comments`, { body }),
   reopen: (id: string, reason: string) => post<PortalTicket>(`/portal/tickets/${id}/reopen`, { reason }),
   confirmClose: (id: string, comment?: string | null) => post<PortalTicket>(`/portal/tickets/${id}/close-confirm`, { comment: comment || null }),

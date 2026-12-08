@@ -37,6 +37,7 @@ import {
   optionsOfType,
   reloadTicket,
   requireAction,
+  requireClassification,
   requireOption,
   statusApplies,
   toLabel,
@@ -59,7 +60,8 @@ async function defaultOption(ctx: Ctx, type: string): Promise<OptionRow | null> 
   return all.find((o) => o.isDefault && o.isActive) ?? null;
 }
 
-async function assertCustomerEntities(ctx: Ctx, customerId: string, input: { siteId?: string | null; requesterContactId?: string | null; primaryCiId?: string | null; primaryAssetId?: string | null; ciIds?: string[]; assetIds?: string[]; parentTicketId?: string | null; contractId?: string | null }) {
+/** Refuses a site, contact, contract, CI, asset or parent ticket of another customer (creation, edits and the portal's preview all run it). */
+export async function assertCustomerEntities(ctx: Ctx, customerId: string, input: { siteId?: string | null; requesterContactId?: string | null; primaryCiId?: string | null; primaryAssetId?: string | null; ciIds?: string[]; assetIds?: string[]; parentTicketId?: string | null; contractId?: string | null }) {
   if (input.siteId) {
     const [s] = await ctx.tx.select({ customerId: schema.sites.customerId }).from(schema.sites).where(eq(schema.sites.id, input.siteId)).limit(1);
     if (!s || s.customerId !== customerId) throw new ValidationError('Site does not belong to the customer');
@@ -171,8 +173,9 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     if (changeInput.scheduledStart) await assertWindowAllowed(ctx, { customerId, changeType: changeInput.changeType ?? 'normal', start: changeInput.scheduledStart, end: changeInput.scheduledEnd ?? null });
   }
 
-  // Validate option ids by type
-  const category = await requireOption(ctx.tx, 'ticket_category', categoryId, 'category');
+  // Validate option ids by type. The classification may stop at a root (the portal's "what is it about" without a catalog):
+  // scope, routing, the path label and the dashboards read a root there; the resolve rules never count it as classified.
+  const category = await requireClassification(ctx.tx, categoryId, { allowRoot: true });
   const subcategory = await requireOption(ctx.tx, 'ticket_subcategory', subcategoryId, 'subcategory');
   if (subcategory && category && subcategory.parentId && subcategory.parentId !== category.id) throw new ValidationError('Subcategory does not belong to the selected category');
   await requireOption(ctx.tx, 'ticket_impact', input.impactId, 'impact');
@@ -198,7 +201,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   if (sourceId) await requireOption(ctx.tx, 'ticket_source', sourceId, 'source');
   if (!sourceId) sourceId = (await optionByKey(ctx.tx, 'ticket_source', customer ? 'portal' : ctx.source === 'integration' ? 'api' : ctx.source === 'ai' ? 'ai' : 'engineer'))?.id ?? (await defaultOption(ctx, 'ticket_source'))?.id ?? null;
 
-  // Service → domain fallback; category domain wins
+  // Service → domain fallback; the category's domain wins (a root carries its domain like a category)
   let domain = category?.domain ?? 'general';
   if (domain === 'general' && serviceId) {
     const [svc] = await ctx.tx.select({ domain: schema.services.domain }).from(schema.services).where(eq(schema.services.id, serviceId)).limit(1);
@@ -326,7 +329,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   let current = ticket;
   await applySlas(ctx.tx, current, actorOf(ctx), { reason: 'created' });
   if (assigneeId) await markAcknowledged(ctx.tx, current, actorOf(ctx), now);
-  await notifyTicketEvent(ctx, 'ticket.created', current);
+  await notifyTicketEvent(ctx, 'ticket.created', current, { approvalRequired: !!approvalWorkflowId });
   if (assigneeId && assigneeId !== ctx.user.id) await notifyTicketEvent(ctx, 'ticket.assigned', current);
   if (approvalWorkflowId) {
     current = await reloadTicket(ctx.tx, ticket.id);

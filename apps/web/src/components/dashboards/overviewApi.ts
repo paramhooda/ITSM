@@ -147,6 +147,8 @@ export interface DeskKpis {
   resolutionBreached: number;
   /** Open tickets whose incident type is a catalog's `Other`: the taxonomy's review queue, a door to the list with `other=true`. */
   other: number;
+  /** Open tickets classified to a service area alone (the portal's "Not sure", the assistant's area-level choice): the desk still picks the category; a door to the list with `areaOnly=true`. */
+  areaOnly: number;
 }
 
 export interface OverviewDesk {
