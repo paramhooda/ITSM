@@ -38,7 +38,7 @@ const status = (key: string) => STATUSES.find((s) => s.key === key)!;
 const ALL: TicketPermissions = { update: true, assign: true, resolve: true, close: true, reopen: true, cancel: true, comment: true, workNote: true, time: true, scope: true, escalate: true, problem: true, change: true, assessRisk: true, approve: true, tasks: true, links: true, watch: true, major: true, survey: true };
 const NONE: TicketPermissions = { update: false, assign: false, resolve: false, close: false, reopen: false, cancel: false, comment: false, workNote: false, time: false, scope: false, escalate: false, problem: false, change: false, assessRisk: false, approve: false, tasks: false, links: false, watch: false, major: false };
 
-const SETTINGS: NextActionSettings = nextActionSettingsOf({ 'tickets.auto_close_days': 5, 'approvals.rejection_note_required': 'portal', 'approvals.default_due_days': 3 }, { transitionRules: 'strict', pendingReasonRequired: 'customer', cancelCommentRequired: false, reopenCommentRequired: false });
+const SETTINGS: NextActionSettings = nextActionSettingsOf({ 'tickets.auto_close_days': 5, 'approvals.rejection_note_required': 'portal', 'approvals.default_due_days': 3 }, { transitionRules: 'strict', pendingReasonRequired: 'customer', cancelCommentRequired: false, reopenCommentRequired: false, rejectedChange: 'return', rejectionNoteRequired: 'portal' });
 
 const sla = (metric: string, label: string, over: Partial<SlaMetricSummary> = {}): SlaMetricSummary => ({ id: `sla-${metric}`, metric, label, state: 'running', policyId: 'pol', targetMinutes: 480, warnPct: 75, calendarTime: false, startedAt: hoursAgo(10), dueAt: hoursAgo(-6), pausedAt: null, pausedMinutes: 0, elapsedMinutes: 240, remainingMinutes: 240, pctConsumed: 50, breached: false, warned: false, completedAt: null, breachedAt: null, dayMinutes: 540, targetText: '8 bh', ...over });
 
@@ -390,8 +390,10 @@ describe('stateRequirements (round 1: the rules the lifecycle settings already c
 describe('settings and the auto-close date', () => {
   it('reads the public settings with the shipped defaults as fallbacks', () => {
     const s = nextActionSettingsOf(undefined, SETTINGS.lifecycle);
-    expect(s).toMatchObject({ autoCloseDays: 5, rejectionNoteRequired: 'portal', defaultDueDays: 3 });
-    expect(nextActionSettingsOf({ 'tickets.auto_close_days': '7', 'approvals.rejection_note_required': 'all', 'approvals.default_due_days': 0 }, SETTINGS.lifecycle)).toMatchObject({ autoCloseDays: 7, rejectionNoteRequired: 'all', defaultDueDays: 0 });
+    // The shipped rejection-note rule is `all` (staff too); a written `portal` or `none` is read as such.
+    expect(s).toMatchObject({ autoCloseDays: 5, rejectionNoteRequired: 'all', defaultDueDays: 3 });
+    expect(nextActionSettingsOf({ 'tickets.auto_close_days': '7', 'approvals.rejection_note_required': 'portal', 'approvals.default_due_days': 0 }, SETTINGS.lifecycle)).toMatchObject({ autoCloseDays: 7, rejectionNoteRequired: 'portal', defaultDueDays: 0 });
+    expect(nextActionSettingsOf({ 'approvals.rejection_note_required': 'Strict' }, SETTINGS.lifecycle).rejectionNoteRequired).toBe('all');
   });
   it('autoCloseAt adds the days to the resolution time; null without a resolution or with the job off', () => {
     expect(autoCloseAt('2025-12-01T10:00:00.000Z', { autoCloseDays: 5 })).toBe('2025-12-06T10:00:00.000Z');

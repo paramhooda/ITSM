@@ -27,6 +27,15 @@ import { buildSystemPrompt, describeScope } from '../src/modules/ai/prompt';
 import { fenceToolResult, belongsElsewhere, fenceAnswer, collectSeen, ANSWER_FENCE_NOTE } from '../src/modules/ai/fence';
 import * as ai from '../src/modules/ai/service';
 import * as briefings from '../src/modules/briefings/service';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-ai-iso-${S}`, ip: '127.0.0.1' };
@@ -545,3 +554,5 @@ describe('prompt and conversations', () => {
     }
   });
 });
+
+afterAll(() => restoreCreationRules());

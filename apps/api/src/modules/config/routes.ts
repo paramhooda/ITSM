@@ -70,6 +70,11 @@ export default async function routes(app: FastifyInstance) {
 
   r.get('/config/settings', { preHandler: app.auth('admin:system', 'admin:config'), schema: { tags: ['config'] } }, h((ctx) => svc.listSettings(ctx)));
   r.put('/config/settings', { preHandler: app.auth('admin:system'), schema: { tags: ['config'], body: z.record(z.string(), z.unknown()) } }, h((ctx, req) => svc.updateSettings(ctx, req.body as Record<string, unknown>)));
+  /** "Use the shipped defaults" (the group) or a row's "Shipped default" (`keys`): writes the shipped values of the enforcement rules and the flipped lifecycle keys whose commit has shipped, audited. */
+  r.post('/config/settings/reset', { preHandler: app.auth('admin:system'), schema: { tags: ['config'], body: z.object({ group: z.enum(['enforcement']), keys: z.array(z.string().max(120)).max(100).optional() }) } }, h((ctx, req) => {
+    const body = req.body as { group: 'enforcement'; keys?: string[] };
+    return svc.resetSettings(ctx, body.group, body.keys);
+  }));
 
   r.get('/config/holiday-calendars/:id/holidays', { preHandler: app.auth(), schema: { tags: ['config'], params: idParam } }, h((ctx, req) => svc.listHolidays(ctx, (req.params as { id: string }).id)));
   r.put('/config/holiday-calendars/:id/holidays', { preHandler: app.auth('admin:config'), schema: { tags: ['config'], params: idParam, body: z.object({ items: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), name: z.string().min(1).max(120) })) }) } }, h((ctx, req) => svc.setHolidays(ctx, (req.params as { id: string }).id, (req.body as { items: { date: string; name: string }[] }).items)));

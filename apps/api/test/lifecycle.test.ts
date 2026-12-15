@@ -21,10 +21,18 @@ import { addComment, timeline } from '../src/modules/tickets/activity';
 import { changeStatusCore, resumeFromPending } from '../src/modules/tickets/status';
 import { requestApproval, decide } from '../src/modules/tickets/approvals';
 import { applyTicketUpgrades, applyOptionUpgrades } from '../src/seed/upgrades';
-import { withSetting } from './_settings';
+import { withSetting, relaxCreationRules } from './_settings';
 import { toolByName } from '../src/modules/ai/tools';
 import { compactDetail } from '../src/modules/ai/helpers';
 import type { PreviewDetail } from '../src/modules/ai/tools/types';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-lifecycle-${S}` };
@@ -161,26 +169,30 @@ describe('the transition matrix', () => {
     });
   });
 
-  it('standard (the default): any move among new, open, pending and resolved; closed and cancelled come back to work only', async () => {
+  it('strict is the shipped default (a malformed value reads as strict); standard: any move among new, open, pending and resolved; closed and cancelled come back to work only', async () => {
     const t = await newIncident('Matrix standard');
-    expect((await withSystem((tx) => tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, 'tickets.transition_rules'))))[0]?.value).toBe('standard');
-    await runMatrix(t.id, 'standard');
+    expect((await withSystem((tx) => tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, 'tickets.transition_rules'))))[0]?.value).toBe('strict');
     await force(t.id, 'new');
-    expect((await move(t.id, 'closed')).statusId).toBe(st.closed!.id);
-    await force(t.id, 'pending_customer', { waitingOn: 'customer', reason: 'x' });
-    expect((await move(t.id, 'closed')).statusId).toBe(st.closed!.id);
-    await force(t.id, 'in_progress');
-    expect((await move(t.id, 'new')).statusId).toBe(st.new!.id);
-    await force(t.id, 'resolved');
-    expect((await move(t.id, 'pending_customer', { pendingReason: 'one more thing' })).statusId).toBe(st.pending_customer!.id);
-    await force(t.id, 'closed');
-    await expect(move(t.id, 'pending_customer', { pendingReason: 'x' })).rejects.toThrow(/cannot move from Closed to Pending Customer/);
-    await force(t.id, 'cancelled');
-    await expect(move(t.id, 'resolved', { resolutionNotes: 'x' })).rejects.toThrow(/cannot move from Cancelled to Resolved/);
-    // A malformed value is read as the default.
-    await withSetting('tickets.transition_rules', 'whatever', async () => {
+    await expect(move(t.id, 'closed')).rejects.toThrow(/cannot move from New to Closed/);
+    await withSetting('tickets.transition_rules', 'standard', async () => {
+      await runMatrix(t.id, 'standard');
       await force(t.id, 'new');
       expect((await move(t.id, 'closed')).statusId).toBe(st.closed!.id);
+      await force(t.id, 'pending_customer', { waitingOn: 'customer', reason: 'x' });
+      expect((await move(t.id, 'closed')).statusId).toBe(st.closed!.id);
+      await force(t.id, 'in_progress');
+      expect((await move(t.id, 'new')).statusId).toBe(st.new!.id);
+      await force(t.id, 'resolved');
+      expect((await move(t.id, 'pending_customer', { pendingReason: 'one more thing' })).statusId).toBe(st.pending_customer!.id);
+      await force(t.id, 'closed');
+      await expect(move(t.id, 'pending_customer', { pendingReason: 'x' })).rejects.toThrow(/cannot move from Closed to Pending Customer/);
+      await force(t.id, 'cancelled');
+      await expect(move(t.id, 'resolved', { resolutionNotes: 'x' })).rejects.toThrow(/cannot move from Cancelled to Resolved/);
+    });
+    // A malformed value is read as the shipped default, strict: New cannot close.
+    await withSetting('tickets.transition_rules', 'whatever', async () => {
+      await force(t.id, 'new');
+      await expect(move(t.id, 'closed')).rejects.toThrow(/cannot move from New to Closed/);
     });
   });
 
@@ -215,8 +227,11 @@ describe('the transition matrix', () => {
 });
 
 describe('entering a wait', () => {
-  it('needs a reason for a customer wait by default (on the status endpoint, in bulk, through the assistant and on reply-and-wait); a supplier wait passes without one, with no reason stored and no comment posted', async () => {
+  it('needs a reason for every wait by default (on the status endpoint, in bulk, through the assistant and on reply-and-wait); under `customer` a supplier wait passes without one, with no reason stored and no comment posted', async () => {
     const t = await newIncident('Reason rule');
+    // The shipped default is `always`: a supplier wait needs a reason too.
+    await expect(asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_vendor!.id }))).rejects.toThrow(/A reason is required to put .* on hold/);
+    await withSetting('tickets.pending_reason_required', 'customer', async () => {
     await expect(asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_customer!.id }))).rejects.toThrow(/A reason is required to put .* on hold/);
     const bulk = await asAdmin((ctx) => bulkAction(ctx, { ids: [t.id], action: 'status', payload: { statusId: st.pending_customer!.id } }));
     expect(bulk.failed).toBe(1);
@@ -245,6 +260,7 @@ describe('entering a wait', () => {
     await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.in_progress!.id }));
     const res = (await asAdmin((ctx) => tool.run(ctx, { ticket: t.number, status: 'on_hold', waitingOn: 'agreement' }))) as { pending: { waitingOn: string; reason: string | null } };
     expect(res.pending).toMatchObject({ waitingOn: 'agreement', reason: null });
+    });
   });
 
   it('tickets.pending_reason_required = always refuses every wait without a reason; never accepts every wait without one', async () => {
@@ -288,7 +304,7 @@ describe('entering a wait', () => {
     expect((await slas(c.id)).every((r) => r.state !== 'paused')).toBe(true);
   });
 
-  it('sets the seven columns, derives the party from the key, refuses On Hold without a choice, rewrites on a same-status call and clears on exit', async () => {
+  it('sets the seven columns, derives the party from the key, refuses On Hold without a choice, rewrites on a same-status call and clears on exit', () => withSetting('tickets.pending_reason_required', 'customer', async () => {
     const t = await newIncident('Columns');
     const when = new Date('2030-02-01T00:00:00Z');
     const a = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_vendor!.id, pendingReason: 'ISP is replacing the line card', pendingReference: 'ISP-9', expectedAt: when }));
@@ -323,7 +339,7 @@ describe('entering a wait', () => {
     const e = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.in_progress!.id }));
     for (const k of ['pendingReason', 'pendingWaitingOn', 'pendingExpectedAt', 'pendingReference', 'pendingReasonVisible', 'pendingSetBy', 'pendingSetAt'] as const) expect(e[k], k).toBeNull();
     expect((await activities(t.id, 'pending'))[0]!.summary).toMatch(/^Resumed · by /);
-  });
+  }));
 });
 
 describe('the fence between the customer and the desk', () => {
@@ -478,8 +494,10 @@ describe('resuming', () => {
     expect((await activities(r.id, 'status'))[0]!.summary).toMatch(/Approved by Meera Approver · back with the service desk/);
   });
 
-  it('cancelling and reopening need no comment by default (the audit row and the reopen count carry the trace); a customer may still cancel their own new ticket', async () => {
+  it('cancelling and reopening need a comment by default; relaxed, the audit row and the reopen count carry the trace; a customer may still cancel their own new ticket', async () => {
     const t = await newIncident('Cancel default');
+    await expect(asAdmin((ctx) => cancelTicket(ctx, t.id, {}))).rejects.toThrow(/reason is required to cancel/);
+    await withSetting('tickets.cancel_comment_required', false, () => withSetting('tickets.reopen_comment_required', false, async () => {
     const cancelled = await asAdmin((ctx) => cancelTicket(ctx, t.id, {}));
     expect(cancelled.statusId).toBe(st.cancelled!.id);
     const audit = await withSystem((tx) => tx.select().from(schema.auditLog).where(and(eq(schema.auditLog.entityId, t.id), eq(schema.auditLog.action, 'ticket.cancel'))));
@@ -492,6 +510,7 @@ describe('resuming', () => {
     const own = await asPortal((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customer, title: `Own ticket ${S}`, description: 'mine' }));
     tickets.push(own.id);
     expect((await asPortal((ctx) => cancelTicket(ctx, own.id, {}))).statusId).toBe(st.cancelled!.id);
+    }));
   });
 
   it('tickets.cancel_comment_required and tickets.reopen_comment_required hold staff to a reason, never the customer', async () => {
@@ -569,18 +588,21 @@ describe('the assistant', () => {
     expect(p.lines!.some((l) => /^Resolution( and Restoration)? clocks? pauses?; the (response|acknowledgement)( and \w+)? clocks? keeps? running$/.test(l)), JSON.stringify(p.lines)).toBe(true);
     const hold = (await asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'on_hold', reason: 'capacity', waitingOn: 'internal' }))) as PreviewDetail;
     expect(hold.lines).toEqual(expect.arrayContaining(['Clocks keep running (internal hold)', 'The customer is not told (an internal hold is not shown in the portal)']));
-    // A supplier wait without a reason is said, not refused, under the default; the clock line comes from the policy.
-    const vendor = (await asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'pending_vendor' }))) as PreviewDetail;
-    expect(vendor.lines).toEqual(expect.arrayContaining(['Waiting on a supplier or third party', 'No reason given (not required for a supplier wait; a customer wait needs one)']));
-    expect(vendor.lines!.some((l) => /^Resolution( and Restoration)? clocks? pauses?/.test(l)), JSON.stringify(vendor.lines)).toBe(true);
+    // A supplier wait without a reason is refused under the shipped default (`always`) and said, not refused, under `customer`; the clock line comes from the policy.
+    await expect(asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'pending_vendor' }))).rejects.toThrow(/reason is required/);
+    await withSetting('tickets.pending_reason_required', 'customer', async () => {
+      const vendor = (await asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'pending_vendor' }))) as PreviewDetail;
+      expect(vendor.lines).toEqual(expect.arrayContaining(['Waiting on a supplier or third party', 'No reason given (not required for a supplier wait; a customer wait needs one)']));
+      expect(vendor.lines!.some((l) => /^Resolution( and Restoration)? clocks? pauses?/.test(l)), JSON.stringify(vendor.lines)).toBe(true);
+    });
     const req = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customer, title: `Approval by hand ${S}`, description: 'x' }));
     tickets.push(req.id);
     await expect(asAdmin((ctx) => tool.preview!(ctx, { ticket: req.number, status: 'awaiting_approval', reason: 'x' }))).rejects.toThrow(/request_approval/);
-    // New → Closed is refused under strict only.
-    await withSetting('tickets.transition_rules', 'strict', async () => {
-      await expect(asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'closed' }))).rejects.toThrow(/cannot move from New to Closed/);
+    // New → Closed is refused under strict (the shipped default) and said under standard.
+    await expect(asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'closed' }))).rejects.toThrow(/cannot move from New to Closed/);
+    await withSetting('tickets.transition_rules', 'standard', async () => {
+      expect(((await asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'closed' }))) as PreviewDetail).lines).toContain('Status: New → Closed');
     });
-    expect(((await asAdmin((ctx) => tool.preview!(ctx, { ticket: t.number, status: 'closed' }))) as PreviewDetail).lines).toContain('Status: New → Closed');
     const res = (await asAdmin((ctx) => tool.run(ctx, { ticket: t.number, status: 'pending_customer', reason: 'needs the serial number', expectedAt: '2030-05-15', notifyCustomer: true }))) as { status: string; pending: { waitingOn: string }; slas: { metric: string; state: string }[] };
     expect(res.status).toBe('Pending Customer');
     expect(res.pending.waitingOn).toBe('customer');
@@ -634,3 +656,5 @@ describe('the seed upgrades', () => {
     await withSystem((tx) => tx.update(schema.configOptions).set({ pausesSla: true }).where(eq(schema.configOptions.id, st.pending_change!.id)));
   });
 });
+
+afterAll(() => restoreCreationRules());

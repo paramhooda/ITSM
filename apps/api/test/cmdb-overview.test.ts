@@ -7,6 +7,15 @@ import * as cmdb from '../src/modules/cmdb/service';
 import * as config from '../src/modules/config/service';
 import * as views from '../src/modules/tickets/views';
 import { createTicket } from '../src/modules/tickets/service';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 /**
  * DB-backed tests for the CMDB overview, business-service map/health, bulk
@@ -56,6 +65,8 @@ describe.skipIf(!hasDb)('cmdb overview, services, bulk + impact metadata (databa
       if (ticketIds.length) await tx.delete(schema.tickets).where(inArray(schema.tickets.id, ticketIds));
       if (customerId) await tx.delete(schema.customers).where(eq(schema.customers.id, customerId));
     });
+    // The restore runs here, inside the describe that owns the pool: a top-level afterAll would run after this closeDb.
+    await restoreCreationRules();
     await closeDb();
   });
 
@@ -250,3 +261,4 @@ describe.skipIf(!hasDb)('cmdb overview, services, bulk + impact metadata (databa
     await as((ctx) => views.deleteView(ctx, asset.id));
   });
 });
+

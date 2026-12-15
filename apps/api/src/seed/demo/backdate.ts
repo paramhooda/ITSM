@@ -124,7 +124,9 @@ export function rewriteSla(row: SlaRow, tl: Timeline, now: Date): SlaRewrite {
   }
   if (satisfied) {
     const elapsed = Math.max(0, Math.round(workingMinutesBetween(started, satisfied, cal) - pausedMinutes));
-    const met = elapsed <= row.targetMinutes;
+    // Met means satisfied by the due time, as the processor decides it: the rounded working minutes can read as the target when the clock is
+    // satisfied after the close of business of the day it fell due (240 of 240 at 18:47 local with the due time at 18:00).
+    const met = satisfied.getTime() <= dueAt.getTime();
     const warnedAt = elapsed >= warnMinutes ? addWorkingMinutes(started, warnMinutes + pausedMinutes, cal) : null;
     return { ...base, state: met ? 'met' : 'breached', pausedAt: null, warnedAt, completedAt: satisfied, breachedAt: met ? null : dueAt.getTime() < satisfied.getTime() ? dueAt : satisfied, elapsed };
   }

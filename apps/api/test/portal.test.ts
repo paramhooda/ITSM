@@ -21,7 +21,7 @@ import { ValidationError } from '@/core/errors';
 import { hashPassword } from '@/lib/crypto';
 import { buildApp } from '@/core/app';
 import { REQUEST_ITEMS } from '@/seed/catalog';
-import { PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES } from '@itsm/shared';
+import { PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES, shippedEnforcementRules } from '@itsm/shared';
 import { lookups, updateSettings } from '@/modules/config/service';
 import { getTicket } from '@/modules/tickets/service';
 import { toolByName } from '@/modules/ai/tools';
@@ -36,6 +36,8 @@ const ids = {
   service: '',
   contract: '',
   catalogPlain: '',
+  contactA: '',
+  contactB: '',
   catalogApproval: '',
   userA: '',
   userB: '',
@@ -111,6 +113,11 @@ beforeAll(async () => {
     const [siteB] = await tx.insert(schema.sites).values({ customerId: b.id, code: 'HQ', name: 'B Head Office', isPrimary: true }).returning();
     ids.siteA = siteA.id;
     ids.siteB = siteB.id;
+    // A contact per customer: the requester of the staff-raised fixtures (a portal user as requester would count as "raised by me" in the list vocabulary cases).
+    const [contactA] = await tx.insert(schema.contacts).values({ customerId: a.id, name: `A Caller ${suffix}`, isPrimary: true }).returning();
+    const [contactB] = await tx.insert(schema.contacts).values({ customerId: b.id, name: `B Caller ${suffix}`, isPrimary: true }).returning();
+    ids.contactA = contactA.id;
+    ids.contactB = contactB.id;
     const [service] = await tx.insert(schema.services).values({ key: `portal_svc_${suffix}`, name: `Portal Service ${suffix}`, domain: 'noc' }).returning();
     ids.service = service.id;
     const [contract] = await tx.insert(schema.contracts).values({ customerId: a.id, number: `PCT-${suffix}`, name: `Portal AMC ${suffix}`, status: 'active', startDate: day(-30), endDate: day(335), slaPolicyId: policy?.id ?? null, escalationMatrix: [{ level: 1, name: 'Service Desk', afterMinutes: 60 }] }).returning();
@@ -147,8 +154,10 @@ beforeAll(async () => {
     const [tmpReq] = await tx.insert(schema.configOptions).values({ type: 'ticket_category', key: `ux2_req_${suffix}`, label: `Request sub ${suffix}`, parentId: tmpRoot.id, domain: 'general', appliesTo: ['request'], sortOrder: 10, isActive: true }).returning();
     ids.tmpRoot = tmpRoot.id;
     ids.tmpRequestCategory = tmpReq.id;
-    const [plain] = await tx.insert(schema.catalogItems).values({ key: `portal_item_${suffix}`, name: `Portal request ${suffix}`, formSchema: [{ key: 'who', label: 'Who', type: 'text', required: true }], portalVisible: true, serviceId: service.id }).returning();
-    const [withApproval] = await tx.insert(schema.catalogItems).values({ key: `portal_appr_${suffix}`, name: `Approved request ${suffix}`, formSchema: [], portalVisible: true, approvalWorkflowId: workflow.id }).returning();
+    const [plain] = await tx.insert(schema.catalogItems).values({ key: `portal_item_${suffix}`, name: `Portal request ${suffix}`, formSchema: [{ key: 'who', label: 'Who', type: 'text', required: true }], portalVisible: true, serviceId: service.id, ticketCategoryId: ids.vpnCategory, defaultPriorityId: await optionId(tx, 'ticket_priority', 'p3') }).returning();
+    // The items carry a ticket category and a default priority, as every loaded item does (they satisfy the staff creation rules for a request raised on them).
+    const p3 = await optionId(tx, 'ticket_priority', 'p3');
+    const [withApproval] = await tx.insert(schema.catalogItems).values({ key: `portal_appr_${suffix}`, name: `Approved request ${suffix}`, formSchema: [], portalVisible: true, approvalWorkflowId: workflow.id, ticketCategoryId: ids.vpnCategory, defaultPriorityId: p3 }).returning();
     ids.catalogPlain = plain.id;
     ids.catalogApproval = withApproval.id;
 
@@ -186,9 +195,9 @@ beforeAll(async () => {
 
   // Tickets for both customers raised by the MSP, plus a request awaiting customer approval.
   await asAdmin(async (ctx) => {
-    const ta = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, siteId: ids.siteA, serviceId: ids.service, title: `A incident ${suffix}`, description: 'A only' });
-    const tb = await createTicket(ctx, { type: 'incident', customerId: ids.customerB, siteId: ids.siteB, title: `B incident ${suffix}`, description: 'B only' });
-    const appr = await createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' } });
+    const ta = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, siteId: ids.siteA, serviceId: ids.service, title: `A incident ${suffix}`, description: 'A only: the VPN at the head office is down', categoryId: ids.vpnCategory, impactId: ids.impactHigh, urgencyId: ids.urgencyHigh, requesterContactId: ids.contactA });
+    const tb = await createTicket(ctx, { type: 'incident', customerId: ids.customerB, siteId: ids.siteB, title: `B incident ${suffix}`, description: 'B only: the VPN at the head office is down', categoryId: ids.vpnCategory, impactId: ids.impactHigh, urgencyId: ids.urgencyHigh, requesterContactId: ids.contactB });
+    const appr = await createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' }, requesterContactId: ids.contactA });
     ids.ticketA = ta.id;
     ids.ticketB = tb.id;
     ids.approvalTicket = appr.id;
@@ -456,7 +465,7 @@ describe('customer portal', () => {
     expect(await rolesOf(created.user.id)).toEqual([{ key: 'customer_approver', customerId: ids.customerA }, { key: 'customer_user', customerId: ids.customerA }]);
     const listed = (await asA((ctx) => portal.listPortalUsers(ctx, { page: 1, pageSize: 50 }))).items.find((u) => u.id === created.user.id)!;
     expect(listed.canApprove).toBe(true);
-    const approvalTicket = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A second request needing approval ${suffix}`, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' } }));
+    const approvalTicket = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `A second request needing approval ${suffix}`, requesterContactId: ids.contactA, catalogItemId: ids.catalogApproval, formData: { details: 'Approval needed for the test request' } }));
     createdTickets.push(approvalTicket.id);
     invalidatePrincipal(created.user.id);
     const approver = (await loadPrincipal(created.user.id))!;
@@ -576,8 +585,8 @@ describe('portal ticket list vocabulary', () => {
     // Customer A so far: the incident (in progress), the approved request, "Portal raised" and "Portal request" (both raised by Alice). Add a resolved
     // ticket with a live survey, a ticket reopened behind the hook with its survey still live, a breached clock and a ticket waiting on the customer.
     await asAdmin(async (ctx) => {
-      const r = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, title: `A resolved to rate ${suffix}`, description: 'done' });
-      const x = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, title: `A reopened with a live survey ${suffix}`, description: 'not done' });
+      const r = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, title: `A resolved to rate ${suffix}`, description: 'done: the VPN is back after the firewall restart', categoryId: ids.vpnCategory, impactId: ids.impactHigh, urgencyId: ids.urgencyHigh, requesterContactId: ids.contactA });
+      const x = await createTicket(ctx, { type: 'incident', customerId: ids.customerA, title: `A reopened with a live survey ${suffix}`, description: 'not done: the VPN dropped again after the restart', categoryId: ids.vpnCategory, impactId: ids.impactHigh, urgencyId: ids.urgencyHigh, requesterContactId: ids.contactA });
       createdTickets.push(r.id, x.id);
       resolved = r.id;
       reopened = x.id;
@@ -852,17 +861,17 @@ describe('the request catalog in the portal (the loaded defaults)', () => {
   it('a form-less item is refused without Details and accepted with it, on the portal and on the staff form', async () => {
     const item = await itemByKey(dns.key);
     await expect(asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `DNS without details ${suffix}`, catalogItemId: item.id, formData: {} }))).rejects.toThrow(/Details/);
-    await expect(asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS without details ${suffix}`, catalogItemId: item.id, formData: {} }))).rejects.toThrow(/Details/);
+    await expect(asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS without details ${suffix}`, catalogItemId: item.id, formData: {}, requesterContactId: ids.contactA }))).rejects.toThrow(/Details/);
     const t = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `DNS record ${suffix}`, catalogItemId: item.id, formData: { details: 'A record intranet.example.test -> 10.0.0.5' } }));
     createdTickets.push(t.id);
     expect(t.form).toEqual([{ key: 'details', label: 'Details', type: 'textarea', value: 'A record intranet.example.test -> 10.0.0.5' }]);
     // The Details text is the request's description too (the notification, the ticket record and triage read it); a description given explicitly wins.
     expect(t.description).toBe('A record intranet.example.test -> 10.0.0.5');
-    const staff = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record by staff ${suffix}`, catalogItemId: item.id, formData: { details: 'CNAME' } }));
+    const staff = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record by staff ${suffix}`, catalogItemId: item.id, formData: { details: 'CNAME' }, requesterContactId: ids.contactA }));
     createdTickets.push(staff.id);
     expect(staff.formData).toEqual({ details: 'CNAME' });
     expect(staff.description).toBe('CNAME');
-    const given = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record with notes ${suffix}`, description: 'Engineer notes', catalogItemId: item.id, formData: { details: 'CNAME' } }));
+    const given = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: ids.customerA, title: `DNS record with notes ${suffix}`, description: 'Engineer notes', catalogItemId: item.id, formData: { details: 'CNAME' }, requesterContactId: ids.contactA }));
     createdTickets.push(given.id);
     expect(given.description).toBe('Engineer notes');
   });
@@ -977,6 +986,28 @@ describe('the portal issue form', () => {
         }),
       ),
     );
+  });
+
+  it('(b2) regression: the portal keeps its own rules under the default staff creation rules (the area alone, Something else, relaxed impact and urgency, a request on a form item without Details, an item\'s default priority) and a portal user is their own requester', async () => {
+    // Every staff creation rule is at its shipped default here; the portal path is exempt by construction (`TicketCreationContext.isCustomer`).
+    const settings = await withSystem((tx) => tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings));
+    for (const rule of shippedEnforcementRules()) expect(settings.find((x) => x.key === rule.key)?.value, rule.key).toEqual(rule.default);
+    const rootOnly = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: ids.networkRoot, title: `Not sure ${suffix}` }));
+    createdTickets.push(rootOnly.id);
+    expect(rootOnly.category?.id).toBe(ids.networkRoot);
+    expect((await withSystem((tx) => tx.select({ r: schema.tickets.requesterUserId }).from(schema.tickets).where(eq(schema.tickets.id, rootOnly.id))))[0]!.r).toBe(ids.userA);
+    const other = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), categoryId: null, areaOther: true, title: `Something else ${suffix}` }));
+    createdTickets.push(other.id);
+    expect(other.category).toBeNull();
+    await withSetting('portal.issue_form.impact_urgency_required', false, async () => {
+      const relaxed = await asA((ctx) => portal.createPortalTicket(ctx, { ...full(), impactId: null, urgencyId: null, title: `Relaxed matrix ${suffix}` }));
+      createdTickets.push(relaxed.id);
+      expect(relaxed.priority?.key).toBe('p3');
+    });
+    const onForm = await asA((ctx) => portal.createPortalTicket(ctx, { type: 'request', title: `Form item without details ${suffix}`, catalogItemId: ids.catalogPlain, formData: { who: 'Alice' } }));
+    createdTickets.push(onForm.id);
+    expect(onForm.description).toBeNull();
+    expect(onForm.priority).not.toBeNull();
   });
 
   it('(c) refuses a category outside the list and a foreign or unknown service with 422', async () => {

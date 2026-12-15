@@ -7,7 +7,7 @@ import { runAs } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal } from '../src/core/principal';
 import { toolByName } from '../src/modules/ai/tools';
 import { getPolicy } from '../src/modules/sla/policies';
-import { withPolicyPause } from './_settings';
+import { withPolicyPause, withSetting } from './_settings';
 
 /** The administrator's control surface: settings round trip with validation, the usage report, the retention job. */
 
@@ -105,7 +105,11 @@ describe('AI administration', () => {
     await expect(runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'tickets.reopen_comment_required', value: 1 }))).rejects.toThrow(/must be true or false/);
     await expect(runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'approvals.rejected_change', value: 'draft' }))).rejects.toThrow(/must be return or rejected/);
     await expect(runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'approvals.rejection_note_required', value: 'staff' }))).rejects.toThrow(/must be none, portal or all/);
-    expect(await runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'tickets.transition_rules', value: 'strict' }))).toMatch(/from "standard" to "strict"/);
+    expect(await runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'tickets.transition_rules', value: 'standard' }))).toMatch(/from "strict" to "standard"/);
+    // The enforcement registry is writable through the assistant: the relaxed value is accepted, a value outside the kind refused.
+    // This file relaxes the creation rules for its fixtures, so the preview is read with the rule on.
+    expect(await withSetting('enforcement.ticket_requester_required', true, () => runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'enforcement.ticket_requester_required', value: false })))).toMatch(/from true to false/);
+    await expect(runAs(principal, meta, (ctx) => setting.preview!(ctx, { key: 'enforcement.ticket_classification_required', value: 'Strict' }))).rejects.toThrow(/Allowed values: none, category, leaf/);
   });
 
   it('the retention job deletes conversations older than the setting, keeps everything at 0, and never goes below 7 days', async () => {

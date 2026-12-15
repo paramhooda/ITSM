@@ -49,7 +49,8 @@ export default async function routes(app: FastifyInstance) {
   // ---- contacts
   r.get('/customers/:id/contacts', { preHandler: app.auth('customers:read'), schema: { tags, params: idParam, querystring: includeInactive } }, h((ctx, req) => contacts.listContacts(ctx, (req.params as { id: string }).id, inactive(req.query))));
   r.get('/customers/:id/escalation-contacts', { preHandler: app.auth('customers:read'), schema: { tags, params: idParam } }, h((ctx, req) => contacts.escalationContacts(ctx, (req.params as { id: string }).id)));
-  r.post('/customers/:id/contacts', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam, body: contactInput } }, h((ctx, req) => contacts.createContact(ctx, (req.params as { id: string }).id, req.body as z.infer<typeof contactInput>)));
+  // Creation is open to the desk too (tickets:create for a customer the caller can see), so a phone caller can be added as the requester the creation rules ask for; editing and deleting stay customers:manage.
+  r.post('/customers/:id/contacts', { preHandler: app.auth('customers:manage', 'tickets:create'), schema: { tags, params: idParam, body: contactInput } }, h((ctx, req) => contacts.createContact(ctx, (req.params as { id: string }).id, req.body as z.infer<typeof contactInput>)));
   r.patch('/contacts/:id', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam, body: contactInput.partial() } }, h((ctx, req) => contacts.updateContact(ctx, (req.params as { id: string }).id, req.body as Partial<z.infer<typeof contactInput>>)));
   r.delete('/contacts/:id', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam } }, h((ctx, req) => contacts.deleteContact(ctx, (req.params as { id: string }).id)));
 

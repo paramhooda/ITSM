@@ -18,6 +18,15 @@ import { executeSchedule } from '@/jobs/processors/reports';
 import { resolveDateRange } from '@/modules/reports/dates';
 import { ticketKpis, breakdown, responsiveness, backlogAgeing, arrivalHeatmap, AGE_ORDER } from '@/modules/reports/analytics';
 import { SLA_COMPLIANCE_TARGET } from '@itsm/shared';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids = { adminUser: '', customerA: '', customerB: '', service: '', contract: '', entitlement: '', p1: '', p2: '', p3: '', p4: '', customerUser: '', schedule: '', mspSchedule: '', customerC: '', amcService: '', amcTicket: '' };
@@ -405,3 +414,5 @@ describe('customer portal isolation', () => {
     expect(att.customerId).toBe(ids.customerA);
   });
 });
+
+afterAll(() => restoreCreationRules());

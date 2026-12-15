@@ -1,5 +1,6 @@
 import { eq, and, inArray, asc, desc, sql } from 'drizzle-orm';
-import { waitingOnLabels, type TicketType, type WaitingOn } from '@itsm/shared';
+import { waitingOnLabels, creationWhat, enforcementFieldLabels, ENFORCEMENT_RULES, impactUrgencyApplies, ticketCreationMissing, type Enforcement, type EnforcementKey, type TicketType, type WaitingOn } from '@itsm/shared';
+import { loadEnforcement, refuseCreation } from '@/modules/config/enforcement';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { enqueue } from '@/jobs/queues';
@@ -124,8 +125,10 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     ctx.require('tickets:create', customerId);
   }
   ctx.requireCustomer(customerId);
-  const [cust] = await ctx.tx.select({ id: schema.customers.id, isActive: schema.customers.isActive }).from(schema.customers).where(eq(schema.customers.id, customerId)).limit(1);
+  const [cust] = await ctx.tx.select({ id: schema.customers.id, name: schema.customers.name, isActive: schema.customers.isActive }).from(schema.customers).where(eq(schema.customers.id, customerId)).limit(1);
   if (!cust) throw new NotFoundError('Customer');
+  // A fixed rule, not a setting: a deactivated customer takes no ticket on any path; deactivation is the door.
+  if (!cust.isActive) throw new ValidationError(`${cust.name} is deactivated; reactivate it to raise a ticket`, { rule: 'customer_inactive', customerId });
   await assertCustomerEntities(ctx, customerId, input);
 
   const type = input.type;
@@ -183,7 +186,8 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   await requireOption(ctx.tx, 'security_severity', input.securitySeverityId, 'security severity');
   if (priorityId) await requireOption(ctx.tx, 'ticket_priority', priorityId, 'priority');
 
-  // Priority: matrix when impact + urgency given, else explicit, else default
+  // Priority: matrix when impact + urgency given, else explicit, else default. Whether one was given (explicit, or the item's default) is what the impact/urgency rule reads.
+  const priorityGiven = !!priorityId;
   const matrixPriority = await priorityFromMatrix(ctx, input.impactId, input.urgencyId);
   if (matrixPriority && (!input.priorityId || customer)) priorityId = matrixPriority;
   if (!priorityId) priorityId = (await defaultOption(ctx, 'ticket_priority'))?.id ?? (await optionByKey(ctx.tx, 'ticket_priority', 'p3'))?.id ?? null;
@@ -210,6 +214,20 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   if (domain === 'soc' && !customer && !ctx.can('soc:read', customerId) && !ctx.can('soc:manage', customerId)) {
     // Engineers without SOC access may still raise security tickets; they simply will not see them afterwards.
   }
+
+  // The creation rules (Administration → Settings → Enforcement), read once and applied through the shared pure function the staff form
+  // computes its marks from, so the refusal names what the form marks. A customer user keeps the portal's own rules; a preventive-maintenance
+  // ticket is exempt; an integration is exempt from the classification and the requester (and from impact and urgency when it names a
+  // priority); a catalog item satisfies the classification, the priority and the description of a request.
+  const enforcement = await loadEnforcement(ctx.tx);
+  const description = input.description ?? detailsAsDescription(catalog, input.formData) ?? template?.descriptionTemplate ?? null;
+  const requesterUserId = customer ? ctx.user.id : (input.requesterUserId ?? null);
+  const creationMissing = ticketCreationMissing(
+    enforcement,
+    { categoryId, categoryIsRoot: category?.type === 'ticket_service_area', subcategoryId, impactId: input.impactId, urgencyId: input.urgencyId, requesterContactId: input.requesterContactId, requesterUserId, description, securitySeverityId: input.securitySeverityId },
+    { type, source: ctx.source, raisedBy: input.raisedBy ?? null, isCustomer: customer, domain, priorityGiven, itemCategoryId: catalog?.ticketCategoryId ?? null, itemFormFilled: !!catalog && Object.values(input.formData ?? {}).some((v) => v !== undefined && v !== null && v !== '' && v !== false), descriptionMinChars: enforcement['enforcement.ticket_description_min_chars'] },
+  );
+  refuseCreation(creationMissing, { what: creationWhat(type) });
 
   // Contract + scope
   const contractSel = await contractForTicket(ctx.tx, { customerId, serviceId, siteId: input.siteId });
@@ -243,7 +261,6 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     if (!u || u.userType !== 'msp' || u.status !== 'active') throw new ValidationError('Assignee must be an active MSP user');
   }
 
-  const requesterUserId = customer ? ctx.user.id : (input.requesterUserId ?? null);
   const now = new Date();
   const number = await nextTicketNumber(ctx.tx, type);
   const [ticket] = await ctx.tx
@@ -256,7 +273,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       contractId,
       serviceId,
       title: input.title,
-      description: input.description ?? detailsAsDescription(catalog, input.formData) ?? template?.descriptionTemplate ?? null,
+      description,
       categoryId,
       subcategoryId,
       priorityId,
@@ -568,10 +585,37 @@ async function listLinks(ctx: Ctx, t: TicketRow) {
 
 // ---------------------------------------------------------------- update
 
+/**
+ * The creation rules hold on edit too: a required field that is set cannot be
+ * cleared while its rule is on (a root replaced by a category, a value replaced by
+ * another and an unchanged field in a whole-form patch all pass; an integration's
+ * or an older ticket's empty field stays empty until someone fills it).
+ */
+function assertUpdateKeepsRequired(enf: Enforcement, t: TicketRow, patch: UpdateTicketInput) {
+  const clears = (field: 'categoryId' | 'impactId' | 'urgencyId' | 'requesterContactId' | 'requesterUserId' | 'description') => patch[field] !== undefined && (patch[field] === null || (typeof patch[field] === 'string' && !patch[field].trim())) && !!t[field];
+  const refuseClearing = (rule: EnforcementKey, fields: string[]) => {
+    const labels = enforcementFieldLabels(fields);
+    throw new ValidationError(`${t.number} keeps ${labels.join(' and ')}: the rule "${ENFORCEMENT_RULES[rule].label}" is on, so change it instead of clearing it`, { rule, missing: labels, fields });
+  };
+  const applies = (rule: EnforcementKey) => (ENFORCEMENT_RULES[rule].appliesTo ?? []).includes(t.type);
+  if (enf['enforcement.ticket_classification_required'] !== 'none' && applies('enforcement.ticket_classification_required') && clears('categoryId')) refuseClearing('enforcement.ticket_classification_required', ['categoryId']);
+  if (impactUrgencyApplies(enf['enforcement.ticket_impact_urgency_required'], t.type)) {
+    const fields = (['impactId', 'urgencyId'] as const).filter((f) => clears(f));
+    if (fields.length) refuseClearing('enforcement.ticket_impact_urgency_required', fields);
+  }
+  if (enf['enforcement.ticket_requester_required'] && applies('enforcement.ticket_requester_required')) {
+    const contactAfter = patch.requesterContactId !== undefined ? patch.requesterContactId : t.requesterContactId;
+    const userAfter = patch.requesterUserId !== undefined ? patch.requesterUserId : t.requesterUserId;
+    if ((t.requesterContactId || t.requesterUserId) && !contactAfter && !userAfter) refuseClearing('enforcement.ticket_requester_required', ['requesterContactId', 'requesterUserId']);
+  }
+  if (enf['enforcement.ticket_description_required'] && clears('description')) refuseClearing('enforcement.ticket_description_required', ['description']);
+}
+
 export async function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Promise<TicketRow> {
   const t = await loadTicket(ctx, id);
   requireAction(ctx, t, 'tickets:update');
   await assertCustomerEntities(ctx, t.customerId, patch);
+  if (!isCustomerUser(ctx)) assertUpdateKeepsRequired(await loadEnforcement(ctx.tx), t, patch);
   const values: Partial<typeof schema.tickets.$inferInsert> = {};
   const keys: (keyof UpdateTicketInput)[] = ['title', 'description', 'siteId', 'serviceId', 'contractId', 'categoryId', 'subcategoryId', 'priorityId', 'impactId', 'urgencyId', 'sourceId', 'requesterUserId', 'requesterContactId', 'primaryCiId', 'primaryAssetId', 'tags', 'customFields', 'formData', 'securitySeverityId', 'parentTicketId', 'slaPolicyId', 'externalRef', 'resolutionNotes'];
   for (const k of keys) if (patch[k] !== undefined) (values as Record<string, unknown>)[k] = patch[k];

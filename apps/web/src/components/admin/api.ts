@@ -3,6 +3,21 @@ import { toast } from 'sonner';
 import { get, post, patch, del, ApiError } from '@/api/client';
 import { moveBeside } from '@/lib/configFilter';
 
+/** One row of Administration → Settings (`GET /config/settings`). */
+export interface SystemSetting {
+  key: string;
+  value: unknown;
+  description: string | null;
+  updatedAt: string;
+}
+
+/**
+ * Restores the shipped values of a settings group (`POST /config/settings/reset`, `admin:system`, audited as
+ * `system_settings.reset`): the Enforcement group's rules and the lifecycle keys it flipped; `keys` names a subset
+ * (one row's *Shipped default* link). Returns the settings list.
+ */
+export const resetSettings = (group: 'enforcement', keys?: string[]) => post<SystemSetting[]>('/config/settings/reset', keys?.length ? { group, keys } : { group });
+
 /** Friendly message for any thrown error (API errors carry the server message). */
 export function errorMessage(err: unknown, fallback = 'Something went wrong') {
   if (err instanceof ApiError) {

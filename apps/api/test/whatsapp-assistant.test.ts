@@ -35,6 +35,15 @@ import { DEFAULT_UNLINKED_REPLY } from '../src/modules/whatsapp/schemas';
 import { enqueue } from '../src/jobs/queues';
 import { buildApp } from '../src/core/app';
 import { signAccessToken } from '../src/core/tokens';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 // The queue is not part of what is under test: the webhook's enqueue is observed, the job is called directly.
 vi.mock('../src/jobs/queues', async (importOriginal) => {
@@ -1034,3 +1043,5 @@ describe('clearing a number', () => {
     expect((await inbound(PHONES.portal, 'hello')).result.outcome).toBe('unverified');
   });
 });
+
+afterAll(() => restoreCreationRules());

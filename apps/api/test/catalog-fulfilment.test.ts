@@ -8,6 +8,15 @@ import * as catalog from '../src/modules/catalog/service';
 import * as portal from '../src/modules/portal/service';
 import * as config from '../src/modules/config/service';
 import { createTicket, getTicket } from '../src/modules/tickets/service';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 /**
  * The fulfilment class on the catalog API and in the projections the web reads
@@ -184,3 +193,5 @@ describe('the fulfilment class on the catalog API', () => {
     expect(lk.calendars.every((c) => !('hours' in c))).toBe(true);
   });
 });
+
+afterAll(() => restoreCreationRules());

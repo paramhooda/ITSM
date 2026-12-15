@@ -451,6 +451,8 @@ export interface ClassificationPickerProps {
   allowRoot?: boolean;
   includeInactive?: boolean;
   disabled?: boolean;
+  /** The field is required (an enforcement rule or the form says so): announced on the trigger and written as `data-required` for the checks. */
+  required?: boolean;
   placeholder?: string;
   className?: string;
   /** Compact trigger for record fields. */
@@ -474,7 +476,7 @@ export interface ClassificationPickerProps {
  */
 const NO_VALUE: ClassificationValue = { categoryId: null, subcategoryId: null };
 
-export function ClassificationPicker({ value, onChange, ticketType, levels = 'leaf', allowRoot, includeInactive, disabled, placeholder = 'Choose a classification…', className, size = 'md', noHint, pathLabel: givenPath, id, ...rest }: ClassificationPickerProps) {
+export function ClassificationPicker({ value, onChange, ticketType, levels = 'leaf', allowRoot, includeInactive, disabled, required, placeholder = 'Choose a classification…', className, size = 'md', noHint, pathLabel: givenPath, id, ...rest }: ClassificationPickerProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -514,6 +516,8 @@ export function ClassificationPicker({ value, onChange, ticketType, levels = 'le
           disabled={disabled}
           aria-haspopup="listbox"
           aria-expanded={open}
+          aria-required={required || undefined}
+          data-required={required || undefined}
           onClick={() => setOpen((o) => !o)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {

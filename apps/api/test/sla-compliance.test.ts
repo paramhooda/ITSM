@@ -26,6 +26,15 @@ import { custCond, socCond } from '@/modules/dashboards/common';
 import { toDay, addDays } from '@/modules/reports/dates';
 import { SLA_COMPLIANCE_TARGET, SLA_COMPLIANCE_WARNING, complianceTone, ticketListPath } from '@itsm/shared';
 import { statsParamsForLink } from '../../web/src/components/tickets/listQuery';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const ids = { adminId: '', noah: '', portalC: '', c: '', d: '', e: '', nocSvc: '', socSvc: '', p1: '', p4: '' };
@@ -265,3 +274,5 @@ describe('GET /sla/compliance overview', () => {
     await expect(as(admin, (ctx) => complianceOverview(ctx, { customerId: ids.c, from: win.to, to: win.from }))).rejects.toBeInstanceOf(ValidationError);
   });
 });
+
+afterAll(() => restoreCreationRules());

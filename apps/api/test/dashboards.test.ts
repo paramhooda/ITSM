@@ -20,7 +20,15 @@ import { occurrenceListQuery } from '@/modules/pm/schemas';
 import { toDay, addDays } from '@/modules/reports/dates';
 import { AGE_ORDER } from '@/modules/reports/analytics';
 import { createRota } from '@/modules/oncall/service';
-import { withSetting } from './_settings';
+import { withSetting, relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids = { adminId: '', customerA: '', customerB: '', siteA: '', siteB: '', siteInactive: '', nocService: '', socService: '', amcService: '', p1: '', p4: '', portalUserId: '', bareUserId: '', nocEngineerId: '' };
@@ -509,3 +517,5 @@ describe('dashboards', () => {
     expect(a.maintenance.every((m) => typeof m.program_id === 'string')).toBe(true);
   });
 });
+
+afterAll(() => restoreCreationRules());

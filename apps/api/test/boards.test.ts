@@ -20,6 +20,15 @@ import { createTask, updateTask } from '../src/modules/tickets/activity';
 import * as handover from '../src/modules/handover/service';
 import * as boards from '../src/modules/boards/service';
 import { toolByName, availableTools } from '../src/modules/ai/tools';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-boards-${S}`, ip: '127.0.0.1' };
@@ -495,3 +504,5 @@ describe('settings', () => {
     expect(defaults).toEqual({ wipDefaultLimit: 8, cardLimit: 300, noteRetentionDays: 30 });
   });
 });
+
+afterAll(() => restoreCreationRules());

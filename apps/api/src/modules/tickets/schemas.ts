@@ -87,7 +87,13 @@ export const createTicketSchema = z.object({
   changeTemplateId: uuid.optional(),
   problem: problemDetailsSchema.optional(),
 });
-export type CreateTicketInput = z.infer<typeof createTicketSchema>;
+/**
+ * The service's input: the route's body plus `raisedBy`, a service-level field the
+ * preventive-maintenance module sets (the creation rules exempt such tickets and the
+ * requester defaults to the primary contact). `POST /tickets` never carries it: the
+ * body schema omits it and Zod strips unknown keys.
+ */
+export type CreateTicketInput = z.infer<typeof createTicketSchema> & { raisedBy?: 'pm' | null };
 
 export const updateTicketSchema = z.object({
   title: z.string().trim().min(3).max(300).optional(),

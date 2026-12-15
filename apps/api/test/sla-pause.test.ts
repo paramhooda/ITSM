@@ -17,7 +17,15 @@ import { createTicket, changeStatus, resolveTicket, reopenTicket } from '../src/
 import { requestApproval, decide } from '../src/modules/tickets/approvals';
 import { applySlas, markResponded, SYSTEM_ACTOR } from '../src/modules/sla/engine';
 import { slaTick } from '../src/jobs/processors/sla';
-import { withPolicyPause, withSetting } from './_settings';
+import { withPolicyPause, withSetting, relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-sla-pause-${S}` };
@@ -194,13 +202,13 @@ describe('which clocks pause', () => {
   });
 
   it('reopening into a wait restarts resolution and restoration paused; starting in a wait applies the clocks paused; a policy pause status still pauses', async () => {
-    // Under the strict profile an ended ticket reopens only into work; the default profile lets a resolved ticket go back to a wait.
+    // Under the shipped strict profile an ended ticket reopens only into work; the standard profile lets a resolved ticket go back to a wait, which is what the engine is tested on here.
     const t = await incident('Reopen into a wait');
     await asAdmin((ctx) => resolveTicket(ctx, t.id, { resolutionNotes: 'Done' }));
     await withSetting('tickets.transition_rules', 'strict', async () => {
       await expect(asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_customer!, pendingReason: 'back', comment: 'back' }))).rejects.toThrow(/cannot move from Resolved to Pending Customer/);
     });
-    const back = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_customer!, pendingReason: 'back', comment: 'back' }));
+    const back = await withSetting('tickets.transition_rules', 'standard', () => asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: st.pending_customer!, pendingReason: 'back', comment: 'back' })));
     expect(back.statusId).toBe(st.pending_customer!);
     expect(back.reopenCount).toBe(1);
     await expectPaused(t.id, 'reopened into a customer wait');
@@ -342,3 +350,5 @@ describe('the clock rule lives on the policy', () => {
     });
   });
 });
+
+afterAll(() => restoreCreationRules());

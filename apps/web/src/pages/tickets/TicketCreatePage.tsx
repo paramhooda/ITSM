@@ -3,8 +3,9 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, Flame, Save, X, ShieldCheck, ShieldQuestion, Layers } from 'lucide-react';
-import { PageHeader, Button, Card, Field, Input, Textarea, Select, Checkbox, Badge } from '@/components/ui';
-import { useLookups, useEngineers, useCustomersLookup, type ConfigOption } from '@/hooks/useLookups';
+import { missingLine } from '@itsm/shared';
+import { PageHeader, Button, Card, Field, Input, Textarea, Select, Checkbox, Badge, MissingLine } from '@/components/ui';
+import { useLookups, useEngineers, useCustomersLookup, useEnforcement, type ConfigOption } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { get } from '@/api/client';
 import { cn } from '@/lib/utils';
@@ -21,6 +22,8 @@ import { TypeBadge } from '@/components/tickets/TicketStatusBadge';
 import { effectiveFormOf, formComplete, catalogPathOf, type TicketType, type CatalogItem, type ScopeStatus } from '@/components/tickets/types';
 import { ClassifyDraftButton } from '@/components/ai/ClassifyDraftButton';
 import { ClassificationPicker, type ClassificationLevels } from '@/components/tickets/ClassificationPicker';
+import { RequesterPicker, useRequesterCandidates } from '@/components/tickets/RequesterPicker';
+import { createBlockers, defaultRequesterContact, derivedDomain, isRequired, requiredFields, type CreationFacts } from '@/components/tickets/creationRules';
 import { pathLabel } from '@/lib/optionPath';
 import { FilePicker, pastedFiles } from '@/components/attachments/FilePicker';
 import { addFiles, uploadAttachments, reportUploadFailures, UPLOAD_HINT } from '@/components/attachments/upload';
@@ -47,6 +50,8 @@ interface FormState {
   urgencyId: string;
   priorityId: string;
   securitySeverityId: string;
+  requesterContactId: string;
+  requesterUserId: string;
   assignedTeamId: string;
   assigneeId: string;
   catalogItemId: string;
@@ -64,7 +69,7 @@ interface FormState {
   symptoms: string;
 }
 
-const empty = (type: TicketType, customerId = ''): FormState => ({ type, customerId, siteId: '', serviceId: '', contractId: '', title: '', description: '', categoryId: '', subcategoryId: '', impactId: '', urgencyId: '', priorityId: '', securitySeverityId: '', assignedTeamId: '', assigneeId: '', catalogItemId: '', formData: {}, tags: '', isMajor: false, changeType: 'normal', riskId: '', scheduledStart: '', scheduledEnd: '', implementationPlan: '', backoutPlan: '', justification: '', changeTemplateId: '', symptoms: '' });
+const empty = (type: TicketType, customerId = ''): FormState => ({ type, customerId, siteId: '', serviceId: '', contractId: '', title: '', description: '', categoryId: '', subcategoryId: '', impactId: '', urgencyId: '', priorityId: '', securitySeverityId: '', requesterContactId: '', requesterUserId: '', assignedTeamId: '', assigneeId: '', catalogItemId: '', formData: {}, tags: '', isMajor: false, changeType: 'normal', riskId: '', scheduledStart: '', scheduledEnd: '', implementationPlan: '', backoutPlan: '', justification: '', changeTemplateId: '', symptoms: '' });
 
 const nn = (v: string) => (v ? v : null);
 /** "Restart Service · Server › OS Administration · Candidate · Low · pre-approved": the option text of a template in the select (a name alone repeats eleven times in the master). */
@@ -108,7 +113,10 @@ export default function TicketCreatePage() {
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   // The Team field follows the routing's suggestion until the engineer touches it; an untouched suggestion is sent as "automatic" so the record says which rule chose the team.
   const teamTouched = useRef(false);
+  // The Requester follows the customer's primary contact (the site's contact when one is picked) until the engineer picks or clears one.
+  const requesterTouched = useRef(false);
   const patch = (p: Partial<FormState>) => setF((s) => ({ ...s, ...p }));
+  const enforcement = useEnforcement();
 
   const customerItems = itemsOf<{ id: string; name: string; code: string }>(customers.data);
   const sites = useQuery({ queryKey: ['customers', f.customerId, 'sites'], queryFn: () => get<unknown>(`/customers/${f.customerId}/sites`).then((d) => itemsOf<{ id: string; name: string; code: string }>(d)), enabled: !!f.customerId, retry: false });
@@ -126,7 +134,11 @@ export default function TicketCreatePage() {
   const catalogItem = f.type === 'request' && f.catalogItemId ? catalogItemQ.data ?? null : null;
   const catalogForm = useMemo(() => effectiveFormOf(catalogItem), [catalogItem]);
   const category = byId(f.categoryId);
-  const isSoc = category?.domain === 'soc';
+  const services = lookups?.services ?? [];
+  // The creation rules read the form the way the API reads the request: the domain is the category's, else the chosen service's.
+  const facts: CreationFacts = { isCustomer, categoryDomain: category?.domain ?? null, categoryIsRoot: category?.type === 'ticket_service_area', serviceDomain: services.find((sv) => sv.id === f.serviceId)?.domain ?? null, catalogItem: catalogItem ? { ticketCategoryId: catalogItem.ticketCategoryId ?? null, defaultPriorityId: catalogItem.defaultPriorityId ?? null } : null };
+  const isSoc = derivedDomain(facts) === 'soc';
+  const marks = requiredFields(enforcement, f, facts);
   const matrixPriority = useMemo(() => {
     if (!f.impactId || !f.urgencyId) return null;
     const cell = (matrix.data ?? []).find((c) => c.impactId === f.impactId && c.urgencyId === f.urgencyId);
@@ -185,13 +197,21 @@ export default function TicketCreatePage() {
     }
     setCis([]);
     setAssets([]);
-    patch({ siteId: '', contractId: '' });
+    requesterTouched.current = false;
+    patch({ siteId: '', contractId: '', requesterContactId: '', requesterUserId: '' });
   }, [f.customerId]);
+  // The proposed requester: the customer's primary contact, or the site's contact once a site is picked, until the engineer touches the field.
+  const candidates = useRequesterCandidates(!isCustomer && f.customerId ? f.customerId : null);
+  useEffect(() => {
+    if (isCustomer || !f.customerId || !candidates.contactsReady || requesterTouched.current) return;
+    const proposed = defaultRequesterContact(candidates.contacts, f.siteId || null) ?? '';
+    if (proposed !== f.requesterContactId || (proposed && f.requesterUserId)) patch({ requesterContactId: proposed, requesterUserId: proposed ? '' : f.requesterUserId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidates.contacts, candidates.contactsReady, f.siteId, f.customerId]);
 
   // A request classifies to the activity sub (the catalog item is the leaf); a problem may stop at the catalog; an incident or change goes to the leaf.
   const classificationLevels: ClassificationLevels = f.type === 'request' ? 'category' : f.type === 'problem' ? 'leaf-optional' : 'leaf';
   const teamEngineers = (engineers.data ?? []).filter((e) => !f.assignedTeamId || e.teamIds.includes(f.assignedTeamId));
-  const services = lookups?.services ?? [];
 
   const create = useMutation({
     mutationFn: async () => {
@@ -209,6 +229,8 @@ export default function TicketCreatePage() {
         urgencyId: nn(f.urgencyId),
         priorityId: matrixPriority ? null : nn(f.priorityId),
         securitySeverityId: isSoc ? nn(f.securitySeverityId) : null,
+        requesterContactId: isCustomer ? null : nn(f.requesterContactId),
+        requesterUserId: isCustomer ? null : nn(f.requesterUserId),
         assignedTeamId: teamSuggested ? null : nn(f.assignedTeamId),
         assigneeId: nn(f.assigneeId),
         catalogItemId: f.type === 'request' ? nn(f.catalogItemId) : null,
@@ -236,11 +258,15 @@ export default function TicketCreatePage() {
       toast.success(`${t.number} created${attached ? ` · ${attached} file${attached === 1 ? '' : 's'} attached` : ''}`);
       navigate(isCustomer ? `/portal/tickets/${t.id}` : `/tickets/${t.id}`);
     },
-    onError: (e: Error & { details?: { missing?: string[] } }) => toast.error(e.message),
+    // A refusal names the rule's fields (`details.missing`): the toast prints the same line the form shows under Create.
+    onError: (e: Error & { details?: { missing?: string[] } }) => toast.error(e.message, { description: e.details?.missing?.length && !e.message.includes('Missing:') ? missingLine(e.details.missing) : undefined }),
   });
 
-  // A request on a catalog item submits only once the item is known and its form (own or the implicit Details field) is complete.
-  const valid = !!f.customerId && f.title.trim().length >= 3 && (f.type !== 'request' || !f.catalogItemId || (!!catalogItem && formComplete(catalogForm, f.formData)));
+  // Create waits for the columns the API cannot do without (a customer, a title, a request's complete form) and for the creation
+  // rules of Administration → Settings → Enforcement, computed by the same shared function the API refuses with; the line under
+  // the button names what is still missing.
+  const blockers = createBlockers(enforcement, f, facts, { formComplete: f.type !== 'request' || !f.catalogItemId || (!!catalogItem && formComplete(catalogForm, f.formData)) });
+  const valid = blockers.length === 0;
   const scopeStatus = (scope.data?.status ?? 'unknown') as ScopeStatus;
 
   return (
@@ -249,14 +275,17 @@ export default function TicketCreatePage() {
         title="New ticket"
         breadcrumb={<span className="hover:underline cursor-pointer" onClick={() => navigate(-1)}>Tickets</span>}
         actions={
-          <>
-            <Button variant="ghost" onClick={() => navigate(-1)} icon={<X className="h-4 w-4" />}>
-              Cancel
-            </Button>
-            <Button onClick={() => create.mutate()} loading={create.isPending} disabled={!valid} icon={<Save className="h-4 w-4" />}>
-              {uploadNote ?? `Create ${TYPES.find((t) => t.key === f.type)?.label.toLowerCase()}`}
-            </Button>
-          </>
+          <div className="flex flex-col items-end gap-1.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={() => navigate(-1)} icon={<X className="h-4 w-4" />}>
+                Cancel
+              </Button>
+              <Button onClick={() => create.mutate()} loading={create.isPending} disabled={!valid} icon={<Save className="h-4 w-4" />} data-testid="ticket-create">
+                {uploadNote ?? `Create ${TYPES.find((t) => t.key === f.type)?.label.toLowerCase()}`}
+              </Button>
+            </div>
+            <MissingLine items={blockers} className="text-right max-w-[22rem]" testId="create-missing" />
+          </div>
         }
       />
 
@@ -278,13 +307,26 @@ export default function TicketCreatePage() {
           <Card title="Details">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {!isCustomer && (
-                <Field label="Customer" required>
+                <Field label="Customer" required /* ui-lint: schema-required (a column of the ticket, not a rule) */>
                   <Select value={f.customerId} onChange={(e) => patch({ customerId: e.target.value })} placeholder="Select customer…" options={customerItems.map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }))} />
                 </Field>
               )}
               <Field label="Site">
                 <Select value={f.siteId} onChange={(e) => patch({ siteId: e.target.value })} placeholder={f.customerId ? 'Any site' : 'Select a customer first'} disabled={!f.customerId} options={(sites.data ?? []).map((s) => ({ value: s.id, label: s.name }))} />
               </Field>
+              {!isCustomer && (
+                <Field label="Requester" className="sm:col-span-2" rule="enforcement.ticket_requester_required" required={isRequired(marks, 'requesterContactId')} hint={f.customerId && !f.requesterContactId && !f.requesterUserId && candidates.contactsReady && !candidates.contacts.some((c) => c.isPrimary) ? 'This customer has no primary contact: pick one of its contacts or add the caller.' : f.type === 'problem' || f.type === 'change' ? 'Optional on a problem or a change: the record shows who raised it.' : undefined}>
+                  <RequesterPicker
+                    customerId={f.customerId}
+                    siteId={f.siteId || null}
+                    value={{ contactId: f.requesterContactId || null, userId: f.requesterUserId || null }}
+                    onChange={(v) => {
+                      requesterTouched.current = true;
+                      patch({ requesterContactId: v.contactId ?? '', requesterUserId: v.userId ?? '' });
+                    }}
+                  />
+                </Field>
+              )}
               <Field label="Service">
                 <Select value={f.serviceId} onChange={(e) => patch({ serviceId: e.target.value })} placeholder="Select service…" options={services.map((s) => ({ value: s.id, label: s.name }))} />
               </Field>
@@ -313,7 +355,7 @@ export default function TicketCreatePage() {
                   )}
                 </Field>
               )}
-              <Field label="Title" required className="sm:col-span-2">
+              <Field label="Title" required /* ui-lint: schema-required (a column of the ticket, not a rule) */ className="sm:col-span-2">
                 <Input autoFocus value={f.title} onChange={(e) => patch({ title: e.target.value })} placeholder="Short, specific summary" maxLength={300} />
               </Field>
               {catalogItem && catalogForm.length > 0 && (
@@ -323,7 +365,7 @@ export default function TicketCreatePage() {
                   <CatalogForm schema={catalogForm} value={f.formData} onChange={(formData) => patch({ formData })} />
                 </div>
               )}
-              <Field label="Description" className="sm:col-span-2">
+              <Field label="Description" className="sm:col-span-2" rule="enforcement.ticket_description_required" required={isRequired(marks, 'description')} hint={isRequired(marks, 'description') && enforcement['enforcement.ticket_description_min_chars'] > 1 ? `At least ${enforcement['enforcement.ticket_description_min_chars']} characters` : undefined}>
                 <Textarea
                   value={f.description}
                   onChange={(e) => patch({ description: e.target.value })}
@@ -347,13 +389,13 @@ export default function TicketCreatePage() {
 
           <Card title="Classification" actions={<ClassifyDraftButton title={f.title} description={f.description} customerId={f.customerId || undefined} type={f.type} onApply={(r) => patch({ categoryId: r.categoryId ?? '', subcategoryId: r.subcategoryId ?? '', impactId: r.impactId ?? '', urgencyId: r.urgencyId ?? '', priorityId: !isCustomer && r.priorityId ? r.priorityId : f.priorityId })} />}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Classification" className="sm:col-span-2" hint={category && category.domain !== 'general' ? `${category.domain.toUpperCase().replace('_', ' ')} domain` : undefined}>
-                <ClassificationPicker value={{ categoryId: f.categoryId || null, subcategoryId: f.subcategoryId || null }} onChange={(v) => patch({ categoryId: v.categoryId ?? '', subcategoryId: v.subcategoryId ?? '' })} ticketType={f.type} levels={classificationLevels} placeholder={f.type === 'request' ? 'Service area › category…' : f.type === 'change' ? 'Service area › category › activity…' : 'Service area › category › type…'} />
+              <Field label="Classification" className="sm:col-span-2" rule="enforcement.ticket_classification_required" required={isRequired(marks, 'categoryId') || isRequired(marks, 'subcategoryId')} hint={category && category.domain !== 'general' ? `${category.domain.toUpperCase().replace('_', ' ')} domain` : isRequired(marks, 'subcategoryId') ? 'Down to the type or activity' : isRequired(marks, 'categoryId') ? 'A category below the service area' : undefined}>
+                <ClassificationPicker required={isRequired(marks, 'categoryId') || isRequired(marks, 'subcategoryId')} value={{ categoryId: f.categoryId || null, subcategoryId: f.subcategoryId || null }} onChange={(v) => patch({ categoryId: v.categoryId ?? '', subcategoryId: v.subcategoryId ?? '' })} ticketType={f.type} levels={classificationLevels} placeholder={f.type === 'request' ? 'Service area › category…' : f.type === 'change' ? 'Service area › category › activity…' : 'Service area › category › type…'} />
               </Field>
-              <Field label="Impact">
+              <Field label="Impact" rule="enforcement.ticket_impact_urgency_required" required={isRequired(marks, 'impactId')}>
                 <Select value={f.impactId} onChange={(e) => patch({ impactId: e.target.value })} placeholder="Select…" options={options('ticket_impact').map((o) => ({ value: o.id, label: o.label }))} />
               </Field>
-              <Field label="Urgency">
+              <Field label="Urgency" rule="enforcement.ticket_impact_urgency_required" required={isRequired(marks, 'urgencyId')}>
                 <Select value={f.urgencyId} onChange={(e) => patch({ urgencyId: e.target.value })} placeholder="Select…" options={options('ticket_urgency').map((o) => ({ value: o.id, label: o.label }))} />
               </Field>
               {!isCustomer && (
@@ -369,7 +411,7 @@ export default function TicketCreatePage() {
                 </div>
               </Field>
               {isSoc && (
-                <Field label="Security severity" required>
+                <Field label="Security severity" rule="enforcement.security_severity_required" required={isRequired(marks, 'securitySeverityId')} hint={category?.domain === 'soc' ? undefined : 'The chosen service is a security service'}>
                   <Select value={f.securitySeverityId} onChange={(e) => patch({ securitySeverityId: e.target.value })} placeholder="Select…" options={options('security_severity').map((o) => ({ value: o.id, label: o.label }))} />
                 </Field>
               )}

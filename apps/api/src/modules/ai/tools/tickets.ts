@@ -14,7 +14,8 @@ import { applicableStatuses, assertWaitEntry } from '@/modules/tickets/status';
 import { loadLifecycleSettings, reasonRequired } from '@/modules/tickets/settings';
 import { activeSlaRows, statusPausesSla, metricLabel } from '@/modules/sla/engine';
 import { loadPauseRule, metricPauses, waitPauses } from '@/modules/sla/pause';
-import { WAITING_ON, waitingOnLabels, type WaitingOn } from '@itsm/shared';
+import { WAITING_ON, waitingOnLabels, creationWhat, missingLine, ticketCreationMissing, type WaitingOn } from '@itsm/shared';
+import { loadEnforcement } from '@/modules/config/enforcement';
 import { reopenPortalTicket, confirmResolution, createPortalTicket, portalTicketPreview } from '@/modules/portal/service';
 import { portalClassification } from '@/modules/portal/classification';
 import { engineerDirectory } from '@/modules/iam/service';
@@ -348,7 +349,7 @@ export const TICKETS: ReturnType<typeof define>[] = [
     name: 'create_ticket',
     toolset: 'tickets',
     tier: 'write',
-    description: 'Create an incident or service request. Confirm the customer, title and priority with the user first unless they were stated explicitly. Returns the new ticket number.',
+    description: 'Create an incident or service request. Confirm the customer, title and priority with the user first unless they were stated explicitly. A security ticket (a SOC classification or service) takes a severity. Returns the new ticket number.',
     inputSchema: z.object({
       customer: z.string().max(200).optional().describe('Customer name, code or id (ignored for portal users: always their own customer)'),
       type: z.enum(['incident', 'request']),
@@ -361,6 +362,8 @@ export const TICKETS: ReturnType<typeof define>[] = [
       service: z.string().max(200).optional(),
       site: z.string().max(200).optional(),
       ci: z.string().max(200).optional().describe('Primary CI name, hostname or IP'),
+      requester: z.string().max(200).optional().describe('Who asked for it: a contact or portal user of the customer, by name or e-mail (an incident or request needs one unless the enforcement rule is relaxed; the preview names what is still missing)'),
+      severity: z.string().max(40).optional().describe('Security severity key or label (critical, high, medium, low, informational) for a ticket in the security domain: a SOC category or service needs one unless the enforcement rule is relaxed'),
     }),
     requires: ['tickets:create'],
     portal: ['portal:tickets'],
@@ -376,9 +379,10 @@ export const TICKETS: ReturnType<typeof define>[] = [
         const [cust] = await ctx.tx.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, customerId)).limit(1);
         return { created: true, number: t.number, id: t.id, title: t.title, status: t.status?.label, priority: t.priority?.label ?? null, customer: cust?.name ?? null, scope: t.scope.status, area: t.pathLabel, handledBy: t.handledBy, link: ticketLink(ctx, t.id) };
       }
-      const [priority, impact, urgency, category, service, site, source] = await Promise.all([resolveOption(ctx, 'ticket_priority', input.priority), resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category, { ticketType: input.type }), resolveService(ctx, input.service), resolveSite(ctx, customerId, input.site), optionByKey(ctx.tx, 'ticket_source', 'ai')]);
+      const [priority, impact, urgency, category, service, site, source, severity] = await Promise.all([resolveOption(ctx, 'ticket_priority', input.priority), resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category, { ticketType: input.type }), resolveService(ctx, input.service), resolveSite(ctx, customerId, input.site), optionByKey(ctx.tx, 'ticket_source', 'ai'), resolveOption(ctx, 'security_severity', input.severity)]);
       const ci = input.ci ? await resolveCi(ctx, input.ci, customerId) : null;
-      const t = await createTicket(ctx, { type: input.type, customerId, title: input.title, description: input.description ?? null, priorityId: priority?.id ?? null, impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, categoryId: category?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, primaryCiId: ci?.id ?? null, ciIds: ci ? [ci.id] : undefined, sourceId: source?.id ?? null, requesterUserId: null });
+      const requester = await resolveRequester(ctx, customerId, input.requester);
+      const t = await createTicket(ctx, { type: input.type, customerId, title: input.title, description: input.description ?? null, priorityId: priority?.id ?? null, impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, categoryId: category?.id ?? null, serviceId: service?.id ?? null, siteId: site?.id ?? null, primaryCiId: ci?.id ?? null, ciIds: ci ? [ci.id] : undefined, sourceId: source?.id ?? null, requesterUserId: requester.requesterUserId, requesterContactId: requester.requesterContactId, securitySeverityId: severity?.id ?? null });
       const d = await getTicket(ctx, t.id);
       return { created: true, number: d.number, id: d.id, title: d.title, status: d.status?.label, priority: d.priority?.label ?? null, customer: d.customer?.name, scope: d.scopeStatus, link: ticketLink(ctx, d.id) };
     },
@@ -402,14 +406,27 @@ export const TICKETS: ReturnType<typeof define>[] = [
         if (p.missing.length) lines.push(`Still needed before it can be raised: ${p.missing.join(', ')}.`);
         return { text: lines.join(' '), lines };
       }
-      return parts.join(' ');
+      // The staff path: the same creation rules `createTicket` refuses with, named before the person confirms ("Missing: classification, a requester").
+      const [impact, urgency, category, requester, severity, enforcement] = await Promise.all([resolveOption(ctx, 'ticket_impact', input.impact), resolveOption(ctx, 'ticket_urgency', input.urgency), resolveOption(ctx, 'ticket_category', input.category, { ticketType: input.type }), resolveRequester(ctx, customerId, input.requester), resolveOption(ctx, 'security_severity', input.severity), loadEnforcement(ctx.tx)]);
+      if (category) parts.push(`classified as ${category.label}`);
+      if (requester.label) parts.push(`for ${requester.label}`);
+      if (severity) parts.push(`at security severity ${severity.label}`);
+      const domain = category?.domain && category.domain !== 'general' ? category.domain : (service?.domain ?? 'general');
+      const missing = ticketCreationMissing(
+        enforcement,
+        { categoryId: category?.id ?? null, categoryIsRoot: category?.type === 'ticket_service_area', impactId: impact?.id ?? null, urgencyId: urgency?.id ?? null, requesterContactId: requester.requesterContactId, requesterUserId: requester.requesterUserId, description: input.description ?? null, securitySeverityId: severity?.id ?? null },
+        { type: input.type, source: ctx.source, raisedBy: null, isCustomer: false, domain, priorityGiven: !!priority, itemCategoryId: null, descriptionMinChars: enforcement['enforcement.ticket_description_min_chars'] },
+      );
+      const lines = [parts.join(' ')];
+      if (missing.length) lines.push(`${missingLine([...new Set(missing.flatMap((m) => m.labels))])} (${creationWhat(input.type)} will be refused until they are given).`);
+      return { text: lines.join(' '), lines };
     },
   }),
   define({
     name: 'update_ticket',
     toolset: 'tickets',
     tier: 'write',
-    description: 'Change fields of a ticket: title, description, category, subcategory, impact, urgency, priority, service, site or tags. Status, assignment and scope have their own tools.',
+    description: 'Change fields of a ticket: title, description, category, subcategory, impact, urgency, priority, service, site or tags. A field an enforcement rule requires (classification, impact and urgency, the requester, the description) can be replaced but not cleared. Status, assignment and scope have their own tools.',
     inputSchema: z.object({ ticket: ticketRef, title: z.string().min(3).max(300).optional(), description: z.string().max(20000).optional(), category: z.string().max(80).optional(), subcategory: z.string().max(80).optional(), impact: z.string().max(40).optional(), urgency: z.string().max(40).optional(), priority: z.string().max(40).optional(), service: z.string().max(200).optional(), site: z.string().max(200).optional(), tags: z.array(z.string().max(50)).max(30).optional() }),
     requires: ['tickets:update'],
     portal: null,
@@ -977,6 +994,25 @@ async function bulkPlan(ctx: Ctx, input: BulkInput) {
 }
 
 type UpdateInput = { title?: string; description?: string; category?: string; subcategory?: string; impact?: string; urgency?: string; priority?: string; service?: string; site?: string; tags?: string[] };
+/**
+ * The requester the staff `create_ticket` names: a contact of the customer or one of
+ * its portal users, by e-mail or by name (exact first, then a contained match); a
+ * reference that matches nothing is refused so the desk adds the contact first.
+ */
+async function resolveRequester(ctx: Ctx, customerId: string, ref?: string | null): Promise<{ requesterContactId: string | null; requesterUserId: string | null; label: string | null }> {
+  const none = { requesterContactId: null, requesterUserId: null, label: null };
+  if (!ref?.trim()) return none;
+  const q = ref.trim().toLowerCase();
+  const contacts = await ctx.tx.select({ id: schema.contacts.id, name: schema.contacts.name, email: schema.contacts.email }).from(schema.contacts).where(and(eq(schema.contacts.customerId, customerId), eq(schema.contacts.isActive, true)));
+  const users = await ctx.tx.select({ id: schema.users.id, name: schema.users.name, email: schema.users.email }).from(schema.users).where(and(eq(schema.users.customerId, customerId), eq(schema.users.userType, 'customer'), eq(schema.users.status, 'active')));
+  const pick = <T extends { name: string; email: string | null }>(rows: T[]) => rows.find((r) => r.email?.toLowerCase() === q) ?? rows.find((r) => r.name.toLowerCase() === q) ?? rows.find((r) => r.name.toLowerCase().includes(q) || (r.email ?? '').toLowerCase().includes(q));
+  const contact = pick(contacts);
+  if (contact) return { requesterContactId: contact.id, requesterUserId: null, label: contact.name };
+  const user = pick(users);
+  if (user) return { requesterContactId: null, requesterUserId: user.id, label: user.name };
+  throw new ValidationError(`No contact or portal user of the customer matches "${ref}"; add the contact first (Customers → Contacts) or name an existing one`);
+}
+
 async function buildPatch(ctx: Ctx, t: TicketRow, input: UpdateInput) {
   const patch: Record<string, unknown> = {};
   if (input.title) patch.title = input.title;

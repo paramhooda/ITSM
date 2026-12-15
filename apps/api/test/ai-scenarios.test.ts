@@ -9,6 +9,15 @@ import * as kb from '../src/modules/knowledge/service';
 import { loadAiSettings } from '../src/modules/ai/guards';
 import { systemText, type AiProvider, type ChatOptions, type ChatResponse } from '../src/lib/ai';
 import * as ai from '../src/modules/ai/service';
+import { relaxCreationRules, withSetting } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 /**
  * One scripted conversation per skill. The model is a script keyed by the call
@@ -225,10 +234,10 @@ describe('skills, one scripted conversation each', () => {
     expect(back).toMatchObject({ approvalStatus: 'withdrawn', pendingWaitingOn: null });
   });
 
-  it('act: set_status on a supplier wait without a reason is proposed, not refused, under the default; the card says no reason was given and which clocks pause', async () => {
+  it('act: set_status on a supplier wait without a reason is proposed, not refused, when only customer waits need a reason (the shipped rule asks one on every hold); the card says no reason was given and which clocks pause', async () => {
     const fake = new Scripted().script(tool('set_status', { ticket: numbers.a1, status: 'pending_vendor', expectedAt: '2030-06-01' }), say('I will put it on hold for the supplier. Shall I proceed?'));
     ai.setProviderForTests(fake);
-    const res = await asAdmin((ctx) => ai.chat(ctx, { message: `put ${numbers.a1} on hold for the supplier` }));
+    const res = await withSetting('tickets.pending_reason_required', 'customer', () => asAdmin((ctx) => ai.chat(ctx, { message: `put ${numbers.a1} on hold for the supplier` })));
     expect(res.pendingAction?.tool).toBe('set_status');
     const preview = [res.pendingAction!.preview, ...(res.pendingAction!.lines ?? [])].join('\n');
     expect(preview).toMatch(/Pending Vendor/);
@@ -358,3 +367,5 @@ describe('skills, one scripted conversation each', () => {
     expect(second.message.toolCalls[0]).toMatchObject({ name: 'enable_toolset', ok: false, error: 'unknown_toolset' });
   });
 });
+
+afterAll(() => restoreCreationRules());

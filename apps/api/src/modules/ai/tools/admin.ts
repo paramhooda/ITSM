@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getTableColumns } from 'drizzle-orm';
-import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS } from '@itsm/shared';
+import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS, enforcementValueError, isEnforcementKey } from '@itsm/shared';
+import { validateEnforcementSetting } from '@/modules/config/enforcement';
 import type { Ctx } from '@/core/context';
 import { ValidationError, NotFoundError } from '@/core/errors';
 import { listOptions, createOption, updateOption, listConfig, createConfig, updateConfig, updateSettings, getSetting, CONFIG_TABLES } from '@/modules/config/service';
@@ -17,7 +18,7 @@ import { RULE_KINDS, SECRET_SETTING_KEY, settingVisible, type RuleKind } from '.
  */
 
 /** Settings the assistant may change, by prefix; anything else is read-only or hidden. */
-export const WRITABLE_SETTING_PREFIXES = ['ai.', 'tickets.', 'approvals.', 'contracts.', 'entitlements.', 'portal.', 'notifications.', 'platform.', 'changes.', 'known_errors.', 'surveys.', 'boards.', 'software.', 'reports.', 'whatsapp.assistant.'];
+export const WRITABLE_SETTING_PREFIXES = ['ai.', 'enforcement.', 'tickets.', 'approvals.', 'contracts.', 'entitlements.', 'portal.', 'notifications.', 'platform.', 'changes.', 'known_errors.', 'surveys.', 'boards.', 'software.', 'reports.', 'whatsapp.assistant.'];
 const settingValue = z.union([z.string().max(2000), z.number(), z.boolean(), z.null(), z.array(z.string().max(100)).max(50)]);
 
 /** Validation for the settings whose shape the platform depends on. */
@@ -25,6 +26,13 @@ function validateSetting(key: string, value: unknown) {
   const expect = (ok: boolean, msg: string) => {
     if (!ok) throw new ValidationError(`${key}: ${msg}`);
   };
+  // The enforcement registry and the portal issue form validate themselves ("Allowed values: …"); the lifecycle keys keep their words below.
+  if (isEnforcementKey(key) || key.startsWith('portal.issue_form.')) {
+    validateEnforcementSetting(key, value);
+    const err = enforcementValueError(key, value);
+    if (err) throw new ValidationError(err);
+    return undefined;
+  }
   switch (key) {
     case 'ai.autonomy': return expect(value === 'confirm_all' || value === 'auto_low', 'must be confirm_all or auto_low');
     case 'ai.effort': return expect(value === 'low' || value === 'medium' || value === 'high', 'must be low, medium or high');
@@ -145,7 +153,7 @@ export const ADMIN: ReturnType<typeof define>[] = [
   define({
     name: 'update_setting',
     toolset: 'admin',
-    description: 'Change one platform setting (prefixes ai., tickets., contracts., entitlements., portal., notifications., platform.). Secrets, security and mail-server settings cannot be changed here.',
+    description: 'Change one platform setting (prefixes ai., enforcement., tickets., approvals., contracts., entitlements., portal., notifications., platform.). An enforcement.* rule takes its default or its relaxed value (false, none, an empty list or 0); the preview refuses a value outside the kind. Secrets, security and mail-server settings cannot be changed here.',
     inputSchema: z.object({ key: z.string().min(3).max(120), value: settingValue }),
     requires: ['admin:system'],
     portal: null,

@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
+import { enforcementIsRelaxed, type Enforcement, type EnforcementKey } from '@itsm/shared';
 import { Button, Dialog, Drawer, Field, Input, Select, Textarea, Toggle } from '@/components/ui';
+import { useEnforcement } from '@/hooks/useLookups';
 import { cn } from '@/lib/utils';
 import { errorMessage } from './api';
 import { MultiSelect, ColorPicker, LinesInput, KeyInput, type Option } from './inputs';
@@ -16,6 +18,11 @@ export interface FieldSpec<V extends Values = Values> {
   type: FieldType;
   options?: Option[] | ((values: V) => Option[]);
   required?: boolean;
+  /**
+   * The `enforcement.*` setting whose value makes the field required (the mark and the validation follow it through
+   * `useEnforcement`, and the field is rendered with `data-rule` for the web's mark check); `required` given overrides it.
+   */
+  rule?: EnforcementKey;
   placeholder?: string;
   hint?: ReactNode;
   /** Grid columns the field spans (the form has 2 columns). */
@@ -37,12 +44,18 @@ export function isEmptyValue(v: unknown) {
   return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 }
 
-function validate<V extends Values>(fields: FieldSpec<V>[], values: V) {
+/** Whether a field is required: its own flag, else the enforcement rule it names (relaxed → optional). */
+export function fieldRequired<V extends Values>(f: Pick<FieldSpec<V>, 'required' | 'rule'>, enf: Enforcement): boolean {
+  if (f.required !== undefined) return f.required;
+  return f.rule ? !enforcementIsRelaxed(f.rule, enf[f.rule]) : false;
+}
+
+function validate<V extends Values>(fields: FieldSpec<V>[], values: V, enf: Enforcement) {
   const errors: Record<string, string> = {};
   for (const f of fields) {
     if (f.visible && !f.visible(values)) continue;
     const v = values[f.key];
-    if (f.required && f.type !== 'boolean' && isEmptyValue(v)) errors[f.key] = 'Required';
+    if (fieldRequired(f, enf) && f.type !== 'boolean' && isEmptyValue(v)) errors[f.key] = 'Required';
     if (f.type === 'json' && typeof v === 'string' && v.trim()) {
       try {
         JSON.parse(v);
@@ -58,6 +71,7 @@ function validate<V extends Values>(fields: FieldSpec<V>[], values: V) {
 
 /** Renders a field spec against a values object. Reused by FormDialog and bespoke editors. */
 export function FormFields<V extends Values>({ fields, values, setValues, errors = {}, columns = 2 }: { fields: FieldSpec<V>[]; values: V; setValues: (patch: Partial<V>) => void; errors?: Record<string, string>; columns?: 1 | 2 }) {
+  const enf = useEnforcement();
   return (
     <div className={cn('grid gap-x-4 gap-y-3', columns === 2 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
       {fields.map((f) => {
@@ -66,6 +80,7 @@ export function FormFields<V extends Values>({ fields, values, setValues, errors
         const value = values[f.key];
         const set = (v: unknown) => setValues({ [f.key]: v } as Partial<V>);
         const opts = typeof f.options === 'function' ? f.options(values) : f.options ?? [];
+        const required = fieldRequired(f, enf);
         const span = f.span ?? (['textarea', 'json', 'multiselect', 'lines', 'custom', 'color'].includes(f.type) ? 2 : 1);
         let control: ReactNode;
         switch (f.type) {
@@ -91,7 +106,7 @@ export function FormFields<V extends Values>({ fields, values, setValues, errors
             control = <Textarea value={(value as string) ?? ''} placeholder={f.placeholder} disabled={disabled} rows={f.rows ?? (f.type === 'json' ? 6 : 3)} onChange={(e) => set(e.target.value)} className={cn((f.mono || f.type === 'json') && 'font-mono text-[12.5px]')} />;
             break;
           case 'select':
-            control = <Select value={(value as string) ?? ''} disabled={disabled} placeholder={f.placeholder ?? (f.required ? 'Select…' : '— none —')} options={opts} onChange={(e) => set(e.target.value || null)} />;
+            control = <Select value={(value as string) ?? ''} disabled={disabled} placeholder={f.placeholder ?? (required ? 'Select…' : '— none —')} options={opts} onChange={(e) => set(e.target.value || null)} />;
             break;
           case 'multiselect':
             control = <MultiSelect value={(value as string[]) ?? []} options={opts} disabled={disabled} onChange={set} />;
@@ -119,7 +134,7 @@ export function FormFields<V extends Values>({ fields, values, setValues, errors
         return (
           <div key={f.key} className={cn(span === 2 && 'sm:col-span-2')}>
             {f.section && <div className="text-[11.5px] uppercase tracking-wide text-subtle font-semibold mb-2 mt-1">{f.section}</div>}
-            <Field label={f.label} hint={f.hint} error={errors[f.key]} required={f.required}>
+            <Field label={f.label} hint={f.hint} error={errors[f.key]} required={required} rule={f.rule}>
               {control}
             </Field>
           </div>
@@ -157,6 +172,7 @@ export function FormDialog<V extends Values>({ open, onClose, title, description
   const [values, setValuesState] = useState<V>(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const enf = useEnforcement();
   useEffect(() => {
     if (open) {
       setValuesState(initial);
@@ -167,7 +183,7 @@ export function FormDialog<V extends Values>({ open, onClose, title, description
   const setValues = (patch: Partial<V>) => setValuesState((v) => ({ ...v, ...patch }));
 
   async function submit() {
-    const errs = { ...validate(fields, values), ...(extraValidate?.(values) ?? {}) };
+    const errs = { ...validate(fields, values, enf), ...(extraValidate?.(values) ?? {}) };
     setErrors(errs);
     if (Object.keys(errs).length) {
       toast.error('Please correct the highlighted fields');

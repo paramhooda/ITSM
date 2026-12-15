@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { X, Loader2, Search, ChevronLeft, ChevronRight, Inbox, AlertTriangle, Check } from 'lucide-react';
 import { cn, colorClass } from '@/lib/utils';
+import { enforcementIsRelaxed, missingLine, type EnforcementKey } from '@itsm/shared';
+import { useEnforcement } from '@/hooks/useLookups';
 
 // ------------------------------------------------------------------ Button
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline';
@@ -97,18 +99,58 @@ export function Checkbox({ label, className, ...props }: InputHTMLAttributes<HTM
   );
 }
 
-export function Field({ label, hint, error, required, children, className }: { label?: ReactNode; hint?: ReactNode; error?: ReactNode; required?: boolean; children: ReactNode; className?: string }) {
+export interface FieldProps {
+  label?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  /** The mark. Given with `rule`, it overrides what the rule says (a creation rule scoped by ticket type passes the page's own answer). */
+  required?: boolean;
+  /**
+   * The `enforcement.*` setting this field's mark follows (DESIGN.md, *Buttons, dialogs, tables, states*): written as
+   * `data-rule` so the web test `enforcement-marks.test.ts` finds every shipped rule on a form, and read through
+   * `useEnforcement` so the mark disappears when an administrator relaxes the rule. The submit beside it is disabled with
+   * a `MissingLine` naming the same fields the API would refuse.
+   */
+  rule?: EnforcementKey;
+  children: ReactNode;
+  className?: string;
+}
+
+export function Field(props: FieldProps) {
+  // The hook is asked only by a field that names a rule, so the hundreds of plain fields subscribe to nothing.
+  return props.rule ? <EnforcedField {...props} rule={props.rule} /> : <FieldBase {...props} />;
+}
+
+function EnforcedField({ rule, required, ...props }: FieldProps & { rule: EnforcementKey }) {
+  const enf = useEnforcement();
+  return <FieldBase {...props} rule={rule} required={required ?? !enforcementIsRelaxed(rule, enf[rule])} />;
+}
+
+function FieldBase({ label, hint, error, required, rule, children, className }: FieldProps) {
   return (
-    <div className={cn('flex flex-col gap-1.5', className)}>
+    <div className={cn('flex flex-col gap-1.5', className)} data-rule={rule} data-required={required || undefined}>
       {label && (
         <label className="text-[12.5px] font-medium text-secondary">
           {label}
-          {required && <span className="text-red-500 ml-0.5">*</span>}
+          {required && <span className="text-red-500 ml-0.5" data-testid="required-mark" aria-hidden>*</span>}
         </label>
       )}
       {children}
       {hint && !error && <div className="text-xs text-subtle">{hint}</div>}
       {error && <div className="text-xs text-red-600">{error}</div>}
+    </div>
+  );
+}
+
+/**
+ * "Missing: classification, impact" under a disabled submit: the fields the rules still want, in the words the API
+ * refuses with (`missingLine` in `@itsm/shared`). Renders nothing when the list is empty; wraps under the button on a phone.
+ */
+export function MissingLine({ items, className, testId = 'missing-line' }: { items: readonly string[]; className?: string; testId?: string }) {
+  if (!items.length) return null;
+  return (
+    <div className={cn('text-[12.5px] text-amber-700 leading-snug', className)} data-testid={testId} role="status">
+      {missingLine(items)}
     </div>
   );
 }

@@ -110,11 +110,11 @@ export async function resolveService(ctx: Ctx, ref?: string | null) {
   const r = ref?.trim();
   if (!r) return null;
   if (UUID_RE.test(r)) {
-    const [s] = await ctx.tx.select({ id: schema.services.id, name: schema.services.name }).from(schema.services).where(eq(schema.services.id, r)).limit(1);
+    const [s] = await ctx.tx.select({ id: schema.services.id, name: schema.services.name, domain: schema.services.domain }).from(schema.services).where(eq(schema.services.id, r)).limit(1);
     if (!s) throw new NotFoundError('Service');
     return s;
   }
-  const rows = await ctx.tx.select({ id: schema.services.id, name: schema.services.name, key: schema.services.key }).from(schema.services).where(and(eq(schema.services.isActive, true), or(eq(schema.services.key, r), ilike(schema.services.name, like(r))))).limit(5);
+  const rows = await ctx.tx.select({ id: schema.services.id, name: schema.services.name, key: schema.services.key, domain: schema.services.domain }).from(schema.services).where(and(eq(schema.services.isActive, true), or(eq(schema.services.key, r), ilike(schema.services.name, like(r))))).limit(5);
   const exact = rows.filter((s) => s.key === r || s.name.toLowerCase() === r.toLowerCase());
   const pick = exact.length === 1 ? exact : rows;
   if (pick.length === 1) return pick[0]!;

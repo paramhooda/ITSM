@@ -16,7 +16,15 @@ import { seedDefaults } from '../src/seed/defaults';
 import { ASSIGNMENT_RULE_SPECS, COMMERCIAL_FIRST_LEAF_KEYS, TEAMS_MAP, CATALOG_REPORT, seedAssignmentRules, assignmentRulesSeeded, ASSIGNMENT_RULES_ROOTS_STAMP } from '../src/seed/catalog';
 import { hasStamp } from '../src/seed/catalog/stamps';
 import { TEAM_SEEDS } from '../src/seed/options';
-import { withSetting } from './_settings';
+import { withSetting, relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-assign-${S}`, ip: '127.0.0.1' };
@@ -297,3 +305,5 @@ describe('request routing and the strategies', () => {
     expect(t.assignedTeamId).toBe(ids.rrTeam);
   });
 });
+
+afterAll(() => restoreCreationRules());

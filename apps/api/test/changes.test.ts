@@ -20,7 +20,7 @@ import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket, getTicket, updateChangeDetails, changeStatus } from '../src/modules/tickets/service';
 import { assignmentPreview } from '../src/modules/tickets/assignment';
-import { withSetting } from './_settings';
+import { withSetting, relaxCreationRules } from './_settings';
 import { requestApproval, listForTicket } from '../src/modules/tickets/approvals';
 import { listTickets } from '../src/modules/tickets/list';
 import { listQuerySchema } from '../src/modules/tickets/schemas';
@@ -33,6 +33,14 @@ import * as changes from '../src/modules/changes/service';
 import { ALL_TOOLS } from '../src/modules/ai/tools';
 import { scoreChange, levelOf, parseThresholds, DEFAULT_THRESHOLDS, type RiskQuestion } from '../src/modules/changes/risk';
 import { findConflicts, overlaps, windowOf, type OtherChange, type Blackout } from '../src/modules/changes/conflicts';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const QUESTIONS: RiskQuestion[] = [
   { id: 'q1', key: 'scope', question: 'How many users are affected?', weight: 3, options: [{ key: 'few', label: 'A few', score: 1 }, { key: 'team', label: 'A team', score: 3 }, { key: 'everyone', label: 'Everyone', score: 5 }] },
@@ -954,3 +962,5 @@ describe('gap closure (database)', () => {
     expect(Number(cal.result.summary?.find((s) => s.label === 'High risk')?.value)).toBeGreaterThanOrEqual(1);
   });
 });
+
+afterAll(() => restoreCreationRules());

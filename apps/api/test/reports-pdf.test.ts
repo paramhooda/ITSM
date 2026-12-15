@@ -26,6 +26,15 @@ import { col, dateRangeParam } from '@/modules/reports/definitions/helpers';
 import { addDays } from '@/modules/reports/dates';
 import * as ai from '@/modules/ai/service';
 import type { AiProvider, ChatOptions, ChatResponse } from '@/lib/ai';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids = { adminUser: '', customer: '', service: '', contract: '', entitlement: '', p1: '', p3: '', customerUser: '', asset: '', schedule: '' };
@@ -477,3 +486,5 @@ describe('comparison, insights and the narrative', () => {
     }
   }, 60_000);
 });
+
+afterAll(() => restoreCreationRules());

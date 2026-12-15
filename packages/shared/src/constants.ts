@@ -103,9 +103,9 @@ export const TRANSITION_PROFILES: Record<TransitionProfile, Record<StatusCategor
 };
 /** The shipped matrix, kept under its old name as the `strict` profile; read by nothing but `TRANSITION_PROFILES`. */
 export const TICKET_TRANSITIONS: Record<StatusCategory, StatusCategory[]> = TRANSITION_PROFILES.strict;
-/** The transition table of a profile; an unknown or missing value is the default (`standard`). */
+/** The transition table of a profile; an unknown or missing value is the shipped default (`strict`). */
 export function transitionsFor(profile: string | null | undefined): Record<StatusCategory, StatusCategory[]> {
-  return TRANSITION_PROFILES[(profile ?? 'standard') as TransitionProfile] ?? TRANSITION_PROFILES.standard;
+  return TRANSITION_PROFILES[(profile ?? 'strict') as TransitionProfile] ?? TRANSITION_PROFILES.strict;
 }
 
 /** When putting a ticket on hold needs a written reason (`tickets.pending_reason_required`): only for a customer wait, always, or never. */

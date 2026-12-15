@@ -2,7 +2,7 @@ import { normalizePhone } from '@/lib/channels';
 import { eq, and, ne, asc, desc, sql, inArray } from 'drizzle-orm';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
-import { NotFoundError, ValidationError } from '@/core/errors';
+import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
 import { loadCustomer } from './service';
 import type { ContactInput } from './schemas';
@@ -57,7 +57,11 @@ async function validateSite(ctx: Ctx, customerId: string, siteId: string | null 
 
 export async function createContact(ctx: Ctx, customerId: string, input: ContactInput) {
   const customer = await loadCustomer(ctx, customerId);
-  ctx.require('customers:manage', customerId);
+  // customers:manage, or tickets:create for this customer (the desk adding a caller as the requester); edits and deletes need customers:manage.
+  const manages = ctx.can('customers:manage', customerId);
+  if (!manages && !ctx.can('tickets:create', customerId)) throw new ForbiddenError('Missing permission: customers:manage or tickets:create');
+  // tickets:create adds a plain contact only: who is primary, who sits in the escalation chain and who is inactive are customer-management decisions.
+  if (!manages && (input.isPrimary || input.isEscalation || input.escalationLevel != null || input.isActive === false)) throw new ForbiddenError('Missing permission: customers:manage (tickets:create adds a plain contact; the primary contact, the escalation chain and deactivation need customers:manage)');
   await validateSite(ctx, customerId, input.siteId);
   const v = values(input);
   if (v.isEscalation && !v.escalationLevel) v.escalationLevel = 1;

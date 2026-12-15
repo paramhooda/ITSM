@@ -116,7 +116,7 @@ export interface NextActionSettings {
   lifecycle: LifecycleSettings;
   /** `tickets.auto_close_days`: days after resolution before the job closes the ticket (0 = never). */
   autoCloseDays: number;
-  /** `approvals.rejection_note_required`: who must give a note when rejecting. */
+  /** `approvals.rejection_note_required`: who must give a note when rejecting (`all`, the shipped default: staff too). */
   rejectionNoteRequired: 'none' | 'portal' | 'all';
   /** `approvals.default_due_days`: the due date the request dialog proposes. */
   defaultDueDays: number;
@@ -136,7 +136,7 @@ export function nextActionSettingsOf(settings: Record<string, unknown> | undefin
   return {
     lifecycle,
     autoCloseDays: num(settings?.['tickets.auto_close_days'], 5),
-    rejectionNoteRequired: note === 'none' || note === 'all' ? note : 'portal',
+    rejectionNoteRequired: note === 'none' || note === 'portal' ? note : 'all',
     defaultDueDays: num(settings?.['approvals.default_due_days'], 3),
   };
 }

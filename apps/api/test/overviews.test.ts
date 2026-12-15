@@ -25,6 +25,14 @@ import { contractsOverview, listEntitlementRows } from '@/modules/contracts/over
 import { fieldOverview } from '@/modules/field/overview';
 import { knowledgeOverview } from '@/modules/knowledge/overview';
 import * as portal from '@/modules/portal/service';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore runs inside the describe's own afterAll, before it closes the pool.
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
 
 const hasDb = !!process.env.DATABASE_URL && !process.env.DATABASE_URL.startsWith('x');
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
@@ -134,6 +142,7 @@ describe.skipIf(!hasDb)('module overviews (database)', () => {
       if (kb.length) await tx.delete(schema.kbArticles).where(inArray(schema.kbArticles.id, kb));
       if (customers.length) await tx.delete(schema.customers).where(inArray(schema.customers.id, customers));
     });
+    await restoreCreationRules();
     await closeDb();
   });
 

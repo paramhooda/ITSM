@@ -20,7 +20,15 @@ import { addComment } from '../src/modules/tickets/activity';
 import * as approvals from '../src/modules/tickets/approvals';
 import { loadTicket } from '../src/modules/tickets/common';
 import * as portal from '../src/modules/portal/service';
-import { withSetting } from './_settings';
+import { withSetting, relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-approvals-${S}`, ip: '127.0.0.1' };
@@ -437,16 +445,24 @@ describe('rejection per type', () => {
     }
   });
 
-  it('approvals.rejection_note_required: portal (the default) holds customer approvers to a note, none holds nobody, all holds staff too', async () => {
+  it('approvals.rejection_note_required: all (the default) holds staff and customer approvers to a note, portal holds customer approvers only, none holds nobody', async () => {
     const mk = async (title: string) => {
       const t = await newTicket('incident', title);
       const started = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the chargeable work' }));
       return { t, step: firstStep(started.items) };
     };
+    expect((await withSystem((tx) => tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, 'approvals.rejection_note_required'))))[0]?.value).toBe('all');
     const a = await mk('Note by default');
     await expect(asPortalAdmin((ctx) => portal.decidePortalApproval(ctx, a.t.id, a.step.id, 'rejected', '  '))).rejects.toThrow(/Say why/);
-    await asAdmin((ctx) => approvals.decide(ctx, a.t.id, a.step.id, 'rejected'));
+    await expect(asAdmin((ctx) => approvals.decide(ctx, a.t.id, a.step.id, 'rejected'))).rejects.toThrow(/Say why/);
+    await asAdmin((ctx) => approvals.decide(ctx, a.t.id, a.step.id, 'rejected', 'Out of scope'));
     expect((await row(a.t.id)).approvalStatus).toBe('rejected');
+    await withSetting('approvals.rejection_note_required', 'portal', async () => {
+      const p = await mk('Note from the portal only');
+      await expect(asPortalAdmin((ctx) => portal.decidePortalApproval(ctx, p.t.id, p.step.id, 'rejected', '  '))).rejects.toThrow(/Say why/);
+      await asAdmin((ctx) => approvals.decide(ctx, p.t.id, p.step.id, 'rejected'));
+      expect((await row(p.t.id)).approvalStatus).toBe('rejected');
+    });
     await withSetting('approvals.rejection_note_required', 'none', async () => {
       const b = await mk('Note never');
       const res = await asPortalAdmin((ctx) => portal.decidePortalApproval(ctx, b.t.id, b.step.id, 'rejected', ''));
@@ -934,3 +950,5 @@ describe('the customer-approver fallback (approvals.customer_fallback_workflow_k
     }
   });
 });
+
+afterAll(() => restoreCreationRules());

@@ -9,6 +9,7 @@ import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDef
 import { once } from './catalog/stamps';
 import { applyCatalogKeysUpgrade, applyLegacyPoliciesUpgrade, seedCalendarsByKey, seedSlaPoliciesByKey, seedApprovalWorkflowsByKey, CUSTOMER_APPROVAL_DESCRIPTION } from './catalog/sla';
 import { logger } from '@/core/logger';
+import { ENFORCEMENT_SHIPPED_THROUGH, shippedEnforcementRules } from '@itsm/shared';
 
 export async function seedDefaults(tx: Tx) {
   await seedRoles(tx);
@@ -326,7 +327,10 @@ async function seedCatalogItems(tx: Tx) {
   }
 }
 
-async function seedSystemSettings(tx: Tx) {
+export async function seedSystemSettings(tx: Tx) {
+  // Told apart before any row is written: a fresh database takes every shipped enforcement rule at its default, a populated one receives new rules relaxed.
+  const [anyRow] = await tx.select({ key: schema.systemSettings.key }).from(schema.systemSettings).limit(1);
+  const fresh = !anyRow;
   const defaults: Record<string, { value: unknown; description: string }> = {
     'platform.name': { value: 'Progression', description: 'Product name shown in the UI and emails' },
     'platform.logo_url': { value: '', description: 'Logo on report covers and headers: an https URL or an inline data:image URI; empty uses the bundled Progression wordmark' },
@@ -338,17 +342,17 @@ async function seedSystemSettings(tx: Tx) {
     'tickets.fallback_team_key': { value: 'service_desk', description: 'Key of the team a new ticket lands on when no assignment rule, service default team or contract team applies (the Service Desk by default); empty leaves such tickets unassigned' },
     'tickets.fallback_ticket_types': { value: ['incident', 'request'], description: 'Ticket types the fallback team receives (incident, request, problem, change); the others stay unassigned when nothing routes them' },
     'tickets.request_routing': { value: 'item_team_first', description: 'How a request raised from a catalog item is routed: item_team_first (the item\'s fulfilment team, then the assignment rules for items without one) or rules_first (the assignment rules first, so a customer-scoped rule can beat the item\'s team, which applies only when no rule matches)' },
-    'tickets.transition_rules': { value: 'standard', description: 'Which status moves the lifecycle allows: strict (work moves forward through pending into an end state, nothing jumps back to New or from New to Closed), standard (any move among new, open, pending and resolved; closed and cancelled tickets come back to work through Reopen), loose (only Closed is final). Awaiting Approval is always reached through Request approval' },
-    'tickets.pending_reason_required': { value: 'customer', description: 'When putting a ticket on hold needs a written reason: customer (only when the customer is the one waited on; the reason is the message they read), always, never. The party waited on is always recorded' },
-    'tickets.cancel_comment_required': { value: false, description: 'Staff must give a reason to cancel a ticket (the closure code and the audit trail always record the cancellation)' },
+    'tickets.transition_rules': { value: 'strict', description: 'Which status moves the menu offers: strict (work moves forward through pending into an end state, nothing jumps back to New or from New to Closed), standard (any move among new, open, pending and resolved; closed and cancelled tickets come back to work through Reopen), loose (only Closed is final). Awaiting Approval is always reached through Request approval; what a ticket must carry before a move is a rule of its own under Enforcement' },
+    'tickets.pending_reason_required': { value: 'always', description: 'When putting a ticket on hold needs a written reason: customer (only when the customer is the one waited on; the reason is the message they read), always, never. The party waited on is always recorded' },
+    'tickets.cancel_comment_required': { value: true, description: 'Staff must give a reason to cancel a ticket (the closure code and the audit trail always record the cancellation)' },
     'pm.ticket_category_key': { value: 'preventive_maintenance', description: 'Key of the ticket category the field module classifies preventive-maintenance requests under (a category of the AMC & Field Service root by default)' },
-    'tickets.reopen_comment_required': { value: false, description: 'Staff must give a reason to reopen a resolved, closed or cancelled ticket (the audit trail and the reopen count always record it; customers always say what is still wrong)' },
+    'tickets.reopen_comment_required': { value: true, description: 'Staff must give a reason to reopen a resolved, closed or cancelled ticket (the audit trail and the reopen count always record it; customers always say what is still wrong)' },
     'approvals.default_due_days': { value: 3, description: 'Days an approver is given to decide when the request names no due date (0 = due the same day)' },
     'approvals.reminder_hours': { value: 24, description: 'Hours an approval may wait before its approvers are reminded once by the hourly job (0 = never)' },
     'approvals.expiry_days': { value: 7, description: 'Days after the due date before an undecided approval expires under the expiry policy' },
     'approvals.expiry_policy': { value: 'return', description: 'What an expired approval does: return (the ticket goes back to the service desk with the clocks running), reject (the type\'s rejection path: a request ends as Rejected, a change follows approvals.rejected_change, an incident or problem returns to the engineer) or none (reminders only)' },
     'approvals.rejected_change': { value: 'return', description: 'What a rejected change becomes: return (back to Draft with the note posted, to be revised and resubmitted) or rejected (ends as Rejected)' },
-    'approvals.rejection_note_required': { value: 'portal', description: 'Who must give a note when rejecting an approval: none, portal (customer approvers: the note is the reply the requester reads), all (staff too)' },
+    'approvals.rejection_note_required': { value: 'all', description: 'Who must give a note when rejecting an approval: none, portal (customer approvers: the note is the reply the requester reads), all (staff too)' },
     'approvals.customer_fallback_workflow_key': { value: 'service_manager_approval', description: 'Key of the approval workflow a customer-approval step falls back to when the requesting organisation has no portal user with the approval right (service_manager_approval by default; the timeline says so); empty leaves the request waiting on the organisation' },
     'dashboards.noc_team_types': { value: ['noc', 'infrastructure', 'network', 'cloud'], description: 'Team types the NOC dashboard, its team filter and its on-call panel cover, and the teams the NOC manager briefing reads when the manager belongs to none' },
     'dashboards.soc_team_types': { value: ['soc', 'security'], description: 'Team types the SOC dashboard\'s on-call panel covers, and the teams the SOC manager briefing reads when the manager belongs to none' },
@@ -441,7 +445,38 @@ async function seedSystemSettings(tx: Tx) {
   for (const [key, def] of Object.entries(defaults)) {
     await tx.insert(schema.systemSettings).values({ key, value: def.value as never, description: def.description }).onConflictDoNothing();
   }
+  await seedEnforcementSettings(tx, fresh);
   await tx.execute(sql`SELECT 1`);
+}
+
+/**
+ * The seed's one door for the enforcement registry rows (`enforcement.*`): every
+ * rule whose commit has shipped (`enforcedIn <= ENFORCEMENT_SHIPPED_THROUGH`) is
+ * inserted where it has no row, at its default on a fresh database and at its
+ * relaxed value on a populated one, always with the registry description. An
+ * upgraded installation therefore turns nothing on by itself: Administration →
+ * Overview counts the relaxed rules and "Use the shipped defaults" is the door.
+ * A row that exists is never touched; a second run inserts nothing. The flipped
+ * lifecycle keys stay in the defaults map above (insert-if-missing: their rows
+ * already exist on an upgraded installation). Later commits add nothing here:
+ * their rules arrive the same way once `ENFORCEMENT_SHIPPED_THROUGH` moves.
+ */
+export async function seedEnforcementSettings(tx: Tx, fresh?: boolean) {
+  if (fresh === undefined) {
+    const [anyRow] = await tx.select({ key: schema.systemSettings.key }).from(schema.systemSettings).limit(1);
+    fresh = !anyRow;
+  }
+  const rules = shippedEnforcementRules();
+  const existing = new Set((await tx.select({ key: schema.systemSettings.key }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, rules.map((r) => r.key)))).map((r) => r.key));
+  let inserted = 0;
+  for (const rule of rules) {
+    if (existing.has(rule.key)) continue;
+    const value = fresh ? rule.default : rule.relaxed;
+    await tx.insert(schema.systemSettings).values({ key: rule.key, value: (Array.isArray(value) ? [...value] : value) as never, description: rule.description }).onConflictDoNothing();
+    inserted++;
+  }
+  if (inserted) logger.info({ inserted, fresh, through: ENFORCEMENT_SHIPPED_THROUGH }, `enforcement rules: ${rules.length} shipped (${inserted} new, ${fresh ? 'at their defaults' : 'relaxed: an upgraded installation turns nothing on by itself'})`);
+  return { total: rules.length, inserted, fresh };
 }
 
 export async function seedAdmin(tx: Tx, admin: { email: string; name: string; passwordHash: string }) {

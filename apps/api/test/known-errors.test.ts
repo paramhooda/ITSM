@@ -30,6 +30,15 @@ import { postgresSearchProvider } from '../src/modules/search/postgres';
 import { ALL_TOOLS, listQuery } from '../src/modules/ai/tools';
 import * as ai from '../src/modules/ai/service';
 import type { ChatResponse } from '../src/lib/ai';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-kedb-${S}`, ip: '127.0.0.1' };
@@ -423,3 +432,5 @@ describe('known error database', () => {
     await expect(asMgr((ctx) => kedb.publishKnownError(ctx, ids.p1, { customerSummary: SUMMARY, customerWorkaround: CUSTOMER_WORKAROUND }))).rejects.toThrow(/retired/);
   });
 });
+
+afterAll(() => restoreCreationRules());

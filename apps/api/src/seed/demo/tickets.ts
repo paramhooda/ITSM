@@ -628,6 +628,8 @@ async function runIncident(state: DemoState, tx: Tx, plan: Plan): Promise<Ticket
   input.tags = [...t.tags];
   input.isMajor = !!t.isMajor && plan.priorityKey === 'p1';
   if (t.severity) input.securitySeverityId = refs.option('security_severity', t.severity);
+  // A staff-logged incident on a security classification or service meets the security-severity rule; a template without one is medium.
+  else if (plan.creator.kind !== 'portal' && (t.domain === 'soc' || (plan.serviceKey ? state.services.get(plan.serviceKey)?.domain : null) === 'soc')) input.securitySeverityId = refs.option('security_severity', 'medium');
   if (plan.creator.kind === 'integration') input.externalRef = plan.sourceKey === 'siem' ? `FSM-INC-${plan.vars.n * 131 + 7000}` : `PRTG-${plan.ci?.monitoringRef ?? plan.vars.n * 97}-${plan.vars.n}`;
   if (input.isMajor && plan.creator.kind !== 'portal') input.watcherIds = [user(state, 'vikram').id, user(state, 'ananya').id];
   const ticket = await r.create(input);
@@ -740,6 +742,9 @@ async function runRequest(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
   input.tags = [...t.tags];
   input.impactId = null;
   input.urgencyId = null;
+  // A request a staff member logs against a security service meets the security-severity rule (enforcement.security_severity_required):
+  // a routine SOC request (a scan, an allow-list change) is informational; a portal user is exempt and the API leaves it empty.
+  if (plan.creator.kind !== 'portal' && !input.securitySeverityId && (plan.serviceKey ? state.services.get(plan.serviceKey)?.domain : null) === 'soc') input.securitySeverityId = refs.option('security_severity', 'informational');
   const ticket = await r.create(input);
   const rows = await r.slaRows(ticket.id);
   const T0 = plan.createdAt;

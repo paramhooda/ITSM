@@ -41,6 +41,15 @@ import { toDay, addDays } from '@/modules/reports/dates';
 import { computeRollups } from '@/jobs/processors/metrics';
 import { ticketListPath, ticketListQuery, portalTicketListPath, portalTicketListQuery, PORTAL_TICKET_LINK_KEYS, type TicketListLink } from '@itsm/shared';
 import { statsParamsForLink, portalParamsForLink } from '../../web/src/components/tickets/listQuery';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const ids = { adminId: '', noah: '', nocManager: '', portalA: '', portalAdminA: '', a: '', b: '', siteA: '', nocSvc: '', socSvc: '', amcSvc: '', team: '', p1: '', p4: '', pendingCustomer: '', awaitingApproval: '', critical: '', high: '', visit1: '', foldedOccurrence: '' };
@@ -1171,3 +1180,5 @@ describe('briefing doors reproduce on the list', () => {
     });
   });
 });
+
+afterAll(() => restoreCreationRules());

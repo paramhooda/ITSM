@@ -11,6 +11,10 @@
  *     sub-panel table opts out with a `// ui-lint: no-toolbar` comment
  *   - the ticket record growing a ribbon or related tabs back (record-ribbon-on-ticket): its anatomy is header,
  *     state banner, conversation and the property groups
+ *   - a bare required mark on an enforcement-aware page (required-without-rule): in a file that reads `useEnforcement`,
+ *     a `<Field required>` must name the `enforcement.*` setting its mark follows (`rule="enforcement.…"`), so the mark
+ *     goes when an administrator relaxes the rule; a column the API cannot do without (a title, a customer) says so
+ *     with a `/* ui-lint: schema-required … *\/` comment inside the tag
  * Run: node scripts/ui-lint.mjs   (also `npm run lint:ui` from apps/web, part of the root `verify`)
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -39,6 +43,27 @@ const isAlias = (src) => /^import \w+Page from '\.\/\w+Page';/m.test(src) && /re
 const problems = [];
 const report = (file, line, rule, text) => problems.push(`${relative(process.cwd(), file)}:${line}  ${rule}  ${text.trim().slice(0, 110)}`);
 
+/** Every `<Field …>` opening tag of a source with its attribute text and line (braces balanced, so an arrow in a prop never ends the tag early). */
+export function fieldTags(src) {
+  const tags = [];
+  const re = /<Field[\s/>]/g;
+  let m;
+  while ((m = re.exec(src))) {
+    let depth = 0;
+    let i = m.index + 6;
+    for (; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      else if (ch === '>' && depth === 0) break;
+    }
+    tags.push({ attrs: src.slice(m.index + 6, i), line: src.slice(0, m.index).split('\n').length });
+  }
+  return tags;
+}
+/** A `required` attribute (bare or with a value) without a `rule=` and without the schema-required note. */
+export const bareRequired = (attrs) => /(^|\s)required(\s|=|$|\/)/.test(attrs) && !/\brule=/.test(attrs) && !/ui-lint: schema-required/.test(attrs);
+
 for (const file of files) {
   const src = readFileSync(file, 'utf8');
   const lines = src.split('\n');
@@ -62,6 +87,10 @@ for (const file of files) {
     // Every configuration list gets the same toolbar (search, filters, breadcrumb, count); a page whose
     // ConfigTable is a small sub-panel says so with `// ui-lint: no-toolbar`.
     if (src.includes('<ConfigTable') && !src.includes('<ConfigToolbar') && !/\/\/ ui-lint: no-toolbar\b/.test(src)) report(file, 1, 'config-table-without-toolbar', rel);
+    // A page that reads the enforcement registry marks its fields through `rule=`, never with a bare `required` (DESIGN.md).
+    if (/\buseEnforcement\b/.test(src)) {
+      for (const t of fieldTags(src)) if (bareRequired(t.attrs)) report(file, t.line, 'required-without-rule', `<Field${t.attrs.split('\n')[0]}`);
+    }
     // The ticket record is header, state banner, conversation and property groups: no six-tile ribbon, no related-list tabs.
     if (/pages\/tickets\/TicketDetailPage\.tsx$/.test(file)) {
       lines.forEach((l, i) => {

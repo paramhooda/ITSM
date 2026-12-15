@@ -13,6 +13,15 @@ import { timeline } from '../src/modules/tickets/activity';
 import { declareMajor, demoteMajor, getMajor, updateMajor, postMajorUpdate, addChild, listMajor, remindOverdueUpdates } from '../src/modules/tickets/major';
 import { portalBanners } from '../src/modules/portal/service';
 import { noc } from '../src/modules/dashboards/service';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-major-${S}`, ip: '127.0.0.1' };
@@ -263,3 +272,5 @@ describe('demote', () => {
     expect(again.record?.demotedAt).toBeNull();
   });
 });
+
+afterAll(() => restoreCreationRules());

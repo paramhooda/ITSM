@@ -13,6 +13,15 @@ import { statsQuerySchema } from '../src/modules/tickets/schemas';
 import { ValidationError } from '../src/core/errors';
 import { ticketStats, countTickets, groupTickets, TILE_KEYS, STATUS_KEYS, strip } from '../src/modules/tickets/list';
 import { toDay, addDays } from '../src/modules/reports/dates';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 const suffix = Math.random().toString(36).slice(2, 8);
 const ids = { customerId: '', otherCustomerId: '', siteId: '', serviceId: '', p1: '', p4: '', serviceDesk: '', noc: '', portalUserId: '', t1: '', t2: '', t3: '' };
@@ -354,3 +363,5 @@ describe('ticket stats', () => {
     expect(await asAdmin((ctx) => countTickets(ctx, { customerId: ids.customerId, csat: 'pending' }))).toBe(0);
   });
 });
+
+afterAll(() => restoreCreationRules());

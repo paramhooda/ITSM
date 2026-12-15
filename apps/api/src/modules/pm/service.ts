@@ -710,8 +710,12 @@ export async function createOccurrenceTicket(ctx: Ctx, id: string, input: Create
   if (occ.status === 'cancelled') throw new ConflictError('A cancelled occurrence cannot raise a ticket');
   const category = await pmTicketCategory(ctx.tx);
   const checklist = (program.checklist as { item: string; required?: boolean }[]).map((c, i) => `${i + 1}. ${c.item}${c.required ? ' (required)' : ''}`).join('\n');
+  // The customer's primary contact is the requester the maintenance is done for; the creation rules exempt a ticket raised by the programme.
+  const [primaryContact] = await ctx.tx.select({ id: schema.contacts.id }).from(schema.contacts).where(and(eq(schema.contacts.customerId, occ.customerId), eq(schema.contacts.isPrimary, true), eq(schema.contacts.isActive, true))).limit(1);
   const ticket = await createTicket(ctx, {
     type: 'request',
+    raisedBy: 'pm',
+    requesterContactId: primaryContact?.id ?? null,
     customerId: occ.customerId,
     siteId: program.siteId,
     serviceId: program.serviceId,

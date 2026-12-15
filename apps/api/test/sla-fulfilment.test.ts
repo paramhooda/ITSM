@@ -9,6 +9,15 @@ import { slaSummary, calendarOf, loadFulfilmentClass, fulfilmentMinutes } from '
 import * as policies from '../src/modules/sla/policies';
 import { slaTick } from '../src/jobs/processors/sla';
 import { addWorkingMinutes, workingMinutesBetween, isWorkingTime, workingDayMinutes, formatTarget } from '../src/lib/calendar';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
+
 
 /**
  * The request fulfilment class as the resolution clock (plan section 3.2): a
@@ -252,3 +261,5 @@ describe('the fulfilment class as the request resolution clock', () => {
     expect(formatTarget(after!.targetMinutes, workingDayMinutes(cal), after!.calendarTime)).toBe('5 bd');
   });
 });
+
+afterAll(() => restoreCreationRules());

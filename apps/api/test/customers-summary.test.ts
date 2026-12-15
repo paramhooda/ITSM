@@ -12,6 +12,14 @@ import * as customers from '@/modules/customers/service';
 import * as contracts from '@/modules/contracts/service';
 import { createTicket } from '@/modules/tickets/service';
 import { addDays, todayStr } from '@/modules/contracts/common';
+import { relaxCreationRules } from './_settings';
+
+// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
+// The restore runs inside the describe's own afterAll, before it closes the pool.
+let restoreCreationRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreCreationRules = await relaxCreationRules();
+});
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 let admin: Principal;
@@ -44,6 +52,7 @@ describe('customers summary', () => {
       const customerIds = [ids.alpha, ids.beta].filter(Boolean);
       if (customerIds.length) await tx.delete(schema.customers).where(inArray(schema.customers.id, customerIds));
     });
+    await restoreCreationRules();
     await closeDb();
   });
 

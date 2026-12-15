@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { withSystem, schema } from '../src/db/client';
 
 /**
@@ -34,3 +34,48 @@ export async function withPolicyPause<T>(policyId: string, rule: { metrics?: str
     await withSystem((tx) => tx.update(schema.slaPolicies).set({ pauseMetrics: before.pauseMetrics, pauseWaitingOn: before.pauseWaitingOn }).where(eq(schema.slaPolicies.id, policyId)));
   }
 }
+
+// ---------------------------------------------------------------- enforcement rules (file-scoped relaxation)
+
+import { ENFORCEMENT_RULE_LIST, enforcementRelaxedOf, type EnforcementGroup, type EnforcementKey } from '@itsm/shared';
+
+/**
+ * Writes every named `enforcement.*` key at its relaxed value and returns the
+ * function that puts the previous rows back (or deletes rows that did not exist).
+ * Meant for a file's `beforeAll` / `afterAll` in a suite that tests something else
+ * and builds bare tickets; `fileParallelism: false` makes a file-scoped relaxation
+ * safe on the shared database. A suite that tests a rule uses `withSetting` per case.
+ */
+export async function relaxRules(keys: EnforcementKey[]): Promise<() => Promise<void>> {
+  const before = await withSystem((tx) => tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, keys)));
+  await withSystem(async (tx) => {
+    for (const key of keys) {
+      const value = enforcementRelaxedOf(key);
+      await tx.insert(schema.systemSettings).values({ key, value: value as never }).onConflictDoUpdate({ target: schema.systemSettings.key, set: { value: value as never } });
+    }
+  });
+  return async () => {
+    await withSystem(async (tx) => {
+      for (const key of keys) {
+        const prev = before.find((r) => r.key === key);
+        if (prev) await tx.update(schema.systemSettings).set({ value: prev.value as never }).where(eq(schema.systemSettings.key, key));
+        else await tx.delete(schema.systemSettings).where(eq(schema.systemSettings.key, key));
+      }
+    });
+  };
+}
+
+const keysOf = (group: EnforcementGroup, filter: (enforcedIn: number) => boolean = () => true) => ENFORCEMENT_RULE_LIST.filter((r) => r.group === group && filter(r.enforcedIn)).map((r) => r.key);
+
+/** The ticket creation rules (commit 3): classification, impact and urgency, requester, description, security severity, the minimum length. */
+export const relaxCreationRules = () => relaxRules(keysOf('tickets', (c) => c === 3));
+/** The per-state rules of the ticket lifecycle (commit 4) and the change approval gate. */
+export const relaxStateRules = () => relaxRules([...keysOf('tickets', (c) => c === 4), 'enforcement.change_approval_before_scheduled']);
+/** The change, problem and approval rules (commit 5). */
+export const relaxChangeRules = () => relaxRules([...keysOf('changes', (c) => c === 5), ...keysOf('problems'), ...keysOf('approvals')]);
+/** The configuration completeness rules (commit 6). */
+export const relaxConfigRules = () => relaxRules(keysOf('configuration'));
+/** The customer onboarding rules (commit 7). */
+export const relaxOnboardingRules = () => relaxRules(keysOf('onboarding'));
+/** Every rule of the registry, for the few files that need it. */
+export const relaxAll = () => relaxRules(ENFORCEMENT_RULE_LIST.map((r) => r.key));

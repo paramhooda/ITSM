@@ -10,7 +10,8 @@ import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
 import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
-import { validateIssueFormSetting } from '@/modules/portal/issue-form';
+import { enforcementResetValues, validateEnforcementSetting } from '@/modules/config/enforcement';
+import { ENFORCEMENT_FLIPPED_DEFAULTS, ENFORCEMENT_SHIPPED_THROUGH, enforcementIsDefault, shippedEnforcementRules } from '@itsm/shared';
 
 /**
  * Everything the UI needs to render forms, filters and badges, in one call. The
@@ -393,8 +394,9 @@ export async function updateSettings(ctx: Ctx, patch: Record<string, unknown>) {
   for (const [key, value] of Object.entries(patch)) {
     if (value === '********') continue;
     if (key === 'whatsapp.webhook_url') assertWebhookUrl(value);
-    // The portal issue form's rules are read at every creation: a value outside its kind is refused rather than silently falling back.
-    validateIssueFormSetting(key, value);
+    // The enforcement rules, the lifecycle keys and the portal issue form's rules are read at every creation and move: a value outside
+    // its kind is refused ("Allowed values: …") rather than silently falling back to the default.
+    validateEnforcementSetting(key, value);
     const stored = key.endsWith('.password') || key.endsWith('.secret') || key.endsWith('.api_key') ? encryptSecret(String(value)) : value;
     await ctx.tx
       .insert(schema.systemSettings)
@@ -404,6 +406,43 @@ export async function updateSettings(ctx: Ctx, patch: Record<string, unknown>) {
   if (Object.keys(patch).some((k) => k.startsWith('whatsapp.'))) resetWhatsAppSettingsCache();
   await ctx.audit({ entityType: 'system_settings', action: 'update', metadata: { keys: Object.keys(patch) } });
   return listSettings(ctx);
+}
+
+/**
+ * "Use the shipped defaults" for a settings group (`enforcement` is the only one in
+ * this batch): writes every shipped enforcement rule at its default and the flipped
+ * lifecycle keys at their shipped value, with the registry descriptions, over the
+ * stored rows; `keys` names a subset (a row's "Shipped default" link). Audited as
+ * `system_settings.reset` with the keys written.
+ */
+export async function resetSettings(ctx: Ctx, group: 'enforcement', keys?: string[]) {
+  const rows = enforcementResetValues(group, keys);
+  for (const row of rows) {
+    await ctx.tx
+      .insert(schema.systemSettings)
+      .values({ key: row.key, value: row.value as never, description: row.description ?? undefined, updatedBy: ctx.user.id })
+      .onConflictDoUpdate({ target: schema.systemSettings.key, set: { value: row.value as never, updatedBy: ctx.user.id, updatedAt: new Date(), ...(row.description ? { description: row.description } : {}) } });
+  }
+  await ctx.audit({ entityType: 'system_settings', action: 'reset', metadata: { group, keys: rows.map((r) => r.key) } });
+  return listSettings(ctx);
+}
+
+/**
+ * How many shipped enforcement rules (and flipped lifecycle keys) are stored at a
+ * value other than the shipped default: an upgraded installation receives every
+ * new rule relaxed, so this is the door Administration → Overview shows until "Use
+ * the shipped defaults" is clicked. A missing row reads as the default.
+ */
+export async function enforcementRelaxedCount(tx: Ctx['tx']): Promise<number> {
+  const rules = shippedEnforcementRules();
+  const flips = ENFORCEMENT_FLIPPED_DEFAULTS.filter((f) => f.enforcedIn <= ENFORCEMENT_SHIPPED_THROUGH);
+  const keys = [...rules.map((r) => r.key as string), ...flips.map((f) => f.key)];
+  const rows = await tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, keys));
+  const stored = new Map(rows.map((r) => [r.key, r.value]));
+  let n = 0;
+  for (const r of rules) if (stored.has(r.key) && !enforcementIsDefault(r.key, stored.get(r.key))) n++;
+  for (const f of flips) if (stored.has(f.key) && stored.get(f.key) !== f.to) n++;
+  return n;
 }
 
 export async function getSetting<T = unknown>(ctx: Ctx, key: string, fallback: T): Promise<T> {
@@ -468,7 +507,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   const in14Days = new Date(now + 14 * 86_400_000);
   const n = sql<number>`count(*)::int`;
   const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
-  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff] = await Promise.all([
+  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed] = await Promise.all([
     count(ctx.tx.select({ n }).from(schema.notificationOutbox).where(and(eq(schema.notificationOutbox.status, 'failed'), gte(schema.notificationOutbox.createdAt, dayAgo)))),
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
@@ -478,8 +517,10 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     count(ctx.tx.select({ n }).from(schema.users).where(eq(schema.users.status, 'locked'))),
     count(ctx.tx.select({ n }).from(schema.assignmentRules).where(eq(schema.assignmentRules.isActive, false))),
     count(ctx.tx.select({ n }).from(schema.escalationRules).where(eq(schema.escalationRules.isActive, false))),
+    enforcementRelaxedCount(ctx.tx),
   ]);
   const all: AttentionItem[] = [
+    { key: 'enforcement_relaxed', label: 'Enforcement rules relaxed from the shipped defaults', count: enforcementRelaxed, tone: 'warn', to: '/admin/settings?group=enforcement&view=changed' },
     { key: 'outbox_failed', label: 'Notification deliveries failed in the last 24 hours', count: outboxFailed, tone: 'bad', to: '/admin/outbox' },
     { key: 'integrations_silent', label: 'Active integrations with no events in the last 24 hours', count: integrationsSilent, tone: 'warn', to: '/admin/integrations?tab=integrations' },
     { key: 'api_keys_expiring', label: 'API keys expired or expiring within 14 days', count: keysExpiring, tone: 'warn', to: '/admin/api-keys' },

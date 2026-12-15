@@ -1,6 +1,6 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import { HEAVY_OPTION_TYPES } from '@itsm/shared';
+import { HEAVY_OPTION_TYPES, enforcementOf, lifecycleSettingsOf, type Enforcement, type LifecycleSettings } from '@itsm/shared';
 import { get, ApiError } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 
@@ -232,32 +232,30 @@ export function useOptionResolver() {
 }
 
 /**
- * The lifecycle rules an administrator can change (Administration → Settings, Tickets group), read the way the API's
- * `loadLifecycleSettings` reads them: an unknown or malformed value falls back to the ServiceNow-like default, a boolean
- * accepts true or 'true'. The transition profile filters the status menu and the board drops; the reason rule marks the
- * pending dialog's Reason field; the two comment rules mark the cancel and reopen dialogs.
+ * The lifecycle rules an administrator can change (Administration → Settings, the Tickets and Approvals groups), read
+ * the way the API's `loadLifecycleSettings` reads them: the parser and the shipped defaults (strict, always, true,
+ * true, return, all) live in `@itsm/shared` so the two sides cannot drift. The transition profile filters the status
+ * menu and the board drops; the reason rule marks the pending dialog's Reason field; the two comment rules mark the
+ * cancel and reopen dialogs.
  */
-export interface LifecycleSettings {
-  transitionRules: string;
-  pendingReasonRequired: 'customer' | 'always' | 'never';
-  cancelCommentRequired: boolean;
-  reopenCommentRequired: boolean;
-}
-const settingOn = (v: unknown) => v === true || v === 'true';
-export function lifecycleSettingsOf(settings: Record<string, unknown> | undefined): LifecycleSettings {
-  const reason = settings?.['tickets.pending_reason_required'];
-  return {
-    transitionRules: typeof settings?.['tickets.transition_rules'] === 'string' ? (settings['tickets.transition_rules'] as string) : 'standard',
-    pendingReasonRequired: reason === 'always' || reason === 'never' ? reason : 'customer',
-    cancelCommentRequired: settingOn(settings?.['tickets.cancel_comment_required']),
-    reopenCommentRequired: settingOn(settings?.['tickets.reopen_comment_required']),
-  };
-}
-/** Whether a wait on `waitingOn` needs a written reason under the setting (a customer wait by default). */
+export type { LifecycleSettings };
+export { lifecycleSettingsOf };
+/** Whether a wait on `waitingOn` needs a written reason under the setting (every wait under the shipped `always`). */
 export const reasonRequiredFor = (s: LifecycleSettings, waitingOn: string | null | undefined) => s.pendingReasonRequired === 'always' || (s.pendingReasonRequired === 'customer' && waitingOn === 'customer');
 export function useLifecycleSettings(): LifecycleSettings {
   const { lookups } = useLookups();
   return lifecycleSettingsOf(lookups?.settings);
+}
+
+/**
+ * The enforcement registry read over the lookups' settings (`enforcementOf`: a missing or malformed row reads as the
+ * shipped default), so a form draws the same required marks and the same "Missing: …" line the API refuses with. A
+ * customer principal's lookups carry no `enforcement.*` key (the portal keeps `portal.issue_form.*`), so for them every
+ * rule reads as the default and the portal forms never ask this hook.
+ */
+export function useEnforcement(): Enforcement {
+  const { lookups } = useLookups();
+  return useMemo(() => enforcementOf(lookups?.settings), [lookups?.settings]);
 }
 
 export function useEngineers() {
