@@ -20,7 +20,7 @@ import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket, getTicket, updateChangeDetails, changeStatus } from '../src/modules/tickets/service';
 import { assignmentPreview } from '../src/modules/tickets/assignment';
-import { withSetting, relaxCreationRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxChangeRules } from './_settings';
 import { requestApproval, listForTicket } from '../src/modules/tickets/approvals';
 import { listTickets } from '../src/modules/tickets/list';
 import { listQuerySchema } from '../src/modules/tickets/schemas';
@@ -37,8 +37,11 @@ import { findConflicts, overlaps, windowOf, type OtherChange, type Blackout } fr
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The change, problem and approval rules (commit 5) as well, and the two change settings that flipped with them (the risk gate on approval, the blackout block): the fixtures build bare changes with windows days ahead; the cases below turn each gate on where they test it.
+let restoreChangeRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreChangeRules = await relaxChangeRules();
 });
 
 
@@ -209,8 +212,6 @@ afterAll(async () => {
     if (ids.managerRole) await tx.delete(schema.roles).where(eq(schema.roles.id, ids.managerRole));
     await tx.delete(schema.customers).where(inArray(schema.customers.id, [ids.customer, ids.otherCustomer].filter(Boolean)));
   });
-  await setSetting('changes.block_blackout_scheduling', false);
-  await setSetting('changes.require_assessment_for_approval', false);
   await setSetting('changes.risk_thresholds', { medium: 35, high: 65 });
   await closeDb();
 });
@@ -963,4 +964,120 @@ describe('gap closure (database)', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+describe('the change rules (Administration → Settings → Enforcement, commit 5)', () => {
+  const PLANS = { justification: 'Vendor security advisory.', riskAssessment: 'HA pair, node by node.', impactAssessment: 'Twenty minutes of VPN disconnection.', implementationPlan: 'Back up, upgrade, fail over, validate.', testPlan: 'HA sync and VPN tunnels.', backoutPlan: 'Boot the previous partition.' };
+  const statusId = (key: string) => withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_status'), eq(schema.configOptions.key, key))).limit(1))[0]!.id);
+  const setChange = (id: string, patch: Partial<typeof schema.changeDetails.$inferInsert>) => withSystem((tx) => tx.update(schema.changeDetails).set(patch).where(eq(schema.changeDetails.ticketId, id)));
+  const approve = (id: string) => withSystem((tx) => tx.update(schema.tickets).set({ approvalStatus: 'approved' }).where(eq(schema.tickets.id, id)));
+  const details = (e: unknown) => (e as { details: { rule: string; missing: string[]; allMissing?: string[] } }).details;
+  let desk = '';
+  let stdTpl: { id: string };
+  beforeAll(async () => {
+    desk = (await withSystem(async (tx) => (await tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1))[0]!)).id;
+    stdTpl = await asAdmin((ctx) => changes.createTemplate(ctx, { key: `rule_std_${S}`, name: `Standard rule template ${S}`, description: 'A repeatable patch.', changeType: 'standard', skipApproval: true, riskId: ids.riskLow, implementationPlan: 'Apply the patch.', backoutPlan: 'Revert the patch.', titleTemplate: `Standard rule change ${S}` }));
+    created.templates.push(stdTpl.id);
+  });
+  /** A complete change (assessment texts, plans, a window, a risk level) with a team, approved when asked: what the per-state rules of commit 4 and 5 read. */
+  const complete = async (title: string, over: Record<string, unknown> = {}, opts: { approved?: boolean; riskLevel?: string } = {}) => {
+    const t = await newChange(title, { assignedTeamId: desk, change: { ...PLANS, scheduledStart: hour(300), scheduledEnd: hour(302), ...over } });
+    await setChange(t.id, { riskLevel: opts.riskLevel ?? 'low' });
+    if (opts.approved) await approve(t.id);
+    return t;
+  };
+
+  it('approval is not asked, and a change goes on no agenda, without the assessment texts, the plans and the risk level: the API, the CAB and the assistant\'s previews name the fields', async () => {
+    await withSetting('enforcement.change_assessment_required', ['justification', 'riskAssessment', 'impactAssessment'], () =>
+      withSetting('enforcement.change_plans_required', ['implementationPlan', 'testPlan', 'backoutPlan'], async () => {
+        const t = await newChange(`Unready ${S}`, { change: { justification: 'Why.', implementationPlan: 'How.', scheduledStart: hour(310), scheduledEnd: hour(311) } });
+        const err = await asAdmin((ctx) => requestApproval(ctx, t.id, { approvalWorkflowId: ids.cabWorkflow, purpose: 'CAB approval for the change' })).catch((e: unknown) => e);
+        expect(err).toMatchObject({ statusCode: 422, message: `Complete the assessment of ${t.number} before requesting approval: the risk assessment, the impact assessment. Missing: the risk assessment, the impact assessment, the test plan, the backout plan` });
+        expect(details(err)).toMatchObject({ rule: 'enforcement.change_assessment_required', missing: ['the risk assessment', 'the impact assessment'], allMissing: ['the risk assessment', 'the impact assessment', 'the test plan', 'the backout plan'] });
+        const m = await asAdmin((ctx) => changes.createMeeting(ctx, { title: `Readiness CAB ${S}`, scheduledAt: hour(290) }));
+        created.meetings.push(m.id);
+        await expect(asAdmin((ctx) => changes.addItem(ctx, m.id, { ticketId: t.id }))).rejects.toMatchObject({ statusCode: 422, message: /Complete the assessment of/ });
+        const preview = ALL_TOOLS.find((x) => x.name === 'add_to_cab_agenda')!.preview!;
+        await expect(asAdmin((ctx) => preview(ctx, { ticket: t.number, meeting: m.id }))).rejects.toMatchObject({ statusCode: 422, message: /Complete the assessment of/ });
+        const request = ALL_TOOLS.find((x) => x.name === 'request_approval')!.preview!;
+        await expect(asAdmin((ctx) => request(ctx, { ticket: t.number, purpose: 'CAB approval for the change' }))).rejects.toMatchObject({ statusCode: 422, message: /Complete the assessment of/ });
+        // Texts and plans complete: the risk level is the next gate (`changes.require_assessment_for_approval`, on by default), then the request goes through.
+        await asAdmin((ctx) => updateChangeDetails(ctx, t.id, { riskAssessment: 'Low.', impactAssessment: 'None.', testPlan: 'Smoke test.', backoutPlan: 'Revert.' }));
+        await setSetting('changes.require_assessment_for_approval', true);
+        try {
+          await expect(asAdmin((ctx) => requestApproval(ctx, t.id, { approvalWorkflowId: ids.cabWorkflow, purpose: 'CAB approval for the change' }))).rejects.toThrow(/Assess the change risk before requesting approval/);
+          await expect(asAdmin((ctx) => preview(ctx, { ticket: t.number, meeting: m.id }))).rejects.toThrow(/Assess the change risk before putting it on a CAB agenda/);
+          await asAdmin((ctx) => changes.assessRisk(ctx, t.id, { scope: 'one_site', service_impact: 'none' }));
+          await asAdmin((ctx) => requestApproval(ctx, t.id, { approvalWorkflowId: ids.cabWorkflow, purpose: 'CAB approval for the change' }));
+          expect(await asAdmin((ctx) => preview(ctx, { ticket: t.number, meeting: m.id }))).toMatch(/^Add /);
+        } finally {
+          await setSetting('changes.require_assessment_for_approval', false);
+        }
+      }),
+    );
+  });
+
+  it('Scheduled and Implementing need the plans and the window; the CAB\'s approved decision on an agenda holds a high-risk change before Implementing, every change under all, a standard change never', async () => {
+    await withSetting('enforcement.change_plans_required', ['implementationPlan', 'testPlan', 'backoutPlan'], () =>
+      withSetting('enforcement.change_window_before_scheduled', true, () =>
+        withSetting('enforcement.change_cab_before_implementing', 'high_risk', async () => {
+          const scheduled = await statusId('scheduled');
+          const implementing = await statusId('implementing');
+          const t = await complete(`Gated ${S}`, { testPlan: null, scheduledEnd: null }, { approved: true });
+          const err = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: scheduled })).catch((e: unknown) => e);
+          expect(details(err)).toMatchObject({ rule: 'enforcement.change_plans_required', missing: ['the test plan'], allMissing: ['the test plan', 'the planned end'] });
+          await asAdmin((ctx) => updateChangeDetails(ctx, t.id, { testPlan: 'Smoke test.', scheduledEnd: hour(302) }));
+          await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: scheduled }));
+          // Low risk: no CAB needed under high_risk; high risk: the meeting, then its decision.
+          await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: implementing }));
+          const high = await complete(`High risk ${S}`, {}, { approved: true, riskLevel: 'high' });
+          const noCab = await asAdmin((ctx) => changeStatus(ctx, high.id, { statusId: implementing })).catch((e: unknown) => e);
+          expect(noCab).toMatchObject({ statusCode: 422, message: `${high.number} needs the CAB's decision before implementing` });
+          expect(details(noCab)).toMatchObject({ rule: 'enforcement.change_cab_before_implementing', missing: ['a CAB meeting'] });
+          const m = await asAdmin((ctx) => changes.createMeeting(ctx, { title: `Decision CAB ${S}`, scheduledAt: hour(295), ticketIds: [high.id] }));
+          created.meetings.push(m.id);
+          const pending = await asAdmin((ctx) => changeStatus(ctx, high.id, { statusId: implementing })).catch((e: unknown) => e);
+          expect(details(pending)).toMatchObject({ rule: 'enforcement.change_cab_before_implementing', missing: ["the CAB's decision"] });
+          await asAdmin((ctx) => changes.decideItem(ctx, m.id, m.items[0]!.id, { decision: 'approved', notes: 'Go.', applyToApproval: false }));
+          await asAdmin((ctx) => changeStatus(ctx, high.id, { statusId: implementing }));
+          await withSetting('enforcement.change_cab_before_implementing', 'all', async () => {
+            const low = await complete(`Low under all ${S}`, {}, { approved: true, riskLevel: 'low' });
+            expect(details(await asAdmin((ctx) => changeStatus(ctx, low.id, { statusId: implementing })).catch((e: unknown) => e))).toMatchObject({ rule: 'enforcement.change_cab_before_implementing' });
+            const std = await newChange(`Standard under all ${S}`, { changeTemplateId: stdTpl.id, assignedTeamId: desk, change: { testPlan: 'Smoke test.', scheduledStart: hour(320), scheduledEnd: hour(321) } });
+            expect(std.approvalStatus).toBe('not_required');
+            await asAdmin((ctx) => changeStatus(ctx, std.id, { statusId: scheduled }));
+            await asAdmin((ctx) => changeStatus(ctx, std.id, { statusId: implementing }));
+          });
+        }),
+      ),
+    );
+  });
+
+  it('a change is closed after its post-implementation review; a standard change from a template is exempt; relaxed, nothing is asked', async () => {
+    await withSetting('enforcement.change_pir_required', 'all', async () => {
+      const implemented = await statusId('implemented');
+      const closed = await statusId('closed');
+      const closureCodeId = await withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'closure_code'), eq(schema.configOptions.key, 'resolved_confirmed'))).limit(1))[0]!.id);
+      const record = { implementationNotes: 'Done as planned.', actualStart: hour(-3), actualEnd: hour(-1) };
+      const t = await complete(`Reviewed ${S}`, {}, { approved: true });
+      await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: implemented, ...record }));
+      const err = await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: closed, closureCodeId })).catch((e: unknown) => e);
+      expect(err).toMatchObject({ statusCode: 422, message: `Complete the post-implementation review of ${t.number} before closing it` });
+      expect(details(err)).toMatchObject({ rule: 'enforcement.change_pir_required', missing: ['the review outcome', 'the review notes'] });
+      await asAdmin((ctx) => updateChangeDetails(ctx, t.id, { pirOutcome: 'successful', pirNotes: 'No issues.' }));
+      expect((await asAdmin((ctx) => changeStatus(ctx, t.id, { statusId: closed, closureCodeId }))).closedAt).toBeTruthy();
+      const std = await newChange(`Standard closed ${S}`, { changeTemplateId: stdTpl.id, assignedTeamId: desk, change: { testPlan: 'Smoke test.', scheduledStart: hour(330), scheduledEnd: hour(331) } });
+      await asAdmin((ctx) => changeStatus(ctx, std.id, { statusId: implemented, ...record }));
+      expect((await asAdmin((ctx) => changeStatus(ctx, std.id, { statusId: closed, closureCodeId }))).closedAt).toBeTruthy();
+    });
+    const relaxed = await complete(`Unreviewed ${S}`, {}, { approved: true });
+    const implementedId = await statusId('implemented');
+    const closedId = await statusId('closed');
+    const closureCodeId = await withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'closure_code'), eq(schema.configOptions.key, 'resolved_confirmed'))).limit(1))[0]!.id);
+    await asAdmin((ctx) => changeStatus(ctx, relaxed.id, { statusId: implementedId, implementationNotes: 'Done.', actualStart: hour(-2), actualEnd: hour(-1) }));
+    expect((await asAdmin((ctx) => changeStatus(ctx, relaxed.id, { statusId: closedId, closureCodeId }))).closedAt).toBeTruthy();
+  });
+});
+
+afterAll(async () => {
+  await restoreChangeRules();
+  await restoreCreationRules();
+});

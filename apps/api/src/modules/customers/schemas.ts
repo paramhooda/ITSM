@@ -40,6 +40,8 @@ export const customerListQuery = z.object({
   isActive: z.enum(['true', 'false', 'all']).optional(),
   /** `none`: customers with no configuration item and no asset (the door of the CI rule's exemption count on Administration → Overview); `any`: the rest. */
   cmdb: z.enum(['none', 'any']).optional(),
+  /** `none`: customers with nobody who may approve (the door of the approver count on Administration → Overview; the same predicate as `canApproveFor`); `any`: the rest. */
+  approver: z.enum(['none', 'any']).optional(),
   fields: z.enum(['min', 'full']).optional(),
 });
 export type CustomerListQuery = z.infer<typeof customerListQuery>;

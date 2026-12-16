@@ -22,6 +22,37 @@ const HIGH = { scope: 'many_sites', service_impact: 'outage', dependencies: 'cri
 const MEDIUM = { scope: 'one_site', service_impact: 'degraded', dependencies: 'shared', backout: 'tested', experience: 'similar', timing: 'off_hours' };
 const LOW = { scope: 'single_user', service_impact: 'none', dependencies: 'isolated', backout: 'tested', experience: 'routine', timing: 'maintenance_window' };
 
+/**
+ * The questionnaire's answers for a demo change of the given risk: the base answers of the level, one of them flipped
+ * three times in ten so the scores spread instead of repeating three values. Read by the ticket phase (every change
+ * is assessed before approval is asked, as `changes.require_assessment_for_approval` requires) and by the change
+ * phase for the drafts that never asked.
+ */
+export function demoRiskAnswers(rng: DemoState['rng'], riskKey: string | null | undefined): Record<string, string> {
+  const base = riskKey === 'very_high' || riskKey === 'high' ? HIGH : riskKey === 'medium' ? MEDIUM : LOW;
+  const answers: Record<string, string> = { ...base };
+  if (rng.chance(0.3)) {
+    const flips: Record<string, string[]> = { scope: ['one_site', 'many_sites'], backout: ['tested', 'documented'], experience: ['routine', 'first'], timing: ['business_hours', 'off_hours'] };
+    const q = rng.pick(Object.keys(flips));
+    answers[q] = rng.pick(flips[q]!);
+  }
+  return answers;
+}
+
+/** The plans the demo CAB wrote when it activated the two candidate templates it raises standard changes from (the candidates load without plans). */
+const CANDIDATE_PLANS: Record<string, { implementationPlan: string; testPlan: string; backoutPlan: string }> = {
+  chg_0258: {
+    implementationPlan: 'Confirm the window with the application owner, stop the service, check the dependent processes have exited, start the service and watch the log for a clean start.',
+    testPlan: 'The service answers on its port within two minutes, the monitoring sensor returns to green and the application owner confirms a login.',
+    backoutPlan: 'Start the service again from the console; if it will not start, restore the previous configuration file from the nightly backup and escalate to the vendor.',
+  },
+  chg_0050: {
+    implementationPlan: 'Export the policy set, disable the rules the ninety-day hit-count report shows unused, keep them disabled for a week, then delete them.',
+    testPlan: 'No deny entries for legitimate traffic in the logs over the following week; the partner connectivity checks pass.',
+    backoutPlan: 'Re-enable the disabled rules from the exported policy set.',
+  },
+};
+
 export async function seedChanges(state: DemoState, tx: Tx) {
   const { now, rng } = state;
   const admin = adminCtx(state, tx);
@@ -42,23 +73,14 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   await changes.createBlackout(admin, { customerId: null, name: 'Quarter-end freeze', reason: 'Quarter-end close', startsAt: addDays(pastEnd, -3), endsAt: pastEnd, allowEmergency: true, isActive: true });
   state.counts.changeBlackouts = 4;
 
-  // ---- risk answers on every demo change with a window
+  // ---- risk answers on every demo change with a window: the ticket phase assessed every change that asked for approval; the drafts are assessed here
   const riskKeyOf = new Map(state.refs.optionsOf('change_risk').map((o) => [o.id, o.key]));
   const changeIds = [...state.tickets.values()].filter((t) => t.type === 'change').map((t) => t.id);
-  const details = changeIds.length ? await tx.select({ ticketId: schema.changeDetails.ticketId, scheduledStart: schema.changeDetails.scheduledStart, riskId: schema.changeDetails.riskId }).from(schema.changeDetails).where(inArray(schema.changeDetails.ticketId, changeIds)) : [];
-  let assessed = 0;
+  const details = changeIds.length ? await tx.select({ ticketId: schema.changeDetails.ticketId, scheduledStart: schema.changeDetails.scheduledStart, riskId: schema.changeDetails.riskId, riskLevel: schema.changeDetails.riskLevel }).from(schema.changeDetails).where(inArray(schema.changeDetails.ticketId, changeIds)) : [];
+  let assessed = details.filter((d) => d.riskLevel).length;
   for (const d of details) {
-    if (!d.scheduledStart) continue;
-    const key = d.riskId ? riskKeyOf.get(d.riskId) : null;
-    const base = key === 'very_high' || key === 'high' ? HIGH : key === 'medium' ? MEDIUM : LOW;
-    const answers: Record<string, string> = { ...base };
-    if (rng.chance(0.3)) {
-      // One answer flipped so the scores spread instead of repeating three values.
-      const flips: Record<string, string[]> = { scope: ['one_site', 'many_sites'], backout: ['tested', 'documented'], experience: ['routine', 'first'], timing: ['business_hours', 'off_hours'] };
-      const q = rng.pick(Object.keys(flips));
-      answers[q] = rng.pick(flips[q]!);
-    }
-    await changes.assessRisk(rajesh, d.ticketId, answers);
+    if (!d.scheduledStart || d.riskLevel) continue;
+    await changes.assessRisk(rajesh, d.ticketId, demoRiskAnswers(rng, d.riskId ? riskKeyOf.get(d.riskId) : null));
     assessed++;
   }
   state.counts.riskAssessed = assessed;
@@ -78,6 +100,8 @@ export async function seedChanges(state: DemoState, tx: Tx) {
     return t;
   };
   const scheduledStatus = state.refs.option('ticket_status', 'scheduled');
+  // A standard window never falls inside the year-end freeze (`changes.block_blackout_scheduling` refuses it): a load during the freeze moves it past.
+  const clearOfFreeze = (start: Date) => (start >= yearEndStart && start <= yearEndEnd ? addDays(start, 12) : start);
   const standard = [
     { customerKey: 'abc', template: 'fw_patch', start: atIst(addDays(now, 3), 22, 0), minutes: 90, ciType: 'firewall', teamKey: 'network_security', assignee: 'priya' },
     { customerKey: 'northwind', template: 'server_patching', start: atIst(addDays(now, 5), 23, 0), minutes: 120, ciType: 'server', teamKey: 'infra', assignee: 'deepak' },
@@ -103,7 +127,8 @@ export async function seedChanges(state: DemoState, tx: Tx) {
       assignedTeamId: state.refs.team(s.teamKey),
       assigneeId: user(state, s.assignee).id,
       requesterUserId: user(state, 'rajesh').id,
-      change: { scheduledStart: s.start, scheduledEnd: addMinutes(s.start, s.minutes) },
+      // A legacy template carries its plans; a candidate template was activated without them, so the demo CAB's plans come with the change.
+      change: { scheduledStart: clearOfFreeze(s.start), scheduledEnd: addMinutes(clearOfFreeze(s.start), s.minutes), ...(CANDIDATE_PLANS[s.template] ?? {}) },
     });
     await changeStatus(rajesh, ticket.id, { statusId: scheduledStatus, comment: `Pre-approved standard change scheduled for ${s.start.toISOString().slice(0, 16).replace('T', ' ')} UTC.` });
     state.tickets.set(`std-${s.template}-${s.customerKey}`, { id: ticket.id, number: ticket.number, customerKey: cust.key, type: 'change', createdAt: ticket.createdAt, title: ticket.title, rootKey: '', categoryKey: '', templateKey: s.template, ciId: ci?.id ?? null, siteKey: cust.sites[0]?.key ?? null, resolvedAt: null, open: true, priorityKey: 'p4' });
@@ -115,7 +140,7 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   const location = 'Teams bridge (NOC)';
   const changeRows = changeIds.length
     ? await tx
-        .select({ id: schema.tickets.id, approvalStatus: schema.tickets.approvalStatus, changeType: schema.changeDetails.changeType, statusCategory: schema.configOptions.statusCategory })
+        .select({ id: schema.tickets.id, approvalStatus: schema.tickets.approvalStatus, changeType: schema.changeDetails.changeType, statusCategory: schema.configOptions.statusCategory, statusKey: schema.configOptions.key })
         .from(schema.tickets)
         .innerJoin(schema.changeDetails, eq(schema.changeDetails.ticketId, schema.tickets.id))
         .innerJoin(schema.configOptions, eq(schema.configOptions.id, schema.tickets.statusId))
@@ -126,11 +151,12 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   const OPEN = ['new', 'open', 'pending'];
   const byIndex = new Map(changeIds.map((id, i) => [id, i]));
   const ordered = [...changeRows].sort((a, b) => (byIndex.get(a.id) ?? 0) - (byIndex.get(b.id) ?? 0));
-  const fillAgenda = <R extends { id: string; statusCategory: string | null }>(picked: R[], pool: R[], exclude: Set<string>, openOnly: boolean): R[] => {
+  // A future agenda holds open changes that have not started: a change already implementing keeps the board's decision it was started on.
+  const fillAgenda = <R extends { id: string; statusCategory: string | null; statusKey: string }>(picked: R[], pool: R[], exclude: Set<string>, openOnly: boolean): R[] => {
     for (const r of pool) {
       if (picked.length >= AGENDA_SIZE) break;
       if (exclude.has(r.id) || picked.some((p) => p.id === r.id)) continue;
-      if (openOnly && !OPEN.includes(r.statusCategory ?? '')) continue;
+      if (openOnly && (!OPEN.includes(r.statusCategory ?? '') || r.statusKey === 'implementing')) continue;
       picked.push(r);
     }
     return picked;
@@ -164,5 +190,11 @@ export async function seedChanges(state: DemoState, tx: Tx) {
   for (const item of em.items) await changes.decideItem(rajesh, em.id, item.id, { decision: 'approved', notes: 'Retrospective approval under the emergency procedure.' });
   await changes.closeMeeting(rajesh, em.id, {});
   await backdate(em.id, emergencyAt, true);
-  state.counts.cabMeetings = 3;
+
+  // The boards the ticket phase held before a high-risk change started (`enforcement.change_cab_before_implementing`): closed with minutes and backdated to their day.
+  for (const held of state.cabHeld.values()) {
+    await changes.closeMeeting(rajesh, held.id, {});
+    await backdate(held.id, held.at, true);
+  }
+  state.counts.cabMeetings = 3 + state.cabHeld.size;
 }

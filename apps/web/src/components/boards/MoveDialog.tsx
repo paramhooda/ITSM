@@ -6,8 +6,8 @@ import { Avatar, Dialog } from '@/components/ui';
 import { useLookups, useLifecycleSettings } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { ticketsApi, qk } from '@/components/tickets/api';
-import { ResolveDialog, CommentDialog, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
-import { nextActionSettingsOf } from '@/components/tickets/detail/nextAction';
+import { ResolveDialog, CommentDialog, changeEndingBody, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
+import { nextActionSettingsOf, statusFor } from '@/components/tickets/detail/nextAction';
 import { cn } from '@/lib/utils';
 import { laneDot } from './BoardLane';
 import type { Refusals } from './useDragDrop';
@@ -97,7 +97,9 @@ export function TerminalDropDialog({ pending, onClose, onDone }: { pending: Pend
       if (body.assignToMe && user) await ticketsApi.assign(p.ticketId, { assigneeId: user.id, autoProgress: false });
       const { assignToMe: _assignToMe, ...rest } = body;
       body = rest;
-      if (p.statusId) return ticketsApi.status(p.ticketId, { statusId: p.statusId, ...body } as Parameters<typeof ticketsApi.status>[1]);
+      // A change's ending names its own target status (the lane's, or Implemented when the menu's Resolve has none).
+      const statusId = (body.statusId as string | undefined) ?? p.statusId;
+      if (statusId) return ticketsApi.status(p.ticketId, { ...body, statusId } as Parameters<typeof ticketsApi.status>[1]);
       if (p.kind === 'resolve') return ticketsApi.resolve(p.ticketId, body);
       if (p.kind === 'close') return ticketsApi.close(p.ticketId, body);
       return ticketsApi.cancel(p.ticketId, body);
@@ -111,7 +113,15 @@ export function TerminalDropDialog({ pending, onClose, onDone }: { pending: Pend
   if (!pending) return null;
   if (pending.kind === 'resolve') {
     if (!detail.data) return null;
-    return <ResolveDialog open ticket={detail.data} settings={settings} busy={run.isPending} onClose={onClose} onSubmit={(v: ResolveInput) => run.mutate({ resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes, ...(v.assignToMe ? { assignToMe: true } : {}) })} />;
+    const t = detail.data;
+    // A change ends as Implemented or Failed on the status path with its implementation record (`/resolve` takes no record):
+    // the lane's status, or Implemented from the menu's Resolve; the Failed lane opens the Failed form of the dialog.
+    if (t.type === 'change') {
+      const target = pending.statusId ? t.statuses.find((s) => s.id === pending.statusId) ?? null : statusFor(t.statuses, 'implemented', 'resolved');
+      const outcome = target?.key === 'failed' ? 'failed' : 'implemented';
+      return <ResolveDialog open ticket={t} settings={settings} outcome={outcome} busy={run.isPending} onClose={onClose} onSubmit={(v: ResolveInput) => (target ? run.mutate({ statusId: target.id, ...changeEndingBody(v), ...(v.assignToMe ? { assignToMe: true } : {}) }) : toast.error('The change has no status to end in'))} />;
+    }
+    return <ResolveDialog open ticket={t} settings={settings} busy={run.isPending} onClose={onClose} onSubmit={(v: ResolveInput) => run.mutate({ resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes, ...(v.assignToMe ? { assignToMe: true } : {}) })} />;
   }
   if (pending.kind === 'reopen') {
     return <CommentDialog open title={`Reopen ${pending.number}`} confirmLabel="Reopen" label="Why is this being reopened?" required={lifecycle.reopenCommentRequired} busy={run.isPending} onClose={onClose} onSubmit={(v) => run.mutate({ comment: v.comment })} />;

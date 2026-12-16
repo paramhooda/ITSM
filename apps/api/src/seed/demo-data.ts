@@ -49,6 +49,7 @@ export async function loadDemoData() {
     visits: [],
     articles: new Map(),
     integrations: new Map(),
+    cabHeld: new Map(),
   };
   const adminId = await withSystem((tx) => findAdminUserId(tx, config.ADMIN_EMAIL));
   invalidatePrincipal(adminId);

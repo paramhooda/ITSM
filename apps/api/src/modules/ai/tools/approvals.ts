@@ -3,7 +3,8 @@ import { and, eq, ilike, isNull, or } from 'drizzle-orm';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ValidationError, NotFoundError } from '@/core/errors';
-import { listMine, listForTicket, decide, requestApproval, planApproval, withdraw, partyOf, approverLabel, resubmitKey } from '@/modules/tickets/approvals';
+import { listMine, listForTicket, decide, requestApproval, planApproval, withdraw, partyOf, approverLabel, resubmitKey, isEligible } from '@/modules/tickets/approvals';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 import { AFTER_APPROVAL_KEY, REJECTED_RETURN_KEY, REOPEN_KEY, afterRejection, statusByKey } from '@/modules/tickets/status';
 import { loadLifecycleSettings, rejectionNoteRequired } from '@/modules/tickets/settings';
 import { loadPauseRule, metricPauses, waitPauses } from '@/modules/sla/pause';
@@ -22,9 +23,12 @@ const fmtDay = (d: Date | null | undefined) => (d ? d.toLocaleDateString('en-GB'
 
 /** The pending step on a ticket the caller may decide (optionally a specific step number or name). */
 async function pendingStep(ctx: Ctx, t: TicketRow, step?: string | number) {
+  // Staff see the steps addressed to them and, holding the approve right for the customer, the others too (decided on behalf of the addressee, with a note).
+  const mayDecideFor = !isCustomerUser(ctx) && ctx.can(t.type === 'change' ? 'changes:approve' : 'requests:approve', t.customerId);
+  const addressee = { customerId: t.customerId, approverUserId: null as string | null, approverRoleKey: null as string | null, approverTeamId: null as string | null };
   const items = isCustomerUser(ctx)
-    ? (await listPortalApprovals(ctx)).items.filter((a) => a.ticket.id === t.id && a.status === 'pending').map((a) => ({ id: a.id, step: a.step, stepName: a.stepName, purpose: a.purpose }))
-    : (await listForTicket(ctx, t.id)).items.filter((a) => a.status === 'pending' && a.canDecide).map((a) => ({ id: a.id, step: a.step, stepName: a.stepName, purpose: a.purpose }));
+    ? (await listPortalApprovals(ctx)).items.filter((a) => a.ticket.id === t.id && a.status === 'pending').map((a) => ({ id: a.id, step: a.step, stepName: a.stepName, purpose: a.purpose, ...addressee }))
+    : (await listForTicket(ctx, t.id)).items.filter((a) => a.status === 'pending' && (a.canDecide || mayDecideFor)).map((a) => ({ id: a.id, step: a.step, stepName: a.stepName, purpose: a.purpose, customerId: a.customerId, approverUserId: a.approverUserId, approverRoleKey: a.approverRoleKey, approverTeamId: a.approverTeamId }));
   if (!items.length) throw new ValidationError(`No approval step on ${t.number} is waiting for your decision`);
   if (step === undefined || step === null || step === '') {
     if (items.length === 1) return items[0]!;
@@ -220,7 +224,13 @@ export const APPROVALS: ReturnType<typeof define>[] = [
     name: 'decide_approval',
     toolset: 'approvals',
     description: 'Approve or reject the approval step on a ticket that is waiting for the user. Only on explicit instruction naming the ticket and the decision; a rejection needs a comment when the lifecycle settings say so (from the portal by default). A rejected change returns to Draft by default; a rejected request ends as Rejected.',
-    inputSchema: z.object({ ticket: ticketRef, decision: z.enum(['approved', 'rejected']), comment: z.string().max(2000).optional(), step: z.union([z.string().max(100), z.number().int()]).optional().describe('Step number or name when several wait') }),
+    inputSchema: z.object({
+      ticket: ticketRef,
+      decision: z.enum(['approved', 'rejected']),
+      comment: z.string().max(2000).optional(),
+      step: z.union([z.string().max(100), z.number().int()]).optional().describe('Step number or name when several wait'),
+      onBehalf: z.boolean().optional().describe('Staff deciding a step addressed to someone else: approve on behalf of the addressee (a note is required)'),
+    }),
     requires: ['tickets:read'],
     portal: ['portal:approve'],
     action: true,
@@ -228,7 +238,7 @@ export const APPROVALS: ReturnType<typeof define>[] = [
     run: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
       const step = await pendingStep(ctx, t, input.step);
-      const res = isCustomerUser(ctx) ? await decidePortalApproval(ctx, t.id, step.id, input.decision, input.comment ?? null) : await decide(ctx, t.id, step.id, input.decision, input.comment ?? null);
+      const res = isCustomerUser(ctx) ? await decidePortalApproval(ctx, t.id, step.id, input.decision, input.comment ?? null) : await decide(ctx, t.id, step.id, input.decision, input.comment ?? null, { onBehalf: input.onBehalf });
       return { ticket: t.number, step: step.step, decision: input.decision, approvalStatus: res.approvalStatus, link: ticketLink(ctx, t.id) };
     },
     summary: (input) => `${input.decision === 'approved' ? 'Approved' : 'Rejected'} ${input.ticket}`,
@@ -237,7 +247,13 @@ export const APPROVALS: ReturnType<typeof define>[] = [
       const step = await pendingStep(ctx, t, input.step);
       const settings = await loadLifecycleSettings(ctx.tx);
       if (input.decision === 'rejected' && rejectionNoteRequired(settings, isCustomerUser(ctx)) && !input.comment?.trim()) throw new ValidationError('Say why you are rejecting the request; the note is shown to the requester');
-      const lines = [`${input.decision === 'approved' ? 'Approve' : 'Reject'} step ${step.step}${step.stepName ? ` "${step.stepName}"` : ''}${step.purpose ? `: ${trunc(step.purpose, 160)}` : ''}`];
+      // Staff who are not the step's addressee decide on behalf of them: the preview says so, and refuses as the decision would when the rule asks for the flag and a note.
+      const onBehalfOf = !isCustomerUser(ctx) && !isEligible(ctx, step) ? await approverLabel(ctx, step) : null;
+      if (onBehalfOf && (await loadEnforcement(ctx.tx))['enforcement.approve_on_behalf_note_required']) {
+        const lacking = [...(input.onBehalf ? [] : ['onBehalf']), ...(input.comment?.trim() ? [] : ['comment'])];
+        if (lacking.length) refuseMissing('enforcement.approve_on_behalf_note_required', lacking, { number: t.number, name: onBehalfOf });
+      }
+      const lines = [`${input.decision === 'approved' ? 'Approve' : 'Reject'} step ${step.step}${step.stepName ? ` "${step.stepName}"` : ''}${onBehalfOf ? ` on behalf of ${onBehalfOf}` : ''}${step.purpose ? `: ${trunc(step.purpose, 160)}` : ''}`];
       if (input.comment) lines.push(`Comment: ${trunc(input.comment, 120)}`);
       // The steps still waiting (a portal user's read is fenced to the organisation's ticket; the count names nobody): the card promises a return to work only when this is the last step.
       const remaining = (await listForTicket(ctx, t.id)).items.filter((a) => a.status === 'waiting').length;

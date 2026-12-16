@@ -1,5 +1,5 @@
 import { eq, and, inArray, asc, desc, sql } from 'drizzle-orm';
-import { waitingOnLabels, WORKING_STATUS_KEYS, creationWhat, enforcementFieldLabels, ENFORCEMENT_RULES, impactUrgencyApplies, ticketCreationMissing, stateMissing, type Enforcement, type StatusCategory, type TicketStateView, type EnforcementKey, type TicketType, type WaitingOn } from '@itsm/shared';
+import { waitingOnLabels, WORKING_STATUS_KEYS, creationWhat, enforcementFieldLabels, ENFORCEMENT_RULES, impactUrgencyApplies, ticketCreationMissing, stateMissing, knownErrorFlagMissing, type Enforcement, type StatusCategory, type TicketStateView, type EnforcementKey, type TicketType, type WaitingOn } from '@itsm/shared';
 import { loadEnforcement, refuseCreation, refuseMissing, refuseRules } from '@/modules/config/enforcement';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
@@ -18,7 +18,7 @@ import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
 import { decorateApprovals, startApproval } from './approvals';
 import { effectiveFormSchema, DETAILS_FIELD } from '@/modules/catalog/service';
-import { changeStatusCore, statusByKey, applicableStatuses, customerHasRegister, stateRulesMayApply, RESOLVE_KEY, REOPEN_KEY } from './status';
+import { changeStatusCore, flagKnownError, statusByKey, applicableStatuses, customerHasRegister, stateRulesMayApply, RESOLVE_KEY, REOPEN_KEY } from './status';
 import { loadLifecycleSettings, loadRequestRouting } from './settings';
 import { loadPauseRule } from '@/modules/sla/pause';
 import type { SlaMetricSummary } from '@/modules/sla/engine';
@@ -285,6 +285,25 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       resolutionNotes: null,
       implementationNotes: type === 'change' ? (changeInput.implementationNotes ?? null) : null,
       closureCodeId: null,
+      // The change record as the input gives it (a template's plans are already merged in); no CAB slot, no risk level and no review exist yet.
+      changeTemplateId: template?.id ?? null,
+      riskLevel: null,
+      implementationPlan: changeInput.implementationPlan ?? null,
+      testPlan: changeInput.testPlan ?? null,
+      backoutPlan: changeInput.backoutPlan ?? null,
+      communicationPlan: changeInput.communicationPlan ?? null,
+      scheduledStart: changeInput.scheduledStart ?? null,
+      scheduledEnd: changeInput.scheduledEnd ?? null,
+      cabMeetingId: null,
+      cabDecision: null,
+      actualStart: changeInput.actualStart ?? null,
+      actualEnd: changeInput.actualEnd ?? null,
+      pirOutcome: changeInput.pirOutcome ?? null,
+      pirNotes: changeInput.pirNotes ?? null,
+      rootCause: input.problem?.rootCause ?? null,
+      workaround: input.problem?.workaround ?? null,
+      permanentFix: input.problem?.permanentFix ?? null,
+      fixChangeId: null,
     };
     refuseRules(stateMissing(enforcement, view, { fromCategory: null, toCategory: status.statusCategory as StatusCategory | null, toKey: status.key }), { number: creationWhat(type) });
   }
@@ -358,6 +377,8 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     }
   } else if (type === 'problem') {
     const p = input.problem ?? {};
+    // Created flagged: the known-error rules (root cause, workaround) apply as they do to the flag later; the ticket then moves to Known Error below.
+    if (p.isKnownError) refuseRules(knownErrorFlagMissing(enforcement, { rootCause: p.rootCause ?? null, workaround: p.workaround ?? null }), { number: creationWhat(type) });
     await ctx.tx.insert(schema.problemDetails).values({ ticketId: ticket.id, customerId, symptoms: p.symptoms ?? null, investigation: p.investigation ?? null, rootCause: p.rootCause ?? null, workaround: p.workaround ?? null, isKnownError: p.isKnownError ?? false, permanentFix: p.permanentFix ?? null, kbArticleId: p.kbArticleId ?? null, impactSummary: p.impactSummary ?? null });
   }
 
@@ -384,6 +405,13 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   if (type === 'incident' || type === 'request') void enqueue('ai', 'triage-ticket', { ticketId: ticket.id }, { delay: 2000, jobId: `triage-${ticket.id}` });
   // A scheduled change is checked for clashes right away (a warning on the ticket, never a block).
   if (type === 'change' && input.change?.scheduledStart) await recordConflicts(ctx, ticket);
+  // A problem created flagged as a known error stands at Known Error with its lifecycle open, so the flag and the status agree.
+  if (type === 'problem' && input.problem?.isKnownError) {
+    current = await reloadTicket(ctx.tx, ticket.id);
+    const ke = await optionByKey(ctx.tx, 'ticket_status', 'known_error');
+    if (ke && ke.isActive && statusApplies(ke, type) && ke.id !== current.statusId && ['new', 'open'].includes(status.statusCategory ?? '')) await changeStatusCore(ctx, current, ke, { action: 'status' });
+    else await flagKnownError(ctx, current);
+  }
   return reloadTicket(ctx.tx, ticket.id);
 }
 
@@ -711,6 +739,10 @@ export interface StatusInput {
   resolutionCodeId?: string | null;
   resolutionNotes?: string | null;
   closureCodeId?: string | null;
+  /** A change's Mark implemented or Failed: what was done and the actual times, given with the move. */
+  implementationNotes?: string | null;
+  actualStart?: Date | null;
+  actualEnd?: Date | null;
   comment?: string | null;
   /** Entering a wait: the mandatory reason, the party waited on, when it is expected to end, a reference, whether the reason is a reply the customer reads. */
   pendingReason?: string | null;
@@ -760,6 +792,9 @@ export async function changeStatus(ctx: Ctx, id: string, input: StatusInput): Pr
     resolutionCodeId: input.resolutionCodeId,
     resolutionNotes: input.resolutionNotes,
     closureCodeId: input.closureCodeId,
+    implementationNotes: input.implementationNotes,
+    actualStart: input.actualStart,
+    actualEnd: input.actualEnd,
     comment: input.comment,
     pendingReason: input.pendingReason,
     waitingOn: input.waitingOn ?? undefined,
@@ -911,6 +946,9 @@ export async function updateProblemDetails(ctx: Ctx, id: string, patch: ProblemD
   for (const k of ['symptoms', 'investigation', 'rootCause', 'workaround', 'isKnownError', 'permanentFix', 'kbArticleId', 'impactSummary'] as const) if (patch[k] !== undefined) (values as Record<string, unknown>)[k] = patch[k];
   // Withdrawing the known-error flag also withdraws the entry from the customer portal.
   if (patch.isKnownError === false && before?.isKnownError) values.portalVisible = false;
+  // Flagging a known error needs the root cause and the workaround (the same rules the move to Known Error meets), read over the patch and the stored row.
+  // Once flagged, clearing either is refused the same way, so the flag and the Known Error status never stand without them.
+  if ((patch.isKnownError && !before?.isKnownError) || (flagged && (patch.rootCause !== undefined || patch.workaround !== undefined))) refuseRules(knownErrorFlagMissing(await loadEnforcement(ctx.tx), { rootCause: values.rootCause !== undefined ? values.rootCause : (before?.rootCause ?? null), workaround: values.workaround !== undefined ? values.workaround : (before?.workaround ?? null) }), { number: t.number });
   values.updatedAt = new Date();
   let after;
   if (before) [after] = await ctx.tx.update(schema.problemDetails).set(values).where(eq(schema.problemDetails.ticketId, t.id)).returning();

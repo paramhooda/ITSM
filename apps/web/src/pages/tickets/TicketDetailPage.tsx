@@ -20,7 +20,7 @@ import { CatalogFormValues } from '@/components/tickets/CatalogForm';
 import { AttachmentsSection } from '@/components/tickets/AttachmentsSection';
 import { attachmentsQueryKey, commentWithAttachments } from '@/components/attachments/upload';
 import type { ComposerHandle, ComposerInput } from '@/components/tickets/Composer';
-import { ResolveDialog, CommentDialog, ScopeDialog, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
+import { ResolveDialog, CommentDialog, ScopeDialog, changeEndingBody, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
 import { PendingDialog, type PendingTarget } from '@/components/tickets/detail/PendingDialog';
 import { TicketStateBanner, headerActions } from '@/components/tickets/detail/TicketStateBanner';
 import { StatusMenu, type StatusPick } from '@/components/tickets/detail/StatusMenu';
@@ -182,8 +182,14 @@ export default function TicketDetailPage() {
   const update = act((body: Record<string, unknown>) => ticketsApi.update(id, body));
   const assign = act((body: Record<string, unknown>) => ticketsApi.assign(id, body));
   // Assign to me and resolve (the resolve dialog on an unassigned ticket the viewer may assign): the assignment first, without auto-progress, then the move.
-  const resolve = act(async (v: ResolveInput) => {
+  // A change's Mark implemented or Failed goes on the status path, which takes the implementation record with the move (`/resolve` does not).
+  const resolve = act(async (v: ResolveInput & { outcome?: 'implemented' | 'failed' }) => {
     if (v.assignToMe) await ticketsApi.assign(id, { assigneeId: user.id, autoProgress: false });
+    if (ticket?.type === 'change') {
+      const target = statusFor(ticket.statuses, v.outcome === 'failed' ? 'failed' : 'implemented', 'resolved');
+      if (!target) throw new Error('The change has no status to end in');
+      return ticketsApi.status(id, { statusId: target.id, ...changeEndingBody(v) });
+    }
     return ticketsApi.resolve(id, { resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes });
   }, 'Resolved');
   const close = act((v: { comment: string; codeId: string | null }) => ticketsApi.close(id, { closureCodeId: v.codeId, comment: v.comment || null }), 'Closed');
@@ -331,6 +337,8 @@ export default function TicketDetailPage() {
     'link-items': () => openRailGroup('items', 'edit'),
     ...(can('cmdb:manage') ? { 'create-ci': () => navigate(`/cmdb/cis?new=1&customerId=${ticket.customerId}`) } : {}),
     'open-tasks': () => openRailGroup('tasks'),
+    // The change plan or the problem analysis: the folded section that holds the plans, the window, the review, the root cause and the fix.
+    'open-plan': () => openFold('plan'),
   };
   const action = nextAction(ticket, { id: user.id, isCustomer }, settings, now, handlers);
   const anyBusy = status.isPending || assignMe.isPending || remind.isPending || decide.isPending || close.isPending;
@@ -338,7 +346,8 @@ export default function TicketDetailPage() {
 
   // ---- the status menu's dispatch: the end states and reopens go through their dialogs, the waits through the pending dialog
   const pickStatus = ({ status: s }: StatusPick) => {
-    if (s.category === 'resolved' && p.resolve) return setDialog('resolve');
+    // A change's Failed / backed out is its own form of the dialog (the outcome is the status), not Mark implemented.
+    if (s.category === 'resolved' && p.resolve) return setDialog(ticket.type === 'change' && s.key === 'failed' ? 'failed' : 'resolve');
     if (s.category === 'closed' && p.close) return setDialog('close');
     if (s.category === 'cancelled' && p.cancel) return setDialog('cancel');
     if ((isResolved || isClosed) && (s.category === 'open' || s.category === 'new')) {
@@ -489,13 +498,12 @@ export default function TicketDetailPage() {
   );
 
   const noteRequiredToReject = settings.rejectionNoteRequired === 'all' || (settings.rejectionNoteRequired === 'portal' && isCustomer);
-  // What the ticket itself must carry before it closes or a change is recorded as failed (open tasks): the dialogs name it and hold their submit, as the menu greys the move.
+  // What the ticket itself must carry before it closes (open tasks, the review): the close dialog names it and holds its submit, as the menu greys the move.
   const blockersTo = (key: string, category: 'closed' | 'resolved') => {
     const target = statusFor(ticket.statuses, key, category);
     return target ? stateRequirements(ticket, target, settings, { isCustomer }).filter((r) => r.blocking).map((r) => r.label) : [];
   };
   const closeBlockers = blockersTo('closed', 'closed');
-  const failedBlockers = blockersTo('failed', 'resolved');
   const currentWait: PendingTarget | null = ticket.status ? { id: ticket.statusId, key: ticket.status.key, label: ticket.status.label, pausesSla: ticket.status.pausesSla } : null;
 
   return (
@@ -564,15 +572,15 @@ export default function TicketDetailPage() {
       <PendingDialog open={dialog === 'pending'} onClose={() => { setDialog(null); setPendingNote(null); }} ticketNumber={ticket.number} status={pendingTarget} pauseRule={ticket.pauseRule} note={pendingNote} busy={status.isPending} onSubmit={(body) => status.mutateAsync(body).then(() => { setDialog(null); setPendingNote(null); })} />
       <PendingDialog open={dialog === 'edit-wait'} onClose={() => setDialog(null)} ticketNumber={ticket.number} status={currentWait} initial={ticket.pending} pauseRule={ticket.pauseRule} busy={status.isPending} onSubmit={(body) => status.mutateAsync(body).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'cancel'} onClose={() => setDialog(null)} title={`Cancel ${ticket.number}`} confirmLabel="Cancel ticket" danger busy={cancel.isPending} codes={isCustomer ? undefined : closureCodes} label="Reason" required={isCustomer || lifecycle.cancelCommentRequired} onSubmit={(v) => cancel.mutateAsync(v).then(() => setDialog(null))} />
-      {/* A failed or backed-out change ends in a resolved-category status: what happened is its resolution notes (the notes rule reads them), posted as the work note too. */}
-      <CommentDialog open={dialog === 'failed'} onClose={() => setDialog(null)} title={`${ticket.number} failed or was backed out`} confirmLabel="Record the failure" danger busy={status.isPending} label="What happened" required requiredLabel="what happened" blockers={failedBlockers} onSubmit={(v) => status.mutateAsync({ statusId: byKey('failed')!.id, comment: v.comment, resolutionNotes: v.comment }).then(() => setDialog(null))} />
+      {/* A failed or backed-out change ends in a resolved-category status: the same implementation record as Mark implemented (what happened is its notes), on the status path. */}
+      <ResolveDialog open={dialog === 'failed'} outcome="failed" onClose={() => setDialog(null)} ticket={ticket} settings={settings} busy={resolve.isPending} onSubmit={(v) => resolve.mutateAsync({ ...v, outcome: 'failed' }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'escalate'} onClose={() => setDialog(null)} title={`Escalate ${ticket.number} to level ${ticket.escalationLevel + 1}`} confirmLabel="Escalate" busy={escalate.isPending} label="Reason" required onSubmit={(v) => escalate.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'major-declare'} onClose={() => setDialog(null)} title={`Declare ${ticket.number} a major incident`} confirmLabel="Declare major incident" danger busy={declareMajor.isPending} label="Why is this a major incident? (sent to the response team)" onSubmit={(v) => declareMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'major-demote'} onClose={() => setDialog(null)} title={`${ticket.number} is not a major incident`} confirmLabel="Demote" busy={demoteMajor.isPending} label="Reason" required onSubmit={(v) => demoteMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'withdraw'} onClose={() => setDialog(null)} title={`Withdraw the approval request on ${ticket.number}`} confirmLabel="Withdraw" busy={withdraw.isPending} label="Reason (told to the approvers and posted as a work note)" onSubmit={(v) => withdraw.mutateAsync(v).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'reject'} onClose={() => setDialog(null)} title={`Reject the approval on ${ticket.number}`} confirmLabel="Reject" danger busy={decide.isPending} label="Note to the requester" required={noteRequiredToReject} onSubmit={(v) => (pendingStep ? decide.mutateAsync({ approvalId: pendingStep.id, decision: 'rejected', comment: v.comment || null }).then(() => setDialog(null)) : Promise.resolve(setDialog(null)))} />
       <ScopeDialog open={dialog === 'scope'} onClose={() => setDialog(null)} ticket={ticket} busy={scope.isPending} onSubmit={(v) => scope.mutateAsync(v).then(() => setDialog(null))} />
-      <RequestApprovalDialog open={dialog === 'request-approval'} onClose={() => setDialog(null)} ticket={ticket} busy={requestApproval.isPending} defaultDueDays={settings.defaultDueDays} onSubmit={(body) => requestApproval.mutateAsync(body).then(() => setDialog(null))} />
+      <RequestApprovalDialog open={dialog === 'request-approval'} onClose={() => setDialog(null)} ticket={ticket} busy={requestApproval.isPending} defaultDueDays={settings.defaultDueDays} onSubmit={(body) => requestApproval.mutateAsync(body).then(() => setDialog(null))} onOpenPlan={ticket.type === 'change' ? () => { setDialog(null); openFold('plan'); } : undefined} />
       <AssignDialog open={dialog === 'assign'} onClose={() => setDialog(null)} ticket={ticket} busy={assign.isPending} teams={lookups?.teams ?? []} engineers={engineers.data ?? []} onSubmit={(body) => assign.mutateAsync({ ...body, autoProgress: true }).then(() => setDialog(null))} />
       {!isCustomer && dialog === 'page' && <Suspense fallback={null}><PageDialog open onClose={() => setDialog(null)} ticketId={ticket.id} ticketNumber={ticket.number} teamId={ticket.assignedTeamId} onPaged={invalidate} /></Suspense>}
     </>

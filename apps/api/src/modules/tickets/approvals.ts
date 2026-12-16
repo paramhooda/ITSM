@@ -4,7 +4,9 @@ import type { Tx } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
 import { logger } from '@/core/logger';
-import { waitingOnLabels, type WaitingOn } from '@itsm/shared';
+import { waitingOnLabels, changeApprovalMissing, enforcementFieldLabels, type Enforcement, type WaitingOn } from '@itsm/shared';
+import { loadEnforcement, refuse, refuseMissing, refuseRules } from '@/modules/config/enforcement';
+import { canApproveFor } from '@/modules/customers/approvers';
 import { type OptionRow, type TicketRow, CUSTOMER_ROLE_KEYS, ORG_APPROVERS_KEY, addActivity, defaultStatusFor, isCustomerUser, isWait, loadTicket, optionById, reloadTicket, requireAction, systemCtx, userIdOf, optionMap, toLabel } from './common';
 import { notifyTicketEvent, resolveRecipients } from './notify';
 import { AFTER_APPROVAL_KEY, REJECTED_RETURN_KEY, REOPEN_KEY, afterRejection, landingHeldBy, waitingForWords, changeStatusCore, resumeFromPending, statusByKey, type ResumeTrigger } from './status';
@@ -217,17 +219,8 @@ export const DEFAULT_CUSTOMER_FALLBACK_WORKFLOW_KEY = 'service_manager_approval'
 /** A step addressed to the organisation's approvers (`portal:approve` holders), by type or by a customer role key. */
 const isCustomerStep = (step: WorkflowStep) => ['customer', 'customer_admin', 'customer_contact'].includes(step.approverType ?? '') || (step.approverType === 'role' && !!step.approverRef && CUSTOMER_ROLE_KEYS.includes(step.approverRef));
 
-/** Does the organisation have an active customer user holding `portal:approve` for it (by any role, scoped to it or unscoped)? */
-export async function organisationHasApprover(tx: Tx, customerId: string): Promise<boolean> {
-  const [row] = await tx
-    .select({ id: schema.users.id })
-    .from(schema.users)
-    .innerJoin(schema.userRoles, eq(schema.userRoles.userId, schema.users.id))
-    .innerJoin(schema.rolePermissions, eq(schema.rolePermissions.roleId, schema.userRoles.roleId))
-    .where(and(eq(schema.users.userType, 'customer'), eq(schema.users.customerId, customerId), eq(schema.users.status, 'active'), eq(schema.rolePermissions.permission, 'portal:approve'), or(isNull(schema.userRoles.customerId), eq(schema.userRoles.customerId, customerId))))
-    .limit(1);
-  return !!row;
-}
+/** Does the organisation have anyone who may approve (`canApproveFor`, the one predicate the customer's user list and the Overview count read too)? */
+export const organisationHasApprover = (tx: Tx, customerId: string): Promise<boolean> => canApproveFor(tx, customerId);
 
 export interface ApproverFallback {
   /** The active workflow the steps fall back to. */
@@ -282,9 +275,23 @@ export interface ApprovalPlan {
 const isRejected = (status: OptionRow | null, ticket: Pick<TicketRow, 'approvalStatus'>) => !!status && status.statusCategory === 'cancelled' && (status.key === 'rejected' || ticket.approvalStatus === 'rejected');
 
 /**
+ * A change's assessment texts and plans before approval is requested or it goes on a CAB agenda
+ * (`enforcement.change_assessment_required`, `enforcement.change_plans_required`): one refusal naming every missing field.
+ */
+export async function assertChangeApprovalReady(ctx: Ctx, ticket: Pick<TicketRow, 'id' | 'number' | 'type'>, enf?: Enforcement) {
+  if (ticket.type !== 'change') return;
+  const cd = schema.changeDetails;
+  const [change] = await ctx.tx.select({ justification: cd.justification, riskAssessment: cd.riskAssessment, impactAssessment: cd.impactAssessment, implementationPlan: cd.implementationPlan, testPlan: cd.testPlan, backoutPlan: cd.backoutPlan, communicationPlan: cd.communicationPlan }).from(cd).where(eq(cd.ticketId, ticket.id)).limit(1);
+  refuseRules(changeApprovalMissing(enf ?? (await loadEnforcement(ctx.tx)), change), { number: ticket.number });
+}
+
+/**
  * Validates a request without writing anything (the assistant's preview and the request share it): the ticket must be
- * open or rejected (a rejected ticket is resubmitted: reopened, then requested), a change must be assessed, the
- * approver or the workflow must resolve, and the purpose defaults to the title.
+ * open or rejected (a rejected ticket is resubmitted: reopened, then requested), a change must carry its assessment
+ * texts and plans and be risk-assessed, the approver or the workflow must resolve, the purpose must be written
+ * (`enforcement.approval_purpose_required`; relaxed, it defaults to the title) and a customer step must have someone
+ * to reach (`enforcement.approval_customer_approver_required`; relaxed, the fallback workflow takes it, as it does for
+ * a catalog auto-approval at creation, which never comes through here).
  */
 export async function planApproval(ctx: Ctx, ticket: TicketRow, input: RequestApprovalInput = {}): Promise<ApprovalPlan> {
   requireAction(ctx, ticket, ticket.type === 'change' ? 'changes:manage' : 'tickets:update');
@@ -294,8 +301,11 @@ export async function planApproval(ctx: Ctx, ticket: TicketRow, input: RequestAp
   // One approval at a time: the approvers of the open steps would lose their inbox row without a word. Withdraw first (they are told), then ask again.
   if (ticket.approvalStatus === 'pending') throw new ValidationError(`An approval is already pending on ${ticket.number}; withdraw it before requesting another`);
   if (input.approvalWorkflowId && input.approver) throw new ValidationError('Name either a workflow or an approver, not both');
+  const enf = await loadEnforcement(ctx.tx);
+  await assertChangeApprovalReady(ctx, ticket, enf);
   // Dynamic import: changes/service imports `decide` from this file, a static import back would be a cycle.
   if (ticket.type === 'change') await (await import('@/modules/changes/service')).requireAssessment(ctx, ticket.id);
+  if (!input.purpose?.trim() && enf['enforcement.approval_purpose_required']) refuseMissing('enforcement.approval_purpose_required', ['purpose'], { number: ticket.number });
   const purpose = (input.purpose?.trim() || `Approval for ${ticket.title}`).slice(0, 2000);
   // Any due date is accepted (the record's dialog keeps the picker on or after today; the demo seed backdates its own): an overdue step is the expiry job's business.
   const dueAt = input.dueAt ?? null;
@@ -332,6 +342,8 @@ export async function planApproval(ctx: Ctx, ticket: TicketRow, input: RequestAp
   const [customer] = await ctx.tx.select({ accountManagerId: schema.customers.accountManagerId }).from(schema.customers).where(eq(schema.customers.id, ticket.customerId)).limit(1);
   // The preview names the approver the request will actually reach: the fallback workflow when the organisation has no approver (the source is swapped by startApproval, which writes the note).
   const fallback = await customerApproverFallback(ctx, ticket, steps);
+  // Staff asking the customer's approval when nobody there may approve: refused with the remedy rather than routed to staff unseen (the fallback stays for a catalog auto-approval, and here when the rule is relaxed).
+  if (fallback && enf['enforcement.approval_customer_approver_required']) refuse('enforcement.approval_customer_approver_required', { number: ticket.number, customer: fallback.customerName, name: fallback.name }, enforcementFieldLabels(['organisationHasApprover']), ['organisationHasApprover']);
   const effective = fallback ? fallback.steps : steps;
   const first = { customerId: ticket.customerId, approverRoleKey: null, approverUserId: null, approverTeamId: null, ...addressee(effective[0]!, customer?.accountManagerId ?? null) };
   return { source, name: fallback?.name ?? name, steps: effective, purpose, dueAt, who: await approverLabel(ctx, first), party: await partyOf(ctx, first), resubmits, fallbackFrom: fallback ? name : null };
@@ -492,7 +504,7 @@ export type ApprovalView = Awaited<ReturnType<typeof decorateApprovals>>[number]
  * customer user of the step's organisation (`users.customer_id`, the principal's `customerId`) who holds `portal:approve`
  * for it, whatever role grants the right; any other role key is matched by the role itself.
  */
-export function isEligible(ctx: Ctx, a: ApprovalRow): boolean {
+export function isEligible(ctx: Ctx, a: Pick<ApprovalRow, 'customerId' | 'approverUserId' | 'approverRoleKey' | 'approverTeamId'>): boolean {
   if (a.approverUserId && a.approverUserId === ctx.user.id) return true;
   if (a.approverRoleKey === ORG_APPROVERS_KEY && isCustomerUser(ctx)) return ctx.user.customerId === a.customerId && ctx.can('portal:approve', a.customerId);
   if (a.approverRoleKey) {
@@ -623,7 +635,12 @@ function outcomeStaysInternal(ticket: TicketRow, party: WaitingOn, decision: 'ap
   return decision === 'rejected' ? afterRejection(ticket.type, settings) === 'working' : AFTER_APPROVAL_KEY[ticket.type] === REOPEN_KEY[ticket.type];
 }
 
-export async function decide(ctx: Ctx, ticketId: string, approvalId: string, decision: 'approved' | 'rejected', comment?: string | null) {
+export interface DecideOptions {
+  /** Staff deciding a step addressed to someone else say so (`enforcement.approve_on_behalf_note_required` asks it with a note); the record names the addressee and the decider. */
+  onBehalf?: boolean;
+}
+
+export async function decide(ctx: Ctx, ticketId: string, approvalId: string, decision: 'approved' | 'rejected', comment?: string | null, opts: DecideOptions = {}) {
   const ticket = await loadTicket(ctx, ticketId);
   const [a] = await ctx.tx.select().from(schema.approvals).where(and(eq(schema.approvals.id, approvalId), eq(schema.approvals.ticketId, ticket.id))).limit(1);
   if (!a) throw new NotFoundError('Approval step');
@@ -645,13 +662,24 @@ export async function decide(ctx: Ctx, ticketId: string, approvalId: string, dec
   // The reason of a rejection reaches the requester: a customer's rejection needs a note by default (`approvals.rejection_note_required`: none, portal, all).
   if (decision === 'rejected' && rejectionNoteRequired(settings, isCustomerUser(ctx)) && !comment?.trim()) throw new ValidationError('Say why you are rejecting the request; the note is shown to the requester');
   const note = comment?.trim() || null;
+  // Staff deciding a step addressed to someone else do it on behalf of the addressee, explicitly and with a note when the rule asks (`enforcement.approve_on_behalf_note_required`); the record names both.
+  const onBehalfOf = !isCustomerUser(ctx) && !isEligible(ctx, a) ? await approverLabel(ctx, a) : null;
+  if (onBehalfOf && (await loadEnforcement(ctx.tx))['enforcement.approve_on_behalf_note_required']) {
+    const lacking = [...(opts.onBehalf ? [] : ['onBehalf']), ...(note ? [] : ['comment'])];
+    if (lacking.length) refuseMissing('enforcement.approve_on_behalf_note_required', lacking, { number: ticket.number, name: onBehalfOf });
+  }
   const now = new Date();
   // An internal step is the desk's business: its decision row never reaches a customer user, and its outcome only when the ticket's status shows it.
   const party = await partyOf(ctx, a);
   const staffOnly = outcomeStaysInternal(ticket, party, decision, settings);
   await ctx.tx.update(schema.approvals).set({ status: decision, decidedBy: userIdOf(ctx), decidedAt: now, comment: note }).where(eq(schema.approvals.id, a.id));
-  await addActivity(ctx, ticket, { type: 'approval', summary: `${a.stepName ?? `Step ${a.step}`} ${decision} by ${ctx.user.name}${note ? `: ${note}` : ''}`, data: { approvalId: a.id, step: a.step, decision, comment: note }, customerVisible: party === 'customer' });
-  await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: ticket.number, action: `approval.${decision}`, customerId: ticket.customerId, metadata: { approvalId: a.id, step: a.step, comment: note } });
+  await addActivity(ctx, ticket, {
+    type: 'approval',
+    summary: `${a.stepName ?? `Step ${a.step}`} ${decision}${onBehalfOf ? ` on behalf of ${onBehalfOf}` : ''} by ${ctx.user.name}${note ? `: ${note}` : ''}`,
+    data: { approvalId: a.id, step: a.step, decision, comment: note, ...(onBehalfOf ? { onBehalfOf } : {}) },
+    customerVisible: party === 'customer',
+  });
+  await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: ticket.number, action: `approval.${decision}`, customerId: ticket.customerId, metadata: { approvalId: a.id, step: a.step, comment: note, ...(onBehalfOf ? { onBehalfOf } : {}) } });
 
   let current = await reloadTicket(ctx.tx, ticket.id);
   if (decision === 'rejected') {

@@ -357,10 +357,11 @@ function assertFixChange(problem: TicketRow, fix: TicketRow): TicketRow {
  * and the record share one audited path. Flagging a problem for the first time
  * stamps the identification date and opens the lifecycle.
  */
-export async function updateKnownError(ctx: Ctx, ticketId: string, patch: KnownErrorPatch): Promise<KnownErrorDetail> {
+export async function updateKnownError(ctx: Ctx, ticketId: string, patch: KnownErrorPatch, opts: { statusMove?: boolean } = {}): Promise<KnownErrorDetail> {
   const t = await loadTicket(ctx, ticketId);
   if (t.type !== 'problem') throw new ValidationError('Not a problem record');
-  requireAction(ctx, t, 'problems:manage');
+  // A status move to Known Error (tickets:update) and a problem created flagged (tickets:create) open the lifecycle as part of their own act: no second permission.
+  if (!opts.statusMove) requireAction(ctx, t, 'problems:manage');
   const [before] = await ctx.tx.select().from(schema.problemDetails).where(eq(schema.problemDetails.ticketId, t.id)).limit(1);
   // Flagging has one entry point, `updateProblemDetails` (it also moves the ticket to Known Error); an unflagged problem has no entry here.
   if (!before?.isKnownError) throw new NotFoundError('Known error');

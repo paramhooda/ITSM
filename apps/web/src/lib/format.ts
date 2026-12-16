@@ -69,3 +69,14 @@ export function fmtBytes(b?: number | null) {
 }
 
 export const titleCase = (s?: string | null) => (s ? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '');
+
+/** ISO (or Date) → the value of an `<input type="datetime-local">`: the viewer's own wall-clock time, never UTC. */
+export function toLocalInput(v?: string | Date | null) {
+  if (!v) return '';
+  const d = typeof v === 'string' ? new Date(v) : v;
+  if (isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+/** The value of an `<input type="datetime-local">` (local wall-clock time) → ISO; empty → null. */
+export const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);

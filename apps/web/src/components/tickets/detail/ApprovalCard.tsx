@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Check, X, Clock, BellRing, Undo2, ChevronRight } from 'lucide-react';
-import { Button, Textarea, Badge } from '@/components/ui';
+import { Check, X, Clock, BellRing, Undo2, ChevronRight, UserCheck } from 'lucide-react';
+import { Button, Textarea, Badge, Dialog, Field, MissingLine } from '@/components/ui';
+import { useEnforcement } from '@/hooks/useLookups';
 import { fmtDate, fmtDateTime, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { APPROVAL_STATUS_COLORS } from '@/lib/statusColors';
@@ -16,15 +17,18 @@ const STATUS_LABEL: Record<string, string> = { pending: 'Pending', waiting: 'Wai
 /**
  * The approval of the ticket, for the rail's Approval group: the current step (its name, the approver, who asked and
  * when, the purpose, the due date, when the approvers were last reminded), **Approve / Reject…** only for an addressee
- * (`canDecide`, the API's `isEligible`: an administrator who is not an addressee never sees Decide), **Remind /
+ * (`canDecide`, the API's `isEligible`), **Approve on behalf…** for a holder of `changes:approve` or `requests:approve`
+ * (`ticket.permissions.approve`) who is not an addressee: a customer's phoned decision, recorded as a traced act with
+ * a note (`enforcement.approve_on_behalf_note_required`; the activity names the addressee and the decider), **Remind /
  * Withdraw…** for the desk while a step is pending, and the earlier steps and batches collapsed under "History".
- * Mutations invalidate the ticket and the approvals inbox. Between commits 1 and 5 a customer's phoned decision is
- * recorded by withdrawing and re-requesting; *Approve on behalf…* arrives with the approvals commit.
+ * Mutations invalidate the ticket and the approvals inbox.
  */
 export function ApprovalCard({ ticket, settings, isCustomer, compact, onRequest }: { ticket: TicketDetail; settings: Pick<NextActionSettings, 'rejectionNoteRequired'>; isCustomer: boolean; /** No card chrome (inside a rail group). */ compact?: boolean; /** Offered on a rejected or withdrawn request so the desk can ask again from here. */ onRequest?: () => void }) {
   const qc = useQueryClient();
+  const enf = useEnforcement();
   const [comment, setComment] = useState('');
   const [deciding, setDeciding] = useState<string | null>(null);
+  const [onBehalf, setOnBehalf] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
   const [history, setHistory] = useState(false);
   const invalidate = () => {
@@ -32,11 +36,12 @@ export function ApprovalCard({ ticket, settings, isCustomer, compact, onRequest 
     qc.invalidateQueries({ queryKey: ['approvals'] });
   };
   const decide = useMutation({
-    mutationFn: (input: { id: string; decision: 'approved' | 'rejected' }) => ticketsApi.decide(ticket.id, input.id, { decision: input.decision, comment: comment.trim() || null }),
+    mutationFn: (input: { id: string; decision: 'approved' | 'rejected'; onBehalf?: boolean }) => ticketsApi.decide(ticket.id, input.id, { decision: input.decision, comment: comment.trim() || null, ...(input.onBehalf ? { onBehalf: true } : {}) }),
     onSuccess: (_r, v) => {
-      toast.success(v.decision === 'approved' ? 'Approved' : 'Rejected');
+      toast.success(v.onBehalf ? (v.decision === 'approved' ? 'Approved on behalf of the addressee' : 'Rejected on behalf of the addressee') : v.decision === 'approved' ? 'Approved' : 'Rejected');
       setComment('');
       setDeciding(null);
+      setOnBehalf(null);
       invalidate();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -48,6 +53,10 @@ export function ApprovalCard({ ticket, settings, isCustomer, compact, onRequest 
   if (!batch.length) return null;
   const canAsk = !isCustomer && (ticket.permissions.update || ticket.permissions.change);
   const noteRequired = settings.rejectionNoteRequired === 'all' || (settings.rejectionNoteRequired === 'portal' && isCustomer);
+  // A right holder who is not an addressee decides on behalf: the explicit act, with a note while the rule is on.
+  const canOnBehalf = !isCustomer && !!ticket.permissions.approve && !pending?.canDecide;
+  const behalfNoteRequired = enf['enforcement.approve_on_behalf_note_required'];
+  const behalfMissing = behalfNoteRequired && !comment.trim() ? ['a note'] : [];
   // The step that reads as "current": the pending one, else the last decided one of the latest batch.
   const current = pending ?? batch[0]!;
   const others = batch.filter((a) => a.id !== current.id);
@@ -87,6 +96,9 @@ export function ApprovalCard({ ticket, settings, isCustomer, compact, onRequest 
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             {current.canDecide && deciding !== current.id && (
               <Button size="sm" onClick={() => setDeciding(current.id)} data-testid="approval-decide">Decide…</Button>
+            )}
+            {canOnBehalf && (
+              <Button size="sm" variant="outline" icon={<UserCheck className="h-3.5 w-3.5" />} onClick={() => { setComment(''); setOnBehalf(current.id); }} data-testid="approval-on-behalf">Approve on behalf…</Button>
             )}
             {canAsk && (
               <>
@@ -128,6 +140,28 @@ export function ApprovalCard({ ticket, settings, isCustomer, compact, onRequest 
         )}
       </div>
       <CommentDialog open={withdrawing} onClose={() => setWithdrawing(false)} title={`Withdraw the approval request on ${ticket.number}`} confirmLabel="Withdraw" label="Reason (told to the approvers and posted as a work note)" busy={withdraw.isPending} onSubmit={(v) => withdraw.mutate(v.comment)} />
+      {/* Approve on behalf: the decision of someone who is not the addressee, said so and noted; the timeline reads "{step} approved on behalf of {addressee} by {name}: {note}". */}
+      <Dialog
+        open={onBehalf === current.id}
+        onClose={() => setOnBehalf(null)}
+        title={`Decide on behalf of ${approverLabel(current, ticket.customer?.name)} on ${ticket.number}`}
+        width="max-w-md"
+        footer={
+          <>
+            <MissingLine items={behalfMissing} className="flex-1 min-w-0" testId="on-behalf-missing" />
+            <Button variant="ghost" onClick={() => setOnBehalf(null)}>Cancel</Button>
+            <Button variant="danger" icon={<X className="h-3.5 w-3.5" />} onClick={() => decide.mutate({ id: current.id, decision: 'rejected', onBehalf: true })} loading={decide.isPending} disabled={behalfMissing.length > 0} data-testid="on-behalf-reject">Reject</Button>
+            <Button icon={<Check className="h-3.5 w-3.5" />} onClick={() => decide.mutate({ id: current.id, decision: 'approved', onBehalf: true })} loading={decide.isPending} disabled={behalfMissing.length > 0} data-testid="on-behalf-approve">Approve</Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3" data-testid="on-behalf-dialog">
+          <p className="text-[12.5px] text-muted">You are not the addressee of this step. The decision is recorded as yours, on behalf of {approverLabel(current, ticket.customer?.name)}, and the note says how it reached you (a phone call, an e-mail, a meeting).</p>
+          <Field label="How the decision reached you" rule="enforcement.approve_on_behalf_note_required">
+            <Textarea autoFocus value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Approved by phone by the customer's IT manager at 14:10; e-mail confirmation to follow" className="min-h-[72px]" data-testid="on-behalf-note" />
+          </Field>
+        </div>
+      </Dialog>
     </div>
   );
 }

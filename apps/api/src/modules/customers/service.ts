@@ -15,6 +15,7 @@ import { custCond, socCond } from '@/modules/dashboards/common';
 import { csatFigures, hidesSoc } from '@/modules/surveys/figures';
 import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import type { CustomerCreate, CustomerPatch, CustomerListQuery, CustomerSummaryQuery } from './schemas';
+import { customerApproverIds, customerHasApproverSql } from './approvers';
 
 const cu = schema.customers;
 export type CustomerRow = typeof cu.$inferSelect;
@@ -71,6 +72,10 @@ function listWhere(q: CustomerSummaryQuery): SQL | undefined {
   if (q.cmdb) {
     const register = sql`(exists (select 1 from ${schema.cis} c where c.customer_id = ${cu.id}) or exists (select 1 from ${schema.assets} a where a.customer_id = ${cu.id}))`;
     conds.push(q.cmdb === 'none' ? sql`not ${register}` : register);
+  }
+  if (q.approver) {
+    const approver = customerHasApproverSql(cu.id);
+    conds.push(q.approver === 'none' ? sql`not ${approver}` : approver);
   }
   const search = searchFts(q.q, cu.searchVector, cu.name, cu.code);
   if (search) conds.push(search);
@@ -410,10 +415,11 @@ export async function customerUsers(ctx: Ctx, id: string) {
   const roles = ids.length
     ? await ctx.tx.select({ userId: schema.userRoles.userId, key: schema.roles.key, name: schema.roles.name }).from(schema.userRoles).innerJoin(schema.roles, eq(schema.roles.id, schema.userRoles.roleId)).where(inArray(schema.userRoles.userId, ids))
     : [];
-  // `canApprove`: may approve on behalf of the organisation (an administrator by role, any other user through the customer approver role).
+  // `canApprove`: may approve for the organisation, by the one predicate the approvals planner reads (`canApproveFor`: active, holding `portal:approve` for it through any role).
+  const approvers = await customerApproverIds(ctx.tx, id);
   return rows.map((u) => {
     const mine = roles.filter((r) => r.userId === u.id).map((r) => ({ key: r.key, name: r.name }));
-    return { ...u, roles: mine, canApprove: mine.some((r) => r.key === 'customer_admin' || r.key === 'customer_approver') };
+    return { ...u, roles: mine, canApprove: approvers.has(u.id) };
   });
 }
 

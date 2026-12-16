@@ -1,7 +1,7 @@
 import { syncMajorOnStatus } from './major';
 import { cancelPages } from '@/modules/oncall/paging';
 import { eq, and, inArray, sql } from 'drizzle-orm';
-import { WAITING_ON, WORKING_STATUS_KEYS, CHANGE_APPROVAL_GATED_KEYS, stateMissing, transitionsFor, waitingOnLabels, type Enforcement, type StatusCategory, type TicketStateView, type TicketType, type WaitingOn } from '@itsm/shared';
+import { WAITING_ON, WORKING_STATUS_KEYS, CHANGE_APPROVAL_GATED_KEYS, PROBLEM_ROOT_CAUSE_GATED_KEYS, KNOWN_ERROR_STATUS_KEY, stateMissing, transitionsFor, waitingOnLabels, type Enforcement, type StatusCategory, type TicketStateView, type TicketType, type WaitingOn } from '@itsm/shared';
 import { schema, type Tx } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ValidationError } from '@/core/errors';
@@ -19,6 +19,10 @@ export interface StatusChangeOptions {
   resolutionCodeId?: string | null;
   resolutionNotes?: string | null;
   closureCodeId?: string | null;
+  /** A change's *Mark implemented* or *Failed* gives what was done and the actual times with the move; written onto the change record. */
+  implementationNotes?: string | null;
+  actualStart?: Date | null;
+  actualEnd?: Date | null;
   comment?: string | null;
   /** Activity/audit label for the action (status, resolve, close, reopen, cancel, approval). */
   action?: string;
@@ -145,14 +149,14 @@ export async function customerHasRegister(tx: Tx, customerId: string): Promise<b
 }
 
 /** Whether a move's target is one the per-state rules read at all (the view is loaded only then). */
-export const stateRulesMayApply = (to: Pick<OptionRow, 'statusCategory' | 'key'>) => to.statusCategory === 'resolved' || to.statusCategory === 'closed' || to.statusCategory === 'cancelled' || WORKING_STATUS_KEYS.includes(to.key) || CHANGE_APPROVAL_GATED_KEYS.includes(to.key);
+export const stateRulesMayApply = (to: Pick<OptionRow, 'statusCategory' | 'key'>) => to.statusCategory === 'resolved' || to.statusCategory === 'closed' || to.statusCategory === 'cancelled' || WORKING_STATUS_KEYS.includes(to.key) || CHANGE_APPROVAL_GATED_KEYS.includes(to.key) || PROBLEM_ROOT_CAUSE_GATED_KEYS.includes(to.key);
 
 /**
  * What the per-state rules read of a ticket, from the row and its children (the
  * classification's level, the priority's level, the linked configuration items
  * and assets, whether the customer has a register at all, the open tasks, the
- * change's type and implementation notes): one view for `assertStateRequirements`,
- * the auto-close job and the assistant's preview.
+ * change record with its CAB item's decision, the problem record): one view for
+ * `assertStateRequirements`, the auto-close job and the assistant's preview.
  */
 export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<TicketStateView> {
   // One client per transaction: the reads run in turn, not in parallel.
@@ -163,7 +167,18 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
   const [assets] = await tx.select({ n }).from(schema.ticketAssets).where(eq(schema.ticketAssets.ticketId, ticket.id));
   const [tasks] = await tx.select({ n }).from(schema.ticketTasks).where(and(eq(schema.ticketTasks.ticketId, ticket.id), inArray(schema.ticketTasks.status, ['open', 'in_progress'])));
   const register = { has: await customerHasRegister(tx, ticket.customerId) };
-  const [change] = ticket.type === 'change' ? await tx.select({ changeType: schema.changeDetails.changeType, implementationNotes: schema.changeDetails.implementationNotes }).from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, ticket.id)).limit(1) : [undefined];
+  const cd = schema.changeDetails;
+  const [change] = ticket.type === 'change'
+    ? await tx
+        .select({ changeType: cd.changeType, implementationNotes: cd.implementationNotes, templateId: cd.templateId, riskLevel: cd.riskLevel, implementationPlan: cd.implementationPlan, testPlan: cd.testPlan, backoutPlan: cd.backoutPlan, communicationPlan: cd.communicationPlan, scheduledStart: cd.scheduledStart, scheduledEnd: cd.scheduledEnd, cabMeetingId: cd.cabMeetingId, actualStart: cd.actualStart, actualEnd: cd.actualEnd, pirOutcome: cd.pirOutcome, pirNotes: cd.pirNotes })
+        .from(cd)
+        .where(eq(cd.ticketId, ticket.id))
+        .limit(1)
+    : [undefined];
+  // The CAB's decision is the agenda item's at the change's current meeting (the row the detail shows).
+  const [cab] = change?.cabMeetingId ? await tx.select({ decision: schema.cabMeetingItems.decision }).from(schema.cabMeetingItems).where(and(eq(schema.cabMeetingItems.meetingId, change.cabMeetingId), eq(schema.cabMeetingItems.ticketId, ticket.id))).limit(1) : [undefined];
+  const pd = schema.problemDetails;
+  const [problem] = ticket.type === 'problem' ? await tx.select({ rootCause: pd.rootCause, workaround: pd.workaround, permanentFix: pd.permanentFix, fixChangeId: pd.fixChangeId }).from(pd).where(eq(pd.ticketId, ticket.id)).limit(1) : [undefined];
   return {
     type: ticket.type,
     assignedTeamId: ticket.assignedTeamId,
@@ -184,6 +199,24 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
     resolutionNotes: ticket.resolutionNotes,
     implementationNotes: change?.implementationNotes ?? null,
     closureCodeId: ticket.closureCodeId,
+    changeTemplateId: change?.templateId ?? null,
+    riskLevel: change?.riskLevel ?? null,
+    implementationPlan: change?.implementationPlan ?? null,
+    testPlan: change?.testPlan ?? null,
+    backoutPlan: change?.backoutPlan ?? null,
+    communicationPlan: change?.communicationPlan ?? null,
+    scheduledStart: change?.scheduledStart ?? null,
+    scheduledEnd: change?.scheduledEnd ?? null,
+    cabMeetingId: change?.cabMeetingId ?? null,
+    cabDecision: cab?.decision ?? null,
+    actualStart: change?.actualStart ?? null,
+    actualEnd: change?.actualEnd ?? null,
+    pirOutcome: change?.pirOutcome ?? null,
+    pirNotes: change?.pirNotes ?? null,
+    rootCause: problem?.rootCause ?? null,
+    workaround: problem?.workaround ?? null,
+    permanentFix: problem?.permanentFix ?? null,
+    fixChangeId: problem?.fixChangeId ?? null,
   };
 }
 
@@ -191,7 +224,7 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
 export const stateMoveContext = (ctx: Ctx, opts: Pick<StatusChangeOptions, 'flowSet' | 'action'>) => ({ isCustomer: isCustomerUser(ctx), flowSet: !!opts.flowSet, autoClose: opts.action === 'auto_close' });
 
 /**
- * The mandatory fields per state (Administration → Settings → Enforcement, keys 6–13 and 17), checked once here for every
+ * The mandatory fields per state (Administration → Settings → Enforcement, keys 6–13, 15, 17, 18 and 20–25), checked once here for every
  * path (the status endpoint, resolve, close, cancel, bulk, the boards, the portal, the assistant, the jobs) through the
  * shared `stateMissing` the web greys its menu with. Throws once with every missing field of every failing rule
  * (`details.rules`, `details.rule` the first) and nothing on a move to the status the ticket already has.
@@ -202,7 +235,7 @@ export async function assertStateRequirements(ctx: Ctx, ticket: TicketRow, from:
   const moveCtx = stateMoveContext(ctx, opts);
   if (moveCtx.isCustomer || moveCtx.flowSet) return;
   const v = view ?? (await loadTicketStateView(ctx.tx, ticket));
-  const missing = stateMissing(enf, v, { fromCategory: (from?.statusCategory ?? null) as StatusCategory | null, toCategory: to.statusCategory as StatusCategory | null, toKey: to.key }, { resolutionCodeId: opts.resolutionCodeId, resolutionNotes: opts.resolutionNotes, closureCodeId: opts.closureCodeId }, moveCtx);
+  const missing = stateMissing(enf, v, { fromCategory: (from?.statusCategory ?? null) as StatusCategory | null, toCategory: to.statusCategory as StatusCategory | null, toKey: to.key }, { resolutionCodeId: opts.resolutionCodeId, resolutionNotes: opts.resolutionNotes, closureCodeId: opts.closureCodeId, implementationNotes: opts.implementationNotes, actualStart: opts.actualStart, actualEnd: opts.actualEnd }, moveCtx);
   refuseRules(missing, { number: ticket.number });
 }
 
@@ -319,6 +352,8 @@ export async function changeStatusCore(ctx: Ctx, ticket: TicketRow, to: OptionRo
 
   await ctx.tx.update(schema.tickets).set(patch).where(eq(schema.tickets.id, ticket.id));
   const updated = await reloadTicket(ctx.tx, ticket.id);
+  if (ticket.type === 'change') await writeImplementationRecord(ctx, ticket, opts);
+  if (ticket.type === 'problem' && to.key === KNOWN_ERROR_STATUS_KEY) await flagKnownError(ctx, ticket);
 
   if (opts.comment) {
     await ctx.tx.insert(schema.ticketComments).values({
@@ -420,6 +455,39 @@ export async function changeStatusCore(ctx: Ctx, ticket: TicketRow, to: OptionRo
   if (toCat === 'resolved' || toCat === 'closed') await onTicketEnded(ctx, updated, { category: toCat, from: fromCat, action });
   else if (reopened || toCat === 'cancelled') await onTicketReopened(ctx, updated, toCat === 'cancelled' ? 'cancelled' : 'reopened');
   return reloadTicket(ctx.tx, ticket.id);
+}
+
+/** What *Mark implemented* or *Failed* gave with the move (the notes and the actual times) goes onto the change record, so the record and the status agree. */
+async function writeImplementationRecord(ctx: Ctx, ticket: TicketRow, opts: Pick<StatusChangeOptions, 'implementationNotes' | 'actualStart' | 'actualEnd'>) {
+  const values: Partial<typeof schema.changeDetails.$inferInsert> = {};
+  if (opts.implementationNotes !== undefined && opts.implementationNotes !== null) values.implementationNotes = opts.implementationNotes;
+  if (opts.actualStart !== undefined) values.actualStart = opts.actualStart;
+  if (opts.actualEnd !== undefined) values.actualEnd = opts.actualEnd;
+  if (!Object.keys(values).length) return;
+  values.updatedAt = new Date();
+  await ctx.tx.insert(schema.changeDetails).values({ ticketId: ticket.id, customerId: ticket.customerId, ...values }).onConflictDoUpdate({ target: schema.changeDetails.ticketId, set: values });
+  await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: ticket.number, action: 'change.update', customerId: ticket.customerId, changes: Object.fromEntries(Object.entries(values).filter(([k]) => k !== 'updatedAt').map(([k, v]) => [k, { old: null, new: v }])) });
+}
+
+/**
+ * A problem moved to Known Error is flagged a known error (the status and the flag agree: `enforcement.problem_root_cause_required`
+ * and `enforcement.problem_workaround_required` held the move to what the flag needs); the known error database stamps the
+ * identification date. A problem flagged first and moved by `updateProblemDetails` is already flagged here.
+ */
+/**
+ * The known-error flag follows the status: a move to Known Error (or a problem created flagged) sets it and opens the
+ * lifecycle (identification date, status Open) as part of the act itself, so the mover needs no problems:manage.
+ */
+export async function flagKnownError(ctx: Ctx, ticket: TicketRow) {
+  const [pd] = await ctx.tx.select({ isKnownError: schema.problemDetails.isKnownError, keIdentifiedAt: schema.problemDetails.keIdentifiedAt }).from(schema.problemDetails).where(eq(schema.problemDetails.ticketId, ticket.id)).limit(1);
+  if (pd?.isKnownError && pd.keIdentifiedAt) return;
+  if (!pd?.isKnownError) {
+    const now = new Date();
+    if (pd) await ctx.tx.update(schema.problemDetails).set({ isKnownError: true, updatedAt: now }).where(eq(schema.problemDetails.ticketId, ticket.id));
+    else await ctx.tx.insert(schema.problemDetails).values({ ticketId: ticket.id, customerId: ticket.customerId, isKnownError: true, updatedAt: now });
+    await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: ticket.number, action: 'problem.update', customerId: ticket.customerId, changes: { isKnownError: { old: false, new: true } } });
+  }
+  await (await import('@/modules/known-errors/service')).updateKnownError(ctx, ticket.id, {}, { statusMove: true });
 }
 
 /**

@@ -37,7 +37,7 @@ export async function withPolicyPause<T>(policyId: string, rule: { metrics?: str
 
 // ---------------------------------------------------------------- enforcement rules (file-scoped relaxation)
 
-import { ENFORCEMENT_RULE_LIST, enforcementRelaxedOf, type EnforcementGroup, type EnforcementKey } from '@itsm/shared';
+import { ENFORCEMENT_RULE_LIST, ENFORCEMENT_FLIPPED_DEFAULTS, enforcementRelaxedOf, type EnforcementGroup, type EnforcementKey } from '@itsm/shared';
 
 /**
  * Writes every named `enforcement.*` key at its relaxed value and returns the
@@ -76,8 +76,44 @@ export const relaxCreationRules = () => relaxRules(keysOf('tickets', (c) => c ==
  * that run after it.
  */
 export const relaxStateRules = (opts: { except?: EnforcementKey[] } = {}) => relaxRules([...keysOf('tickets', (c) => c === 4), 'enforcement.change_approval_before_scheduled' as EnforcementKey].filter((k) => !opts.except?.includes(k)));
-/** The change, problem and approval rules (commit 5). */
-export const relaxChangeRules = () => relaxRules([...keysOf('changes', (c) => c === 5), ...keysOf('problems'), ...keysOf('approvals')]);
+/**
+ * Writes the named lifecycle settings at the value they had before their default flipped (`ENFORCEMENT_FLIPPED_DEFAULTS.from`)
+ * and returns the function that puts the previous rows back. The same contract as `relaxRules`, for the flips that are not
+ * `enforcement.*` rules.
+ */
+export async function relaxFlippedDefaults(keys: string[]): Promise<() => Promise<void>> {
+  const before = await withSystem((tx) => tx.select({ key: schema.systemSettings.key, value: schema.systemSettings.value }).from(schema.systemSettings).where(inArray(schema.systemSettings.key, keys)));
+  await withSystem(async (tx) => {
+    for (const key of keys) {
+      const flip = ENFORCEMENT_FLIPPED_DEFAULTS.find((f) => f.key === key);
+      if (!flip) throw new Error(`${key} is not a flipped default`);
+      await tx.insert(schema.systemSettings).values({ key, value: flip.from as never }).onConflictDoUpdate({ target: schema.systemSettings.key, set: { value: flip.from as never } });
+    }
+  });
+  return async () => {
+    await withSystem(async (tx) => {
+      for (const key of keys) {
+        const prev = before.find((r) => r.key === key);
+        if (prev) await tx.update(schema.systemSettings).set({ value: prev.value as never }).where(eq(schema.systemSettings.key, key));
+        else await tx.delete(schema.systemSettings).where(eq(schema.systemSettings.key, key));
+      }
+    });
+  };
+}
+
+/**
+ * The change, problem and approval rules (commit 5), and the two change settings whose default flipped with them
+ * (`changes.require_assessment_for_approval`, `changes.block_blackout_scheduling`): a fixture that requests approval on a
+ * bare change, or schedules one without looking at the blackout calendar, runs as it did before the flip.
+ */
+export async function relaxChangeRules(): Promise<() => Promise<void>> {
+  const restoreRules = await relaxRules([...keysOf('changes', (c) => c === 5), ...keysOf('problems'), ...keysOf('approvals')]);
+  const restoreFlips = await relaxFlippedDefaults(ENFORCEMENT_FLIPPED_DEFAULTS.filter((f) => f.enforcedIn === 5).map((f) => f.key));
+  return async () => {
+    await restoreFlips();
+    await restoreRules();
+  };
+}
 /** The configuration completeness rules (commit 6). */
 export const relaxConfigRules = () => relaxRules(keysOf('configuration'));
 /** The customer onboarding rules (commit 7). */

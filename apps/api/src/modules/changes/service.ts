@@ -9,7 +9,7 @@ import { getSetting } from '@/modules/config/service';
 import { loadTicket, requireRead, addActivity, reloadTicket, systemCtx, requireOption } from '@/modules/tickets/common';
 import { CHANGE_TEMPLATE_KEYS } from '@/seed/catalog/templates';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
-import { decide as decideApproval } from '@/modules/tickets/approvals';
+import { decide as decideApproval, assertChangeApprovalReady } from '@/modules/tickets/approvals';
 import { REJECTED_RETURN_KEY, afterRejection, changeStatusCore, statusByKey } from '@/modules/tickets/status';
 import { loadLifecycleSettings } from '@/modules/tickets/settings';
 import { notifyTicketEvent } from '@/modules/tickets/notify';
@@ -181,7 +181,7 @@ export async function reorderRiskQuestions(ctx: Ctx, ids: string[]) {
  * change without a risk level can neither request approval nor be put on a CAB agenda.
  */
 export async function requireAssessment(ctx: Ctx, ticketId: string, purpose = 'requesting approval') {
-  if (!(await getSetting(ctx, 'changes.require_assessment_for_approval', false))) return;
+  if (!(await getSetting(ctx, 'changes.require_assessment_for_approval', true))) return;
   const [cd] = await ctx.tx.select({ riskLevel: schema.changeDetails.riskLevel }).from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, ticketId)).limit(1);
   if (!cd?.riskLevel) throw new ValidationError(`Assess the change risk before ${purpose}`);
 }
@@ -671,7 +671,7 @@ export async function detectConflicts(ctx: Ctx, ticketId: string) {
  * allows them). Off, the clash stays a warning recorded by `recordConflicts`.
  */
 export async function assertWindowAllowed(ctx: Ctx, c: { ticketId?: string | null; customerId: string; changeType: string; start: Date; end: Date | null }) {
-  if (!(await getSetting(ctx, 'changes.block_blackout_scheduling', false))) return;
+  if (!(await getSetting(ctx, 'changes.block_blackout_scheduling', true))) return;
   const w = windowOf(c.start, c.end);
   const blackouts = await blackoutsFor(ctx.tx, w.start, w.end, c.customerId);
   const hit = findConflicts({ ticketId: c.ticketId ?? null, customerId: c.customerId, changeType: c.changeType, start: w.start, end: w.end, ciIds: [], serviceIds: [] }, [], blackouts).find((x) => x.kind === 'blackout');
@@ -843,9 +843,15 @@ async function loadChangeTicket(ctx: Ctx, ticketId: string) {
 
 const meetingLabel = (m: MeetingRow) => `${m.title} (${m.scheduledAt.toISOString().slice(0, 16).replace('T', ' ')} UTC)`;
 
+/** What a change needs before it goes on a CAB agenda: its assessment texts and plans (the registry's two list rules), then its risk level (the assessment gate). Shared with the assistant's preview. */
+export async function assertCabReady(ctx: Ctx, t: Pick<TicketRow, 'id' | 'number' | 'type'>) {
+  await assertChangeApprovalReady(ctx, t);
+  await requireAssessment(ctx, t.id, 'putting it on a CAB agenda');
+}
+
 async function addItemCore(ctx: Ctx, m: MeetingRow, ticketId: string, notes: string | null, sortOrder: number) {
   const t = await loadChangeTicket(ctx, ticketId);
-  await requireAssessment(ctx, t.id, 'putting it on a CAB agenda');
+  await assertCabReady(ctx, t);
   const [dup] = await ctx.tx.select({ id: schema.cabMeetingItems.id }).from(schema.cabMeetingItems).where(and(eq(schema.cabMeetingItems.meetingId, m.id), eq(schema.cabMeetingItems.ticketId, t.id))).limit(1);
   if (dup) throw new ValidationError(`${t.number} is already on the agenda`);
   const [row] = await ctx.tx.insert(schema.cabMeetingItems).values({ meetingId: m.id, ticketId: t.id, customerId: t.customerId, notes, sortOrder }).returning();
@@ -999,7 +1005,8 @@ export async function decideItem(ctx: Ctx, meetingId: string, itemId: string, bo
       }
     } else {
       try {
-        await decideApproval(ctx, t.id, pending.id, body.decision, body.notes ? `CAB: ${body.notes}` : `Decided at ${m.title}`);
+        // The board decides the step for its addressees: on behalf, with the board's note (`enforcement.approve_on_behalf_note_required` is met by construction).
+        await decideApproval(ctx, t.id, pending.id, body.decision, body.notes ? `CAB: ${body.notes}` : `Decided at ${m.title}`, { onBehalf: true });
         approval = { applied: true, note: `Approval step "${pending.stepName ?? pending.step}" ${verb}` };
       } catch (err) {
         if (err instanceof ForbiddenError) approval = { applied: false, note: 'You may record the decision but not decide the approval step (changes:approve)' };

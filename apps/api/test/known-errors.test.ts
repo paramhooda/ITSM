@@ -30,13 +30,16 @@ import { postgresSearchProvider } from '../src/modules/search/postgres';
 import { ALL_TOOLS, listQuery } from '../src/modules/ai/tools';
 import * as ai from '../src/modules/ai/service';
 import type { ChatResponse } from '../src/lib/ai';
-import { relaxCreationRules } from './_settings';
+import { relaxCreationRules, relaxChangeRules, withSetting } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The change, problem and approval rules (commit 5) as well: the fixtures flag bare problems and resolve bare changes; the cases below and the guard test the rules.
+let restoreChangeRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreChangeRules = await relaxChangeRules();
 });
 
 
@@ -62,6 +65,8 @@ const lq = (q: Record<string, unknown>) => listQuerySchema.parse(q);
 const tool = (name: string) => ALL_TOOLS.find((t) => t.name === name)!;
 const setSetting = (key: string, value: unknown) => withSystem((tx) => tx.update(schema.systemSettings).set({ value: value as never }).where(eq(schema.systemSettings.key, key)));
 const pdRow = (id: string) => withSystem(async (tx) => (await tx.select().from(schema.problemDetails).where(eq(schema.problemDetails.ticketId, id)).limit(1))[0]!);
+/** Problems the rule cases build, dropped with the fixture. */
+const extraTickets: string[] = [];
 const auditRows = (id: string, action: string) => withSystem((tx) => tx.select().from(schema.auditLog).where(and(eq(schema.auditLog.entityId, id), eq(schema.auditLog.action, action))));
 const loadStatusKey = (id: string) => withSystem(async (tx) => (await tx.select({ key: schema.configOptions.key }).from(schema.tickets).innerJoin(schema.configOptions, eq(schema.configOptions.id, schema.tickets.statusId)).where(eq(schema.tickets.id, id)).limit(1))[0]?.key);
 
@@ -124,7 +129,7 @@ afterAll(async () => {
   await setSetting('known_errors.resolve_on_fix', true);
   await setSetting('ai.disabled_features', []);
   await withSystem(async (tx) => {
-    const tickets = [ids.p1, ids.p2, ids.p3, ids.p4, ids.c1, ids.c2, ids.c3, ids.i1, ids.i2, ids.i3, ids.r1].filter(Boolean);
+    const tickets = [ids.p1, ids.p2, ids.p3, ids.p4, ids.c1, ids.c2, ids.c3, ids.i1, ids.i2, ids.i3, ids.r1, ...extraTickets].filter(Boolean);
     await tx.delete(schema.notificationOutbox).where(eq(schema.notificationOutbox.event, 'known_error.published'));
     await tx.delete(schema.notifications).where(eq(schema.notifications.event, 'known_error.published'));
     if (tickets.length) await tx.delete(schema.aiSuggestions).where(inArray(schema.aiSuggestions.entityId, tickets));
@@ -433,4 +438,107 @@ describe('known error database', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+describe('the problem rules (Administration → Settings → Enforcement, commit 5)', () => {
+  const statusId = (key: string) => withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_status'), eq(schema.configOptions.key, key))).limit(1))[0]!.id);
+  const bareProblem = (title: string) => asMgr(async (ctx) => {
+    const p = await createTicket(ctx, { type: 'problem', customerId: ids.a, title: `${title} ${S}`, description: 'Recurring incidents', problem: { symptoms: 'The service stops every night.' } });
+    extraTickets.push(p.id);
+    return p;
+  });
+  const details = (ruleOn: string[], fn: () => Promise<unknown>) => ruleOn.reduce<() => Promise<unknown>>((inner, key) => () => withSetting(key, true, inner), fn)();
+
+  it('flagging a known error needs the root cause and the workaround, with the rule and the fields named; the flag and the status agree once they are there', async () => {
+    const p = await bareProblem('Spooler stops');
+    const err = await details(['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'], () => asMgr((ctx) => updateProblemDetails(ctx, p.id, { isKnownError: true })).catch((e: unknown) => e));
+    expect(err).toMatchObject({ statusCode: 422, message: `Record the root cause of ${p.number} first. Missing: the root cause, the workaround` });
+    expect((err as { details: { rule: string; allMissing: string[] } }).details).toMatchObject({ rule: 'enforcement.problem_root_cause_required', allMissing: ['the root cause', 'the workaround'] });
+    expect((await pdRow(p.id)).isKnownError).toBe(false);
+    // The workaround given with the flag counts; the stored root cause counts.
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { rootCause: 'The print spooler leaks handles under the nightly report run.' }));
+    const only = await details(['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'], () => asMgr((ctx) => updateProblemDetails(ctx, p.id, { isKnownError: true })).catch((e: unknown) => e));
+    expect((only as { details: { rule: string; missing: string[] } }).details).toMatchObject({ rule: 'enforcement.problem_workaround_required', missing: ['the workaround'] });
+    await details(['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'], () => asMgr((ctx) => updateProblemDetails(ctx, p.id, { isKnownError: true, workaround: 'Restart the spooler service.' })));
+    const pd = await pdRow(p.id);
+    expect(pd.isKnownError).toBe(true);
+    expect(pd.keIdentifiedAt).toBeTruthy();
+    expect((await asMgr((ctx) => getTicket(ctx, p.id))).status?.key).toBe('known_error');
+  });
+
+  it('the status move to Known Error meets the same rules and sets the flag, so the flag and the status agree; Root Cause Identified needs the root cause alone', async () => {
+    const p = await bareProblem('Nightly job stalls');
+    const ke = await statusId('known_error');
+    const rca = await statusId('root_cause_identified');
+    const refused = await details(['enforcement.problem_root_cause_required'], () => asMgr((ctx) => changeStatus(ctx, p.id, { statusId: rca })).catch((e: unknown) => e));
+    expect((refused as { details: { rule: string; missing: string[] } }).details).toMatchObject({ rule: 'enforcement.problem_root_cause_required', missing: ['the root cause'] });
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { rootCause: 'A lock left by the archive job.' }));
+    await details(['enforcement.problem_root_cause_required'], () => asMgr((ctx) => changeStatus(ctx, p.id, { statusId: rca })));
+    const refusedKe = await details(['enforcement.problem_workaround_required'], () => asMgr((ctx) => changeStatus(ctx, p.id, { statusId: ke })).catch((e: unknown) => e));
+    expect((refusedKe as { details: { rule: string } }).details).toMatchObject({ rule: 'enforcement.problem_workaround_required' });
+    expect((await pdRow(p.id)).isKnownError).toBe(false);
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { workaround: 'Kill the archive job before the nightly run.' }));
+    await details(['enforcement.problem_workaround_required'], () => asMgr((ctx) => changeStatus(ctx, p.id, { statusId: ke })));
+    const pd = await pdRow(p.id);
+    expect(pd.isKnownError).toBe(true);
+    expect(pd.keStatus).toBe('open');
+    expect(pd.keIdentifiedAt).toBeTruthy();
+    expect((await auditRows(p.id, 'problem.update')).some((a) => (a.changes as { isKnownError?: { new: boolean } } | null)?.isKnownError?.new === true)).toBe(true);
+  });
+
+  it('a desk engineer (tickets:update, no problems:manage) moves a problem to Known Error; the flag and the lifecycle follow the move', async () => {
+    const p = await bareProblem('Desk moves to known error');
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { rootCause: 'A stale DNS record.', workaround: 'Flush the resolver cache.' }));
+    expect(desk.globalPermissions.has('problems:manage')).toBe(false);
+    await details(['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'], () => asDesk(async (ctx) => changeStatus(ctx, p.id, { statusId: await statusId('known_error') })));
+    const pd = await pdRow(p.id);
+    expect(pd.isKnownError).toBe(true);
+    expect(pd.keStatus).toBe('open');
+    expect(pd.keIdentifiedAt).toBeTruthy();
+    expect(await loadStatusKey(p.id)).toBe('known_error');
+  });
+
+  it('a problem created flagged meets the same rules, then stands at Known Error with its lifecycle open', async () => {
+    const rules = ['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'];
+    const refused = await details(rules, () => asMgr((ctx) => createTicket(ctx, { type: 'problem', customerId: ids.a, title: `Created flagged bare ${S}`, description: 'Recurring incidents', problem: { symptoms: 'Stops nightly.', isKnownError: true } })).catch((e: unknown) => e));
+    expect(refused).toMatchObject({ statusCode: 422 });
+    expect((refused as { details: { rule: string; allMissing: string[] } }).details).toMatchObject({ rule: 'enforcement.problem_root_cause_required', allMissing: ['the root cause', 'the workaround'] });
+    const p = (await details(rules, () => asMgr((ctx) => createTicket(ctx, { type: 'problem', customerId: ids.a, title: `Created flagged ${S}`, description: 'Recurring incidents', problem: { symptoms: 'Stops nightly.', rootCause: 'Memory leak in the agent.', workaround: 'Restart the agent.', isKnownError: true } })))) as { id: string };
+    extraTickets.push(p.id);
+    const pd = await pdRow(p.id);
+    expect(pd.isKnownError).toBe(true);
+    expect(pd.keIdentifiedAt).toBeTruthy();
+    expect(await loadStatusKey(p.id)).toBe('known_error');
+  });
+
+  it('once flagged, the root cause and the workaround cannot be cleared while the rules hold', async () => {
+    const p = await bareProblem('Clear after flag');
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { rootCause: 'A full disk.', workaround: 'Free space.', isKnownError: true }));
+    const rules = ['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required'];
+    const err = await details(rules, () => asMgr((ctx) => updateProblemDetails(ctx, p.id, { workaround: '' })).catch((e: unknown) => e));
+    expect((err as { details: { rule: string } }).details).toMatchObject({ rule: 'enforcement.problem_workaround_required' });
+    expect((await pdRow(p.id)).workaround).toBe('Free space.');
+    // Withdrawing the flag in the same patch is allowed.
+    await details(rules, () => asMgr((ctx) => updateProblemDetails(ctx, p.id, { workaround: '', isKnownError: false })));
+    expect((await pdRow(p.id)).isKnownError).toBe(false);
+  });
+
+  it('a problem is not resolved without its permanent fix or a fix change; relaxed, it is', async () => {
+    // The per-state rules of commit 4 (a code, an engineer) are met so the fix rule alone speaks.
+    const code = await withSystem(async (tx) => (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(eq(schema.configOptions.type, 'resolution_code')).limit(1))[0]!.id);
+    const p = await bareProblem('Disk fills up');
+    await withSystem((tx) => tx.update(schema.tickets).set({ assigneeId: ids.mgr }).where(eq(schema.tickets.id, p.id)));
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { rootCause: 'Log rotation disabled.', workaround: 'Clear the log directory.' }));
+    const refused = await details(['enforcement.problem_fix_before_resolve'], () => asMgr((ctx) => resolveTicket(ctx, p.id, { resolutionCodeId: code, resolutionNotes: 'Rotation restored.' })).catch((e: unknown) => e));
+    expect(refused).toMatchObject({ statusCode: 422, message: `Record the permanent fix (or link the fix change) of ${p.number} before resolving it` });
+    expect((refused as { details: { rule: string; missing: string[] } }).details).toMatchObject({ rule: 'enforcement.problem_fix_before_resolve', missing: ['the permanent fix'] });
+    await asMgr((ctx) => updateProblemDetails(ctx, p.id, { permanentFix: 'Log rotation re-enabled and monitored.' }));
+    const done = await details(['enforcement.problem_fix_before_resolve'], () => asMgr((ctx) => resolveTicket(ctx, p.id, { resolutionCodeId: code, resolutionNotes: 'Rotation restored.' })));
+    expect((done as { resolvedAt: Date | null }).resolvedAt).toBeTruthy();
+    const q = await bareProblem('Relaxed resolve');
+    await withSystem((tx) => tx.update(schema.tickets).set({ assigneeId: ids.mgr }).where(eq(schema.tickets.id, q.id)));
+    await asMgr((ctx) => resolveTicket(ctx, q.id, { resolutionCodeId: code, resolutionNotes: 'Closed without a recorded fix (the rule is relaxed for this file).' }));
+  });
+});
+afterAll(async () => {
+  await restoreChangeRules();
+  await restoreCreationRules();
+});

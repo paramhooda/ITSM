@@ -73,7 +73,7 @@ const ASSIGNEE_VIEWS = [
 ];
 const DOMAIN_LABELS: Record<string, string> = { general: 'General', noc: 'NOC', soc: 'SOC', amc: 'AMC', service_desk: 'Service desk' };
 /** Every filter the page owns; sort/order/page live beside them in the URL but are not filters. */
-const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly', 'openTasks'];
+const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly', 'openTasks', 'pirMissing'];
 /** Who an open ticket waits on (`pending_waiting_on`): one word with the dashboards' "Awaiting customer" and the portal's "Waiting on you" (`customer`); the other parties are the desk's own pills. */
 const WAITING_ON_OPTIONS: { value: WaitingOn; label: string; dot: string }[] = [
   { value: 'customer', label: 'Customer', dot: 'amber' },
@@ -426,6 +426,7 @@ export default function TicketListPage() {
       case 'isMajor': return state.isMajor === 'true' && addApplied('isMajor', 'Major incidents');
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
       case 'openTasks': return state.openTasks === 'true' && addApplied('openTasks', 'With open tasks');
+      case 'pirMissing': return state.pirMissing === 'true' && addApplied('pirMissing', 'Review missing');
       // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback): the toggle under More, the Overview's count line and the assistant all arrive here.
       case 'other': return state.other === 'true' && addApplied('other', 'Classified as Other');
       // Tickets classified to a service area alone (the portal's Not sure): the Overview's sibling door and the toggle under More land here.
@@ -505,6 +506,9 @@ export default function TicketListPage() {
       </FilterGroup>
       {tab === 'change' && (
         <>
+          <FilterGroup label="Review" hint="Changes whose post-implementation review lacks its outcome or notes; they cannot be closed while the review rule holds them, and automatic closure leaves them alone" defaultOpen={state.pirMissing === 'true'}>
+            <FilterToggle label="Review missing" checked={state.pirMissing === 'true'} onChange={(v) => set({ pirMissing: v ? 'true' : undefined })} />
+          </FilterGroup>
           <FilterGroup label="Change type" hint="Standard, normal or emergency" defaultOpen={!!state.changeType}>
             <FilterOptions options={CHANGE_TYPE_OPTIONS} value={state.changeType} onChange={(v) => set({ changeType: v as string | undefined })} />
           </FilterGroup>

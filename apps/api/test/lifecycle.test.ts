@@ -21,7 +21,7 @@ import { addComment, timeline } from '../src/modules/tickets/activity';
 import { changeStatusCore, resumeFromPending } from '../src/modules/tickets/status';
 import { requestApproval, decide } from '../src/modules/tickets/approvals';
 import { applyTicketUpgrades, applyOptionUpgrades } from '../src/seed/upgrades';
-import { withSetting, relaxCreationRules, relaxStateRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxStateRules, relaxChangeRules } from './_settings';
 import { toolByName } from '../src/modules/ai/tools';
 import { compactDetail } from '../src/modules/ai/helpers';
 import type { PreviewDetail } from '../src/modules/ai/tools/types';
@@ -31,9 +31,12 @@ import type { PreviewDetail } from '../src/modules/ai/tools/types';
 // The restore hooks sit at the end of the file so they run before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The change, problem and approval rules (commit 5) too: the flow-set case requests approval on a bare change.
+let restoreChangeRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
   restoreStateRules = await relaxStateRules();
+  restoreChangeRules = await relaxChangeRules();
 });
 
 
@@ -661,6 +664,7 @@ describe('the seed upgrades', () => {
 });
 
 afterAll(async () => {
+  await restoreChangeRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Sparkles } from 'lucide-react';
-import { Dialog, Button, Field, MissingLine, Select, Textarea } from '@/components/ui';
+import { Dialog, Button, Field, Input, MissingLine, Select, Textarea } from '@/components/ui';
 import { useEnforcement, useLookups } from '@/hooks/useLookups';
 import type { ScopeStatus, TicketDetail } from '../types';
+import { toLocalInput, fromLocalInput } from '@/lib/format';
 import { RESOLVE_KEY, stateRequirements, statusFor, type NextActionSettings } from './nextAction';
 
 /** What the resolve dialog sends: the code and the notes, and whether the viewer takes the ticket first (*Assign to me and resolve*). */
@@ -12,7 +13,22 @@ export interface ResolveInput {
   resolutionNotes: string;
   /** The ticket is unassigned and the viewer may assign: the page assigns them before the move, so first-contact resolution stays one step under the engineer rule. */
   assignToMe?: boolean;
+  /** A change's implementation record, given with Mark implemented or Failed (`enforcement.change_implementation_notes_required`): the notes are the resolution notes too. */
+  implementationNotes?: string;
+  actualStart?: string | null;
+  actualEnd?: string | null;
 }
+
+/** The status-path body of a change's ending (Mark implemented or Failed, from the record or a board drop): the implementation record goes with the move. */
+export const changeEndingBody = (v: ResolveInput) => ({ resolutionNotes: v.resolutionNotes, implementationNotes: v.implementationNotes ?? v.resolutionNotes, actualStart: v.actualStart ?? null, actualEnd: v.actualEnd ?? null });
+
+/** A change's two endings: Implemented (the resolved status) or Failed / backed out (a resolved-category status of its own). */
+export type ChangeOutcome = 'implemented' | 'failed';
+
+// The actual times are typed in the viewer's own time zone (datetime-local carries no offset).
+const toLocal = (v: string | null | undefined) => toLocalInput(v);
+const toIso = fromLocalInput;
+const nowLocal = () => toLocalInput(new Date());
 
 /**
  * Resolve, Fulfil or Mark implemented: the resolution code (incidents, requests and problems; a change's outcome is its
@@ -22,32 +38,47 @@ export interface ResolveInput {
  * path (`POST /tickets/:id/resolve` takes them; relaxed, a comment stands in on the status path alone). The submit stays
  * disabled with the "Missing: …" line until the dialog has what the move needs, and the line also names what the
  * ticket itself still lacks (a classification, an engineer, open tasks) when the dialog was reached from a board drop.
+ *
+ * On a change the dialog is the implementation record (`enforcement.change_implementation_notes_required`): one notes
+ * box (the implementation notes, which are the change's resolution notes) and the actual start and end, no resolution
+ * code and no second box. `outcome` picks Mark implemented or Failed / backed out; the page sends it on the status path.
  */
-export function ResolveDialog({ open, onClose, onSubmit, busy, ticket, settings, onDraftNotes }: { open: boolean; onClose: () => void; onSubmit: (v: ResolveInput) => void; busy: boolean; ticket: TicketDetail; /** The banner's settings (`nextActionSettingsOf`); the record's rules read through them. */ settings: NextActionSettings; /** Grady writes the notes from the work notes (staff with the draft feature). */ onDraftNotes?: () => Promise<{ notes: string; aiGenerated: boolean }> }) {
+export function ResolveDialog({ open, onClose, onSubmit, busy, ticket, settings, onDraftNotes, outcome = 'implemented' }: { open: boolean; onClose: () => void; onSubmit: (v: ResolveInput) => void; busy: boolean; ticket: TicketDetail; /** The banner's settings (`nextActionSettingsOf`); the record's rules read through them. */ settings: NextActionSettings; /** Grady writes the notes from the work notes (staff with the draft feature). */ onDraftNotes?: () => Promise<{ notes: string; aiGenerated: boolean }>; /** A change's ending (ignored on the other types). */ outcome?: ChangeOutcome }) {
   const { options } = useLookups();
   const enf = useEnforcement();
   const codes = options('resolution_code');
   const codeRule = enf['enforcement.resolution_code_required'];
-  const asksCode = ticket.type !== 'change';
+  const isChange = ticket.type === 'change';
+  const asksCode = !isChange;
+  const failed = isChange && outcome === 'failed';
+  const timesRule = isChange && enf['enforcement.change_implementation_notes_required'];
   const [code, setCode] = useState('');
   const [notes, setNotes] = useState('');
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [drafted, setDrafted] = useState<boolean | null>(null);
   useEffect(() => {
     if (open) {
       setCode(codeRule ? '' : codes.find((c) => c.isDefault)?.id ?? '');
-      setNotes(ticket.resolutionNotes ?? '');
+      setNotes((isChange ? ticket.change?.implementationNotes : null) ?? ticket.resolutionNotes ?? '');
+      // The actual times: what the record holds; else the end is now (the work is being signed off) and the start is the planned start when it has passed, otherwise typed by the engineer.
+      const planned = ticket.change?.scheduledStart && new Date(ticket.change.scheduledStart).getTime() <= Date.now() ? ticket.change.scheduledStart : null;
+      setStart(toLocal(ticket.change?.actualStart ?? planned));
+      setEnd(ticket.change?.actualEnd ? toLocal(ticket.change.actualEnd) : nowLocal());
       setDrafted(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   // The move's requirements as the menu and the banner compute them: the blocking ones (the ticket must carry them first) and the engineer rule the dialog meets itself.
-  const target = statusFor(ticket.statuses, RESOLVE_KEY[ticket.type], 'resolved');
+  const target = failed ? statusFor(ticket.statuses, 'failed', 'resolved') : statusFor(ticket.statuses, RESOLVE_KEY[ticket.type], 'resolved');
   const requirements = target ? stateRequirements(ticket, target, settings) : [];
   const selfAssign = requirements.some((r) => r.selfAssign);
   const missing = [
     ...(asksCode && codeRule && !code ? ['a resolution code'] : []),
-    ...(!notes.trim() ? ['resolution notes'] : []),
+    ...(!notes.trim() ? [isChange ? 'implementation notes' : 'resolution notes'] : []),
+    ...(timesRule && !start ? ['the actual start'] : []),
+    ...(timesRule && !end ? ['the actual end'] : []),
     ...requirements.filter((r) => r.blocking).map((r) => r.label),
   ];
   const draft = async () => {
@@ -63,30 +94,55 @@ export function ResolveDialog({ open, onClose, onSubmit, busy, ticket, settings,
       setDrafting(false);
     }
   };
-  const verb = ticket.type === 'request' ? 'Fulfil' : ticket.type === 'change' ? 'Mark implemented' : 'Resolve';
-  const submitLabel = selfAssign ? `Assign to me and ${verb === 'Mark implemented' ? 'mark implemented' : verb.toLowerCase()}` : verb;
+  const verb = ticket.type === 'request' ? 'Fulfil' : failed ? 'Record the failure' : isChange ? 'Mark implemented' : 'Resolve';
+  const submitLabel = selfAssign ? `Assign to me and ${verb === 'Mark implemented' ? 'mark implemented' : verb === 'Record the failure' ? 'record the failure' : verb.toLowerCase()}` : verb;
+  const title = failed ? `${ticket.number} failed or was backed out` : `${verb} ${ticket.number}`;
+  const submit = () => onSubmit({
+    resolutionCodeId: code || null,
+    resolutionNotes: notes.trim(),
+    ...(selfAssign ? { assignToMe: true } : {}),
+    ...(isChange ? { implementationNotes: notes.trim(), actualStart: toIso(start), actualEnd: toIso(end) } : {}),
+  });
+  const draftButton = onDraftNotes && <Button size="sm" variant="ghost" className="h-6 px-1.5" icon={<Sparkles className="h-3 w-3" />} loading={drafting} onClick={() => void draft()}>Write with Grady</Button>;
+  const draftHint = drafted === null ? null : drafted ? 'Drafted by Grady from the work notes. Check it before resolving.' : 'Assembled from the work notes (the AI provider is not configured). Check it before resolving.';
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={`${verb} ${ticket.number}`}
+      title={title}
       footer={
         <>
           <MissingLine items={missing} className="flex-1 min-w-0" testId="resolve-missing" />
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => onSubmit({ resolutionCodeId: code || null, resolutionNotes: notes.trim(), ...(selfAssign ? { assignToMe: true } : {}) })} disabled={missing.length > 0} loading={busy} data-testid="resolve-submit">{submitLabel}</Button>
+          <Button variant={failed ? 'danger' : 'primary'} onClick={submit} disabled={missing.length > 0} loading={busy} data-testid="resolve-submit">{submitLabel}</Button>
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3" data-testid={isChange ? 'implementation-record' : undefined}>
         {asksCode && (
           <Field label="Resolution code" rule="enforcement.resolution_code_required" hint={codes.length ? undefined : NO_CODES('Resolution codes')}>
             <Select value={code} onChange={(e) => setCode(e.target.value)} placeholder={codeRule ? 'Pick a code…' : '—'} options={codes.map((c) => ({ value: c.id, label: c.label }))} data-testid="resolve-code" />
           </Field>
         )}
-        <Field label={<span className="inline-flex items-center gap-2">Resolution notes{onDraftNotes && <Button size="sm" variant="ghost" className="h-6 px-1.5" icon={<Sparkles className="h-3 w-3" />} loading={drafting} onClick={() => void draft()}>Write with Grady</Button>}</span>} rule="enforcement.resolution_notes_required" required /* ui-lint: schema-required (POST /resolve takes the notes; relaxed, a comment stands in on the status path alone) */ hint={drafted === null ? 'Visible to the customer and included in the resolution email.' : drafted ? 'Drafted by Grady from the work notes. Check it before resolving.' : 'Assembled from the work notes (the AI provider is not configured). Check it before resolving.'}>
-          <Textarea autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-[110px]" placeholder="What was done to resolve the issue" />
-        </Field>
+        {isChange ? (
+          <>
+            <Field label={<span className="inline-flex items-center gap-2">{failed ? 'What happened' : 'Implementation notes'}{draftButton}</span>} rule="enforcement.change_implementation_notes_required" required /* ui-lint: schema-required (the notes are the change's resolution notes: the move needs them under either rule) */ hint={draftHint ?? (failed ? 'What failed or why the change was backed out; written to the change record as its implementation notes and told to the customer.' : 'What was done, as it was done; written to the change record and told to the customer.')}>
+              <Textarea autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-[110px]" placeholder={failed ? 'What went wrong and what was backed out' : 'What was changed, checked and handed over'} data-testid="implementation-notes" />
+            </Field>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Actual start" rule="enforcement.change_implementation_notes_required" hint={start && !ticket.change?.actualStart ? 'From the planned start; correct it if the work began at another time.' : 'When the work began.'}>
+                <Input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} data-testid="actual-start" />
+              </Field>
+              <Field label="Actual end" rule="enforcement.change_implementation_notes_required">
+                <Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} data-testid="actual-end" />
+              </Field>
+            </div>
+          </>
+        ) : (
+          <Field label={<span className="inline-flex items-center gap-2">Resolution notes{draftButton}</span>} rule="enforcement.resolution_notes_required" required /* ui-lint: schema-required (POST /resolve takes the notes; relaxed, a comment stands in on the status path alone) */ hint={draftHint ?? 'Visible to the customer and included in the resolution email.'}>
+            <Textarea autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-[110px]" placeholder="What was done to resolve the issue" />
+          </Field>
+        )}
       </div>
     </Dialog>
   );

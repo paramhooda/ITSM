@@ -157,8 +157,8 @@ export default async function routes(app: FastifyInstance) {
   r.get('/tickets/:id/approvals', { preHandler: read, schema: { tags: ['approvals'], params: idParam } }, h((ctx, req) => approvals.listForTicket(ctx, (req.params as { id: string }).id)));
   r.post('/tickets/:id/approvals/:approvalId/decide', { preHandler: app.auth('requests:approve', 'changes:approve', 'portal:approve'), schema: { tags: ['approvals'], params: subParam('approvalId'), body: S.decideSchema } }, h((ctx, req) => {
     const p = req.params as { id: string; approvalId: string };
-    const b = req.body as { decision: 'approved' | 'rejected'; comment?: string | null };
-    return approvals.decide(ctx, p.id, p.approvalId, b.decision, b.comment);
+    const b = req.body as { decision: 'approved' | 'rejected'; comment?: string | null; onBehalf?: boolean };
+    return approvals.decide(ctx, p.id, p.approvalId, b.decision, b.comment, { onBehalf: b.onBehalf });
   }));
   r.post('/tickets/:id/request-approval', { preHandler: app.auth('changes:manage', 'tickets:update'), schema: { tags: ['approvals'], params: idParam, body: S.requestApprovalSchema } }, h((ctx, req) => approvals.requestApproval(ctx, (req.params as { id: string }).id, req.body as S.RequestApprovalInput)));
   r.post('/tickets/:id/approvals/withdraw', { preHandler: app.auth('changes:manage', 'tickets:update'), schema: { tags: ['approvals'], params: idParam, body: S.withdrawApprovalSchema } }, h((ctx, req) => approvals.withdraw(ctx, (req.params as { id: string }).id, (req.body as { reason?: string | null }).reason)));

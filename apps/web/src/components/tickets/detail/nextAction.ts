@@ -54,7 +54,9 @@ export type ActionKey =
   | 'classify'
   | 'link-items'
   | 'create-ci'
-  | 'open-tasks';
+  | 'open-tasks'
+  // The change plan (plans, window, CAB, review) and the problem analysis (root cause, workaround, fix): the folded section that holds the fields.
+  | 'open-plan';
 
 export interface Action {
   key: ActionKey;
@@ -107,7 +109,7 @@ export interface NextAction {
   chips: AttentionItem[];
   /** What the primary move still needs on the ticket itself ("Missing: …"): the blocking requirements' labels, in the rules' order. */
   blockers: string[];
-  /** One link per blocking requirement that has a one-click remedy (Assign…, Classify…, Link asset…, Create CI…, Tasks, Request approval…), rendered after the reason line. */
+  /** One link per blocking requirement that has a one-click remedy (Assign…, Classify…, Link asset…, Create CI…, Tasks, Request approval…, Change plan, Problem analysis), rendered after the reason line. */
   remedies: Action[];
   /** The composer opens on Work note unless the next action is a reply (Nudge, Reply, a low rating). */
   composer: ComposerMode;
@@ -181,19 +183,35 @@ export interface StateRequirement {
 
 /**
  * The per-state rules the web greys a move for, in the shared table's order (`STATE_RULES` in `@itsm/shared`; `nextAction.test.ts`
- * pins the two lists equal). Written as string literals so `enforcement-marks.test.ts` finds each shipped key's mark here.
+ * pins the two lists equal): the lifecycle rows of commit 4 and the change and problem rows of commit 5 (plans, a window and
+ * approval before Scheduled and Implementing, the CAB before Implementing, the implementation record to mark implemented, the
+ * review before Closed, the root cause before Root Cause Identified and Known Error, the workaround before Known Error, the
+ * fix before a problem is resolved). Written as string literals so `enforcement-marks.test.ts` finds each shipped key's mark here.
  */
 export const STATE_RULES: readonly EnforcementKey[] = [
   'enforcement.team_before_work',
   'enforcement.resolution_code_required',
   'enforcement.resolution_notes_required',
+  'enforcement.change_implementation_notes_required',
   'enforcement.close_code_required',
   'enforcement.classification_before_resolve',
   'enforcement.ci_before_resolve',
   'enforcement.assignee_before_resolve',
+  'enforcement.problem_fix_before_resolve',
   'enforcement.open_tasks_block_resolve',
+  'enforcement.change_pir_required',
+  'enforcement.change_plans_required',
+  'enforcement.change_window_before_scheduled',
   'enforcement.change_approval_before_scheduled',
+  'enforcement.change_cab_before_implementing',
+  'enforcement.problem_root_cause_required',
+  'enforcement.problem_workaround_required',
 ];
+
+/** The rules met on the change record itself (the plan section): the remedy opens it. */
+const CHANGE_RECORD_RULES: readonly (EnforcementKey | undefined)[] = ['enforcement.change_plans_required', 'enforcement.change_window_before_scheduled', 'enforcement.change_cab_before_implementing', 'enforcement.change_pir_required'];
+/** The rules met on the problem record (the analysis section): the remedy opens it. */
+const PROBLEM_RECORD_RULES: readonly (EnforcementKey | undefined)[] = ['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required', 'enforcement.problem_fix_before_resolve'];
 
 /** The working status key per type (the API's `REOPEN_KEY`): where Start work, Resume and Reply-and-resume go. */
 export const WORKING_KEY: Record<TicketType, string> = { incident: 'in_progress', request: 'in_fulfilment', problem: 'under_investigation', change: 'implementing' };
@@ -207,7 +225,7 @@ const WAIT_BY_KEY: Record<string, WaitingOn> = { pending_customer: 'customer', p
 const reasonRequired = (s: LifecycleSettings, waitingOn: WaitingOn | null) => s.pendingReasonRequired === 'always' || (s.pendingReasonRequired === 'customer' && waitingOn === 'customer');
 
 /** The slice of the detail payload the per-state rules read. */
-export type StateTicket = Pick<TicketDetail, 'type' | 'status' | 'pending' | 'assignedTeamId' | 'assigneeId' | 'categoryId' | 'categoryIsArea' | 'subcategoryId' | 'priority' | 'primaryCiId' | 'primaryAssetId' | 'cis' | 'assets' | 'customerHasRegister' | 'tasks' | 'approvalStatus' | 'change' | 'resolutionNotes' | 'resolutionCode' | 'closureCode' | 'permissions'>;
+export type StateTicket = Pick<TicketDetail, 'type' | 'status' | 'pending' | 'assignedTeamId' | 'assigneeId' | 'categoryId' | 'categoryIsArea' | 'subcategoryId' | 'priority' | 'primaryCiId' | 'primaryAssetId' | 'cis' | 'assets' | 'customerHasRegister' | 'tasks' | 'approvalStatus' | 'change' | 'problem' | 'resolutionNotes' | 'resolutionCode' | 'closureCode' | 'permissions'>;
 
 /**
  * The ticket as the shared per-state rules read it, from the detail payload (the API builds the same view from the row and
@@ -236,6 +254,25 @@ export function stateViewOf(t: StateTicket): TicketStateView {
     resolutionNotes: t.resolutionNotes,
     implementationNotes: t.change?.implementationNotes ?? null,
     closureCodeId: t.closureCode?.id ?? null,
+    // The change record (the CAB's decision is the current meeting's item, which the detail embeds) and the problem record, for the rows of commit 5.
+    changeTemplateId: t.change?.templateId ?? null,
+    riskLevel: t.change?.riskLevel ?? null,
+    implementationPlan: t.change?.implementationPlan ?? null,
+    testPlan: t.change?.testPlan ?? null,
+    backoutPlan: t.change?.backoutPlan ?? null,
+    communicationPlan: t.change?.communicationPlan ?? null,
+    scheduledStart: t.change?.scheduledStart ?? null,
+    scheduledEnd: t.change?.scheduledEnd ?? null,
+    cabMeetingId: t.change?.cabMeetingId ?? t.change?.cabMeeting?.id ?? null,
+    cabDecision: t.change?.cabMeeting?.decision ?? null,
+    actualStart: t.change?.actualStart ?? null,
+    actualEnd: t.change?.actualEnd ?? null,
+    pirOutcome: t.change?.pirOutcome ?? null,
+    pirNotes: t.change?.pirNotes ?? null,
+    rootCause: t.problem?.rootCause ?? null,
+    workaround: t.problem?.workaround ?? null,
+    permanentFix: t.problem?.permanentFix ?? null,
+    fixChangeId: t.problem?.fixChangeId ?? null,
   };
 }
 
@@ -257,6 +294,8 @@ export function stateRequirements(ticket: StateTicket, target: Pick<OptionLabel,
   const canAssign = !viewer.isCustomer && ticket.permissions.assign;
   const missing = stateMissing(settings.enforcement, stateViewOf(ticket), { fromCategory: from as StatusCategory, toCategory: (target.category ?? null) as StatusCategory | null, toKey: target.key }, {}, { isCustomer: viewer.isCustomer });
   for (const m of missing) {
+    // On a change the implementation notes are the resolution notes (the registry's own words): when rule 21 already asks for them, rule 3 would ask for the same text twice.
+    if (m.rule === 'enforcement.resolution_notes_required' && ticket.type === 'change' && missing.some((x) => x.rule === 'enforcement.change_implementation_notes_required' && x.fields.includes('implementationNotes'))) continue;
     const selfAssign = m.rule === 'enforcement.assignee_before_resolve' && canAssign;
     out.push({ key: m.rule, rule: m.rule, label: requirementLabel(m.labels, m.count), blocking: !m.dialog && !selfAssign, ...(m.count !== undefined ? { count: m.count } : {}), ...(selfAssign ? { selfAssign: true } : {}) });
   }
@@ -412,6 +451,9 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
       else if (r.rule === 'enforcement.assignee_before_resolve') out.push(...list(act('assign-me', 'Assign to me', !viewer.isCustomer && p.assign)));
       else if (r.rule === 'enforcement.open_tasks_block_resolve') out.push(...list(act('open-tasks', 'Tasks', !viewer.isCustomer)));
       else if (r.rule === 'enforcement.change_approval_before_scheduled') out.push(...list(act('request-approval', 'Request approval…', canAskApproval)));
+      // The change record holds the plans, the window, the CAB row and the review; the problem record the root cause, the workaround and the fix: one link to the folded section, once.
+      else if (CHANGE_RECORD_RULES.includes(r.rule) && !out.some((a) => a.key === 'open-plan')) out.push(...list(act('open-plan', 'Change plan', !viewer.isCustomer && !!on['open-plan'])));
+      else if (PROBLEM_RECORD_RULES.includes(r.rule) && !out.some((a) => a.key === 'open-plan')) out.push(...list(act('open-plan', 'Problem analysis', !viewer.isCustomer && !!on['open-plan'])));
     }
     return out;
   };

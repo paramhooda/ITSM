@@ -4,10 +4,11 @@ import { Panel } from '../Panel';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { GitBranch, Save, Gavel, CheckCircle2 } from 'lucide-react';
-import { Button, Field, Textarea, Select, Input, Badge } from '@/components/ui';
-import { useLookups } from '@/hooks/useLookups';
+import { changeApprovalMissing, isStandardChange, type EnforcementKey } from '@itsm/shared';
+import { Button, Field, Textarea, Select, Input, Badge, MissingLine } from '@/components/ui';
+import { useEnforcement, useLookups } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
-import { fmtDateTime, titleCase } from '@/lib/format';
+import { fmtDateTime, titleCase, toLocalInput, fromLocalInput } from '@/lib/format';
 import { CAB_DECISION_COLORS } from '@/lib/statusColors';
 import { changesApi } from '@/components/changes/api';
 import { ConflictList } from '@/components/changes/ChangeRiskCard';
@@ -15,31 +16,43 @@ import { CabPickerDialog } from '@/components/changes/CabPickerDialog';
 import { ticketsApi } from '../api';
 import type { ChangeDetails } from '../types';
 
-const toLocal = (v: string | null | undefined) => (v ? new Date(v).toISOString().slice(0, 16) : '');
-const toIso = (v: string) => (v ? new Date(v).toISOString() : null);
+// The planned window is typed in the viewer's own time zone (datetime-local carries no offset).
+const toLocal = (v: string | null | undefined) => toLocalInput(v);
+const toIso = fromLocalInput;
 
-const TEXT_FIELDS: { key: keyof ChangeDetails; label: string; wide?: boolean; group: 'assessment' | 'plans' | 'review' }[] = [
-  { key: 'justification', label: 'Justification', wide: true, group: 'assessment' },
-  { key: 'riskAssessment', label: 'Risk assessment', group: 'assessment' },
-  { key: 'impactAssessment', label: 'Impact assessment', group: 'assessment' },
-  { key: 'implementationPlan', label: 'Implementation plan', group: 'plans' },
-  { key: 'testPlan', label: 'Test plan', group: 'plans' },
-  { key: 'backoutPlan', label: 'Backout plan', group: 'plans' },
-  { key: 'communicationPlan', label: 'Communication plan', group: 'plans' },
+/**
+ * The texts of the record by group, each with the `enforcement.*` list rule whose value marks it: the assessment texts
+ * (14, before approval is requested), the plans (15, before approval and before Scheduled) and the review (22, before
+ * Closed; the implementation notes are written by Mark implemented under 21 and shown here).
+ */
+const TEXT_FIELDS: { key: keyof ChangeDetails; label: string; wide?: boolean; group: 'assessment' | 'plans' | 'review'; rule?: EnforcementKey }[] = [
+  { key: 'justification', label: 'Justification', wide: true, group: 'assessment', rule: 'enforcement.change_assessment_required' },
+  { key: 'riskAssessment', label: 'Risk assessment', group: 'assessment', rule: 'enforcement.change_assessment_required' },
+  { key: 'impactAssessment', label: 'Impact assessment', group: 'assessment', rule: 'enforcement.change_assessment_required' },
+  { key: 'implementationPlan', label: 'Implementation plan', group: 'plans', rule: 'enforcement.change_plans_required' },
+  { key: 'testPlan', label: 'Test plan', group: 'plans', rule: 'enforcement.change_plans_required' },
+  { key: 'backoutPlan', label: 'Backout plan', group: 'plans', rule: 'enforcement.change_plans_required' },
+  { key: 'communicationPlan', label: 'Communication plan', group: 'plans', rule: 'enforcement.change_plans_required' },
   { key: 'cabNotes', label: 'CAB notes', wide: true, group: 'review' },
   { key: 'implementationNotes', label: 'Implementation notes', wide: true, group: 'review' },
-  { key: 'pirNotes', label: 'Post-implementation review', wide: true, group: 'review' },
+  { key: 'pirNotes', label: 'Post-implementation review', wide: true, group: 'review', rule: 'enforcement.change_pir_required' },
 ];
 
 /**
  * The change record: type, risk, window, plans and review notes. While the window or the type is
  * edited the clashes are previewed before Save (the API refuses a window inside a blackout when
  * the blocking setting is on); the CAB row says which meeting the change is on, or offers one.
+ * The marks follow the Enforcement group: the assessment texts and the plans the list rules name
+ * (`change_assessment_required`, `change_plans_required`), the window (`change_window_before_scheduled`),
+ * the review outcome and notes when the review rule holds this change (`change_pir_required`: all, or
+ * high_risk on a high-risk change; a standard change is exempt). Each group heading says which move
+ * needs it, so the fields read as gates rather than paperwork.
  */
 export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerId, ciIds = [], primaryCiId = null }: { ticketId: string; ticketNumber?: string; details: ChangeDetails | null; canEdit: boolean; customerId?: string; ciIds?: string[]; primaryCiId?: string | null }) {
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
-  const { options } = useLookups();
+  const { options, lookups } = useLookups();
+  const enf = useEnforcement();
   const [f, setF] = useState<Partial<ChangeDetails>>(details ?? {});
   const [dirty, setDirty] = useState(false);
   const [picker, setPicker] = useState(false);
@@ -52,6 +65,13 @@ export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerI
   const preview = useQuery({ queryKey: ['changes', 'preview', ticketId, previewBody], queryFn: () => changesApi.previewConflicts(previewBody!), enabled: !!previewBody, staleTime: 10_000 });
   const cab = details?.cabMeeting && details.cabMeeting.status !== 'cancelled' ? details.cabMeeting : null;
   const canTable = can('changes:cab') && (!cab || (cab.status === 'closed' && cab.decision !== 'approved'));
+  // The CAB takes a change only as ready as an approval request needs it (the API's `assertCabReady`): the assessment texts
+  // and the plans (`changeApprovalMissing`, the same labels as the Request approval dialog) and the risk level while
+  // `changes.require_assessment_for_approval` is on. Read over the saved record, which is what the API reads.
+  const tableMissing = [
+    ...changeApprovalMissing(enf, details).flatMap((m) => m.labels),
+    ...(lookups?.settings['changes.require_assessment_for_approval'] !== false && !details?.riskLevel ? ['an assessed risk level'] : []),
+  ];
   useEffect(() => {
     setF(details ?? {});
     setDirty(false);
@@ -75,15 +95,31 @@ export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerI
     },
     onError: (e: Error) => toast.error(e.message),
   });
-  const text = (key: keyof ChangeDetails, label: string, wide?: boolean) => (
-    <Field key={key} label={label} className={wide ? 'sm:col-span-2' : undefined}>
-      {canEdit ? <Textarea value={(f[key] as string) ?? ''} onChange={(e) => set(key, e.target.value)} className="min-h-[64px]" /> : <div className="text-[13px] whitespace-pre-wrap">{(f[key] as string) || <span className="text-subtle">—</span>}</div>}
+  // Which marks this change carries: the list rules name the texts; the review rule bites by its value and the risk level, never on a standard change.
+  const standard = isStandardChange({ type: 'change', changeType: f.changeType ?? details?.changeType ?? 'normal', changeTemplateId: details?.templateId ?? null });
+  const pirValue = enf['enforcement.change_pir_required'];
+  const pirRequired = !standard && (pirValue === 'all' || (pirValue === 'high_risk' && details?.riskLevel === 'high'));
+  const requiredBy = (rule: EnforcementKey | undefined, key: keyof ChangeDetails): boolean | undefined => {
+    if (rule === 'enforcement.change_assessment_required') return (enf[rule] as readonly string[]).includes(key);
+    if (rule === 'enforcement.change_plans_required') return (enf[rule] as readonly string[]).includes(key);
+    if (rule === 'enforcement.change_pir_required') return pirRequired;
+    return undefined;
+  };
+  const text = (t: (typeof TEXT_FIELDS)[number]) => (
+    <Field key={t.key} label={t.label} rule={t.rule} required={t.rule ? requiredBy(t.rule, t.key) : undefined} className={t.wide ? 'sm:col-span-2' : undefined}>
+      {canEdit ? <Textarea value={(f[t.key] as string) ?? ''} onChange={(e) => set(t.key, e.target.value)} className="min-h-[64px]" data-testid={`change-${t.key}`} /> : <div className="text-[13px] whitespace-pre-wrap">{(f[t.key] as string) || <span className="text-subtle">—</span>}</div>}
     </Field>
   );
-  const dt = (key: 'scheduledStart' | 'scheduledEnd' | 'actualStart' | 'actualEnd', label: string) => (
-    <Field key={key} label={label}>
-      {canEdit ? <Input type="datetime-local" value={toLocal(f[key])} onChange={(e) => set(key, toIso(e.target.value))} /> : <div className="text-[13px]">{f[key] ? new Date(f[key]!).toLocaleString() : '—'}</div>}
+  const dt = (key: 'scheduledStart' | 'scheduledEnd' | 'actualStart' | 'actualEnd', label: string, rule?: EnforcementKey) => (
+    <Field key={key} label={label} rule={rule}>
+      {canEdit ? <Input type="datetime-local" value={toLocal(f[key])} onChange={(e) => set(key, toIso(e.target.value))} data-testid={`change-${key}`} /> : <div className="text-[13px]">{f[key] ? new Date(f[key]!).toLocaleString() : '—'}</div>}
     </Field>
+  );
+  const heading = (title: string, when: string) => (
+    <div className="sm:col-span-2 flex flex-wrap items-baseline gap-x-2 pt-1">
+      <span className="text-[11.5px] uppercase tracking-wide text-subtle font-medium">{title}</span>
+      <span className="text-[12px] text-muted">{when}</span>
+    </div>
   );
   return (
     <Panel
@@ -97,8 +133,8 @@ export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerI
         <Field label="Risk">
           <Select value={f.riskId ?? ''} disabled={!canEdit} onChange={(e) => set('riskId', e.target.value || null)} placeholder="—" options={options('change_risk').map((o) => ({ value: o.id, label: o.label }))} />
         </Field>
-        {dt('scheduledStart', 'Scheduled start')}
-        {dt('scheduledEnd', 'Scheduled end')}
+        {dt('scheduledStart', 'Planned start', 'enforcement.change_window_before_scheduled')}
+        {dt('scheduledEnd', 'Planned end', 'enforcement.change_window_before_scheduled')}
         {previewBody && (
           <div className="sm:col-span-2" data-testid="window-preview">
             {preview.isFetching && !preview.data ? (
@@ -115,8 +151,8 @@ export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerI
         <Field label="Expected downtime (minutes)">
           {canEdit ? <Input type="number" min={0} value={f.downtimeExpectedMinutes ?? ''} onChange={(e) => set('downtimeExpectedMinutes', e.target.value === '' ? null : Number(e.target.value))} /> : <div className="text-[13px]">{f.downtimeExpectedMinutes ?? '—'}</div>}
         </Field>
-        <Field label="PIR outcome">
-          <Select value={f.pirOutcome ?? ''} disabled={!canEdit} onChange={(e) => set('pirOutcome', e.target.value || null)} placeholder="—" options={[{ value: 'successful', label: 'Successful' }, { value: 'successful_with_issues', label: 'Successful with issues' }, { value: 'failed', label: 'Failed' }, { value: 'backed_out', label: 'Backed out' }]} />
+        <Field label="Review outcome" rule="enforcement.change_pir_required" required={pirRequired} hint={pirRequired ? 'Needed before the change is closed.' : standard ? 'A standard change closes without a review.' : undefined}>
+          <Select value={f.pirOutcome ?? ''} disabled={!canEdit} onChange={(e) => set('pirOutcome', e.target.value || null)} placeholder="—" options={[{ value: 'successful', label: 'Successful' }, { value: 'successful_with_issues', label: 'Successful with issues' }, { value: 'failed', label: 'Failed' }, { value: 'backed_out', label: 'Backed out' }]} data-testid="change-pirOutcome" />
         </Field>
         {save.isError && <div className="sm:col-span-2 text-[12.5px] text-red-700" role="alert" data-testid="change-save-error">{(save.error as Error).message}</div>}
         <div className="sm:col-span-2 flex flex-wrap items-center gap-2 rounded-md border border-default bg-surface-2 px-3 py-2 text-[12.5px]" data-testid="change-cab-row">
@@ -132,14 +168,19 @@ export function ChangeForm({ ticketId, ticketNumber, details, canEdit, customerI
           ) : (
             <span className="text-muted">Not on a CAB agenda</span>
           )}
-          {canTable && <Button size="sm" variant="outline" className="ml-auto" onClick={() => setPicker(true)}>Add to a CAB meeting…</Button>}
+          {canTable && (
+            <span className="ml-auto flex flex-col items-end gap-1">
+              <Button size="sm" variant="outline" onClick={() => setPicker(true)} disabled={tableMissing.length > 0} data-testid="change-cab-add">Add to a CAB meeting…</Button>
+              <MissingLine items={tableMissing} testId="change-cab-missing" />
+            </span>
+          )}
         </div>
-        <div className="sm:col-span-2 text-[11.5px] uppercase tracking-wide text-subtle font-medium pt-1">Assessment</div>
-        {TEXT_FIELDS.filter((t) => t.group === 'assessment').map((t) => text(t.key, t.label, t.wide))}
-        <div className="sm:col-span-2 text-[11.5px] uppercase tracking-wide text-subtle font-medium pt-1">Plans</div>
-        {TEXT_FIELDS.filter((t) => t.group === 'plans').map((t) => text(t.key, t.label, t.wide))}
-        <div className="sm:col-span-2 text-[11.5px] uppercase tracking-wide text-subtle font-medium pt-1">Review</div>
-        {TEXT_FIELDS.filter((t) => t.group === 'review').map((t) => text(t.key, t.label, t.wide))}
+        {heading('Assessment', 'before approval is requested')}
+        {TEXT_FIELDS.filter((t) => t.group === 'assessment').map(text)}
+        {heading('Plans', 'before approval is requested and before the change is scheduled')}
+        {TEXT_FIELDS.filter((t) => t.group === 'plans').map(text)}
+        {heading('Review', pirRequired ? 'the implementation notes are written by Mark implemented; the review before the change is closed' : 'the implementation notes are written by Mark implemented')}
+        {TEXT_FIELDS.filter((t) => t.group === 'review').map(text)}
       </div>
       <CabPickerDialog open={picker} onClose={() => setPicker(false)} ticketId={ticketId} ticketNumber={ticketNumber} />
     </Panel>

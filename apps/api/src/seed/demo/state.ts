@@ -193,6 +193,8 @@ export interface DemoState {
   articles: Map<string, string>;
   /** Integration ids by key. */
   integrations: Map<string, string>;
+  /** The CAB meetings the ticket phase held for high-risk changes before they started, by day; the change phase closes and backdates them. */
+  cabHeld: Map<string, { id: string; at: Date }>;
 }
 
 export const SEED_REQUEST_ID = 'demo-seed';

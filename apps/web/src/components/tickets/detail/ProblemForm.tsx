@@ -4,7 +4,9 @@ import { Panel } from '../Panel';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Microscope, Save, Globe, Send, Bug } from 'lucide-react';
-import { Button, Field, Textarea, Checkbox, Badge, Select } from '@/components/ui';
+import { knownErrorFlagMissing, type EnforcementKey } from '@itsm/shared';
+import { Button, Field, MissingLine, Textarea, Checkbox, Badge, Select } from '@/components/ui';
+import { useEnforcement } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { aiApi, aiQk } from '@/components/ai/api';
 import { kedbApi, kedbKeys, KE_STATUS_OPTIONS } from '@/components/known-errors/api';
@@ -15,18 +17,23 @@ import { ticketsApi } from '../api';
 import type { ProblemDetails } from '../types';
 import { fmtDate } from '@/lib/format';
 
-const FIELDS: { key: keyof ProblemDetails; label: string; wide?: boolean }[] = [
+/** The record's texts; the three the Enforcement group gates carry their rule (the root cause and the workaround before the known-error flag, the fix before Resolved). */
+const FIELDS: { key: keyof ProblemDetails; label: string; wide?: boolean; rule?: EnforcementKey; hint?: string }[] = [
   { key: 'symptoms', label: 'Symptoms', wide: true },
   { key: 'impactSummary', label: 'Impact summary', wide: true },
   { key: 'investigation', label: 'Investigation', wide: true },
-  { key: 'rootCause', label: 'Root cause' },
-  { key: 'workaround', label: 'Workaround' },
-  { key: 'permanentFix', label: 'Permanent fix', wide: true },
+  { key: 'rootCause', label: 'Root cause', rule: 'enforcement.problem_root_cause_required', hint: 'Before Root Cause Identified and before the known-error flag.' },
+  { key: 'workaround', label: 'Workaround', rule: 'enforcement.problem_workaround_required', hint: 'Before the known-error flag; what incidents matched to this problem are told.' },
+  { key: 'permanentFix', label: 'Permanent fix', wide: true, rule: 'enforcement.problem_fix_before_resolve', hint: 'Before the problem is resolved; a linked fix change counts instead.' },
 ];
 
 /**
  * Problem analysis: the problem record fields, the known-error flag and, once flagged, the known error
  * database fields (lifecycle status, the permanent-fix change, the customer-facing wording) and publication.
+ * The marks follow the Enforcement group: the root cause and the workaround are marked once the known-error
+ * flag is ticked (`problem_root_cause_required`, `problem_workaround_required`; `knownErrorFlagMissing`, the same
+ * check `updateProblemDetails` runs), the checkbox itself is disabled with the reason while they are blank, and
+ * the permanent fix is marked for Resolved (`problem_fix_before_resolve`; a linked fix change counts).
  */
 export function ProblemForm({ ticketId, ticketNumber, ticketTitle, customerId, customerName, details, canEdit, canPublish }: { ticketId: string; ticketNumber?: string; ticketTitle?: string; customerId: string; customerName?: string | null; details: ProblemDetails | null; canEdit: boolean; canPublish?: boolean }) {
   const qc = useQueryClient();
@@ -36,7 +43,15 @@ export function ProblemForm({ ticketId, ticketNumber, ticketTitle, customerId, c
   const [fixDirty, setFixDirty] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const enf = useEnforcement();
   const flagged = !!details?.isKnownError;
+  // What the known-error flag still lacks (the root cause, the workaround): the checkbox is disabled with the reason until the texts are typed, and a ticked flag marks them.
+  const flagMissing = knownErrorFlagMissing(enf, { rootCause: f.rootCause ?? null, workaround: f.workaround ?? null });
+  const flagLabels = flagMissing.flatMap((m) => m.labels);
+  const flagHeld = !flagged && !f.isKnownError && flagMissing.length > 0;
+  const saveMissing = f.isKnownError ? flagLabels : [];
+  // A linked fix change stands for the permanent fix text (the rule names either).
+  const fixLinked = !!fixChange || !!details?.fixChangeId;
   // The known error entry (fix change number, publication) is read from the database once the problem is flagged.
   const ke = useQuery({ queryKey: kedbKeys.detail(ticketId), queryFn: () => kedbApi.get(ticketId), enabled: flagged && (can('kedb:read') || can('problems:manage')), retry: false });
   const aiOn = can('ai:use');
@@ -76,6 +91,11 @@ export function ProblemForm({ ticketId, ticketNumber, ticketTitle, customerId, c
     setF((s) => ({ ...s, [k]: v }));
     setDirty(true);
   };
+  // The mark of each gated text: the root cause and the workaround once the flag is ticked (or already set), the fix unless a fix change is linked.
+  const requiredBy = (rule: EnforcementKey): boolean => {
+    if (rule === 'enforcement.problem_fix_before_resolve') return enf[rule] && !fixLinked;
+    return !!f.isKnownError && !!enf[rule];
+  };
   const published = !!(ke.data?.portalVisible ?? details?.portalVisible);
   // A retired entry never reaches the portal, so there is nothing to publish until it is reopened.
   const publishable = flagged && !!canPublish && (details?.keStatus ?? 'open') !== 'retired';
@@ -90,8 +110,9 @@ export function ProblemForm({ ticketId, ticketNumber, ticketTitle, customerId, c
                 {published ? 'Update portal wording' : 'Publish to portal'}
               </Button>
             )}
+            {canEdit && saveMissing.length > 0 && <MissingLine items={saveMissing} className="hidden sm:block" testId="problem-save-missing" />}
             {canEdit && (
-              <Button size="sm" icon={<Save className="h-3.5 w-3.5" />} onClick={() => save.mutate()} disabled={!dirty && !fixDirty} loading={save.isPending}>
+              <Button size="sm" icon={<Save className="h-3.5 w-3.5" />} onClick={() => save.mutate()} disabled={(!dirty && !fixDirty) || saveMissing.length > 0} loading={save.isPending} data-testid="problem-save">
                 Save
               </Button>
             )}
@@ -100,12 +121,14 @@ export function ProblemForm({ ticketId, ticketNumber, ticketTitle, customerId, c
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {FIELDS.map((fd) => (
-            <Field key={fd.key} label={fd.label} className={fd.wide ? 'sm:col-span-2' : undefined}>
-              {canEdit ? <Textarea value={(f[fd.key] as string) ?? ''} onChange={(e) => set(fd.key, e.target.value)} className="min-h-[64px]" /> : <div className="text-[13px] whitespace-pre-wrap">{(f[fd.key] as string) || <span className="text-subtle">—</span>}</div>}
+            <Field key={fd.key} label={fd.label} rule={fd.rule} required={fd.rule ? requiredBy(fd.rule) : undefined} hint={canEdit ? fd.hint : undefined} className={fd.wide ? 'sm:col-span-2' : undefined}>
+              {canEdit ? <Textarea value={(f[fd.key] as string) ?? ''} onChange={(e) => set(fd.key, e.target.value)} className="min-h-[64px]" data-testid={`problem-${fd.key}`} /> : <div className="text-[13px] whitespace-pre-wrap">{(f[fd.key] as string) || <span className="text-subtle">—</span>}</div>}
             </Field>
           ))}
-          <div className="sm:col-span-2">
-            <Checkbox checked={!!f.isKnownError} disabled={!canEdit} onChange={(e) => set('isKnownError', e.target.checked)} label="Known error (root cause identified, workaround documented)" />
+          <div className="sm:col-span-2 flex flex-col gap-1">
+            <Checkbox checked={!!f.isKnownError} disabled={!canEdit || flagHeld} onChange={(e) => set('isKnownError', e.target.checked)} label="Known error (root cause identified, workaround documented)" data-testid="known-error-flag" />
+            {canEdit && flagHeld && <div className="text-[12px] text-muted pl-6" data-testid="known-error-reason">{`Record ${flagLabels.join(' and ')} first: a known error is one incidents can be matched to and told what to do.`}</div>}
+            {canEdit && saveMissing.length > 0 && <MissingLine items={saveMissing} className="sm:hidden pl-6" />}
           </div>
           {f.isKnownError && (
             <>

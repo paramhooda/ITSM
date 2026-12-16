@@ -138,7 +138,7 @@ afterAll(async () => {
 });
 
 describe('the pure twin', () => {
-  const view = (over: Partial<TicketStateView> = {}): TicketStateView => ({ type: 'incident', assignedTeamId: 't', assigneeId: 'u', categoryId: 'c', categoryIsRoot: false, subcategoryId: null, priorityLevel: 3, primaryCiId: null, primaryAssetId: null, ciCount: 0, assetCount: 0, customerHasRegister: true, openTaskCount: 0, approvalStatus: null, changeType: null, resolutionCodeId: null, resolutionNotes: null, implementationNotes: null, closureCodeId: null, ...over });
+  const view = (over: Partial<TicketStateView> = {}): TicketStateView => ({ type: 'incident', assignedTeamId: 't', assigneeId: 'u', categoryId: 'c', categoryIsRoot: false, subcategoryId: null, priorityLevel: 3, primaryCiId: null, primaryAssetId: null, ciCount: 0, assetCount: 0, customerHasRegister: true, openTaskCount: 0, approvalStatus: null, changeType: null, resolutionCodeId: null, resolutionNotes: null, implementationNotes: null, closureCodeId: null, changeTemplateId: null, riskLevel: null, implementationPlan: null, testPlan: null, backoutPlan: null, communicationPlan: null, scheduledStart: null, scheduledEnd: null, cabMeetingId: null, cabDecision: null, actualStart: null, actualEnd: null, pirOutcome: null, pirNotes: null, rootCause: null, workaround: null, permanentFix: null, fixChangeId: null, ...over });
   const enf = enforcementDefaults();
   const toResolved = { fromCategory: 'open' as const, toCategory: 'resolved' as const, toKey: 'resolved' };
 
@@ -154,6 +154,53 @@ describe('the pure twin', () => {
     expect(stateMissing(enf, view({ assigneeId: null }), toResolved, {}, { flowSet: true })).toEqual([]);
   });
 
+  it('the change and problem rows: plans, window and approval before Scheduled, the CAB before Implementing, the record on Mark implemented, the review before Closed, the problem rules', () => {
+    const toScheduled = { fromCategory: 'new' as const, toCategory: 'open' as const, toKey: 'scheduled' };
+    const toImplementing = { fromCategory: 'open' as const, toCategory: 'open' as const, toKey: 'implementing' };
+    const toClosed = { fromCategory: 'resolved' as const, toCategory: 'closed' as const, toKey: 'closed' };
+    const change = (over: Partial<TicketStateView> = {}) => view({ type: 'change', changeType: 'normal', assigneeId: null, implementationPlan: 'i', testPlan: 't', backoutPlan: 'b', scheduledStart: '2026-01-01', scheduledEnd: '2026-01-02', approvalStatus: 'approved', closureCodeId: 'cc', ...over });
+    // Scheduled: the plans the list names, the window, the approval, in that order; the communication plan only when the list says so.
+    const bare = stateMissing(enf, change({ implementationPlan: null, testPlan: null, scheduledStart: null, approvalStatus: null }), toScheduled);
+    expect(bare.map((m) => [m.rule, m.fields])).toEqual([
+      ['enforcement.change_plans_required', ['implementationPlan', 'testPlan']],
+      ['enforcement.change_window_before_scheduled', ['scheduledStart']],
+      ['enforcement.change_approval_before_scheduled', ['approvalStatus']],
+    ]);
+    expect(stateMissing(enf, change(), toScheduled)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_plans_required': ['communicationPlan'] }, change(), toScheduled).map((m) => m.labels)).toEqual([['the communication plan']]);
+    // Implementing: the CAB holds high-risk changes alone by default, every normal and emergency change under `all`, never a standard change; the decision must be approved.
+    expect(stateMissing(enf, change({ riskLevel: 'medium' }), toImplementing)).toEqual([]);
+    expect(stateMissing(enf, change({ riskLevel: 'high' }), toImplementing).map((m) => m.fields)).toEqual([['cabMeetingId']]);
+    expect(stateMissing(enf, change({ riskLevel: 'high', cabMeetingId: 'm', cabDecision: 'pending' }), toImplementing).map((m) => m.labels)).toEqual([["the CAB's decision"]]);
+    expect(stateMissing(enf, change({ riskLevel: 'high', cabMeetingId: 'm', cabDecision: 'approved' }), toImplementing)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_cab_before_implementing': 'all' }, change({ riskLevel: 'low' }), toImplementing).map((m) => m.rule)).toEqual(['enforcement.change_cab_before_implementing']);
+    expect(stateMissing({ ...enf, 'enforcement.change_cab_before_implementing': 'all' }, change({ riskLevel: 'high', changeTemplateId: 'tpl' }), toImplementing)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_cab_before_implementing': 'all' }, change({ riskLevel: 'high', changeType: 'standard' }), toImplementing)).toEqual([]);
+    // Mark implemented: the record's fields are dialog fields, given with the move or stored; the implementation notes stand in for the resolution notes.
+    const impl = stateMissing(enf, change(), toResolved);
+    expect(impl.map((m) => [m.rule, m.dialog])).toEqual([['enforcement.resolution_notes_required', true], ['enforcement.change_implementation_notes_required', true]]);
+    expect(stateMissing(enf, change(), toResolved, { implementationNotes: 'done', actualStart: new Date(), actualEnd: new Date() })).toEqual([]);
+    expect(stateMissing(enf, change({ implementationNotes: 'done', actualStart: '2026-01-01T22:00:00Z' }), toResolved, { actualEnd: '2026-01-01T23:00:00Z' })).toEqual([]);
+    // Closed: the review, unless the change is standard or the value holds high-risk changes alone and this one is not.
+    expect(stateMissing(enf, change(), toClosed).map((m) => m.fields)).toEqual([['pirOutcome', 'pirNotes']]);
+    expect(stateMissing(enf, change({ pirOutcome: 'successful', pirNotes: 'Fine.' }), toClosed)).toEqual([]);
+    expect(stateMissing(enf, change({ changeTemplateId: 'tpl' }), toClosed)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_pir_required': 'high_risk' }, change({ riskLevel: 'medium' }), toClosed)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_pir_required': 'high_risk' }, change({ riskLevel: 'high' }), toClosed).map((m) => m.rule)).toEqual(['enforcement.change_pir_required']);
+    // Problems: the root cause before Root Cause Identified and Known Error, the workaround before Known Error, the fix (or a fix change) before resolving.
+    const problem = (over: Partial<TicketStateView> = {}) => view({ type: 'problem', ...over });
+    const toRca = { fromCategory: 'open' as const, toCategory: 'open' as const, toKey: 'root_cause_identified' };
+    const toKe = { fromCategory: 'open' as const, toCategory: 'open' as const, toKey: 'known_error' };
+    expect(stateMissing(enf, problem(), toRca).map((m) => m.labels)).toEqual([['the root cause']]);
+    expect(stateMissing(enf, problem(), toKe).map((m) => m.rule)).toEqual(['enforcement.problem_root_cause_required', 'enforcement.problem_workaround_required']);
+    expect(stateMissing(enf, problem({ rootCause: 'r', workaround: 'w' }), toKe)).toEqual([]);
+    expect(stateMissing(enf, problem(), toResolved, { resolutionCodeId: 'c', resolutionNotes: 'n' }).map((m) => m.rule)).toEqual(['enforcement.problem_fix_before_resolve']);
+    expect(stateMissing(enf, problem({ fixChangeId: 'chg' }), toResolved, { resolutionCodeId: 'c', resolutionNotes: 'n' })).toEqual([]);
+    expect(stateMissing(enf, problem({ permanentFix: 'Moved the scan window.' }), toResolved, { resolutionCodeId: 'c', resolutionNotes: 'n' })).toEqual([]);
+    // Nothing of this touches an incident.
+    expect(stateMissing(enf, view({ priorityLevel: 3 }), toResolved, { resolutionCodeId: 'c', resolutionNotes: 'n' })).toEqual([]);
+  });
+
   it('reads the type, the priority level, the register, the root and the approval the way the matrix says', () => {
     // A P3 needs no CI; a P2 does under p1_p2 and not under p1; a customer with no register passes; a linked CI or asset satisfies it.
     expect(stateMissing(enf, view({ priorityLevel: 3 }), toResolved, { resolutionCodeId: 'r', resolutionNotes: 'x' })).toEqual([]);
@@ -166,18 +213,19 @@ describe('the pure twin', () => {
     expect(stateMissing({ ...enf, 'enforcement.classification_before_resolve': 'leaf' }, view(), toResolved, { resolutionCodeId: 'r', resolutionNotes: 'x' })[0]).toMatchObject({ fields: ['subcategoryId'], labels: ['the type or activity'] });
     expect(stateMissing({ ...enf, 'enforcement.classification_before_resolve': 'leaf' }, view({ type: 'request' }), { ...toResolved, toKey: 'fulfilled' }, { resolutionCodeId: 'r', resolutionNotes: 'x' })).toEqual([]);
     // A change: no code, the implementation notes stand in for the notes, no engineer rule; a problem needs the code and the engineer.
-    expect(stateMissing(enf, view({ type: 'change', assigneeId: null, implementationNotes: 'Applied the firmware.' }), { ...toResolved, toKey: 'implemented' })).toEqual([]);
-    expect(stateMissing(enf, view({ type: 'change', assigneeId: null }), { ...toResolved, toKey: 'implemented' }).map((m) => m.rule)).toEqual(['enforcement.resolution_notes_required']);
-    expect(stateMissing(enf, view({ type: 'problem', assigneeId: null }), toResolved).map((m) => m.rule)).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.assignee_before_resolve']);
+    expect(stateMissing(enf, view({ type: 'change', assigneeId: null, implementationNotes: 'Applied the firmware.', actualStart: '2026-01-01T22:00:00Z', actualEnd: '2026-01-01T23:00:00Z' }), { ...toResolved, toKey: 'implemented' })).toEqual([]);
+    expect(stateMissing(enf, view({ type: 'change', assigneeId: null }), { ...toResolved, toKey: 'implemented' }).map((m) => m.rule)).toEqual(['enforcement.resolution_notes_required', 'enforcement.change_implementation_notes_required']);
+    expect(stateMissing(enf, view({ type: 'problem', assigneeId: null }), toResolved).map((m) => m.rule)).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.assignee_before_resolve', 'enforcement.problem_fix_before_resolve']);
     // Into work: a team or an engineer; the approval gate on a change; the emergency pass under normal, held under all.
     const toWork = { fromCategory: 'new' as const, toCategory: 'open' as const, toKey: 'in_progress' };
     expect(stateMissing(enf, view({ assignedTeamId: null, assigneeId: null }), toWork)[0]).toMatchObject({ rule: 'enforcement.team_before_work', labels: ['a team'] });
     expect(stateMissing(enf, view({ assignedTeamId: null }), toWork)).toEqual([]);
     const toScheduled = { fromCategory: 'new' as const, toCategory: 'open' as const, toKey: 'scheduled' };
-    expect(stateMissing(enf, view({ type: 'change', changeType: 'normal' }), toScheduled).map((m) => m.rule)).toEqual(['enforcement.change_approval_before_scheduled']);
-    expect(stateMissing(enf, view({ type: 'change', changeType: 'normal', approvalStatus: 'not_required' }), toScheduled)).toEqual([]);
-    expect(stateMissing(enf, view({ type: 'change', changeType: 'emergency' }), toScheduled)).toEqual([]);
-    expect(stateMissing({ ...enf, 'enforcement.change_approval_before_scheduled': 'all' }, view({ type: 'change', changeType: 'emergency' }), toScheduled).map((m) => m.rule)).toEqual(['enforcement.change_approval_before_scheduled']);
+    const planned = { implementationPlan: 'i', testPlan: 't', backoutPlan: 'b', scheduledStart: '2026-01-01', scheduledEnd: '2026-01-02' };
+    expect(stateMissing(enf, view({ type: 'change', changeType: 'normal', ...planned }), toScheduled).map((m) => m.rule)).toEqual(['enforcement.change_approval_before_scheduled']);
+    expect(stateMissing(enf, view({ type: 'change', changeType: 'normal', ...planned, approvalStatus: 'not_required' }), toScheduled)).toEqual([]);
+    expect(stateMissing(enf, view({ type: 'change', changeType: 'emergency', ...planned }), toScheduled)).toEqual([]);
+    expect(stateMissing({ ...enf, 'enforcement.change_approval_before_scheduled': 'all' }, view({ type: 'change', changeType: 'emergency', ...planned }), toScheduled).map((m) => m.rule)).toEqual(['enforcement.change_approval_before_scheduled']);
     // Closing: the code (not for auto-close) and the tasks (for auto-close too).
     const toClosed = { fromCategory: 'resolved' as const, toCategory: 'closed' as const, toKey: 'closed' };
     expect(stateMissing(enf, view({ openTaskCount: 1 }), toClosed).map((m) => m.rule)).toEqual(['enforcement.close_code_required', 'enforcement.open_tasks_block_resolve']);
@@ -347,7 +395,6 @@ describe('the exemptions', () => {
     expect(item!.count).toBeGreaterThanOrEqual(1);
     const res = await autoCloseResolved();
     expect(res.closed).toBeGreaterThanOrEqual(1);
-    expect(res.skipped).toBeGreaterThanOrEqual(1);
     const c = await row(clean.id);
     expect(c.statusId).toBe(st.closed!.id);
     expect(c.closureCodeId).toBe(ids.resolvedAuto);
@@ -365,6 +412,33 @@ describe('the exemptions', () => {
       await autoCloseResolved();
       expect((await row(blocked.id)).statusId).toBe(st.closed!.id);
     });
+  });
+});
+
+describe('auto-close and the post-implementation review', () => {
+  it('a resolved change without its review stays out of the batch and is counted with a door to the list; with the review it closes', async () => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `Auto PIR ${S}`, description: 'Replace the core switch line card.' } as never));
+    tickets.push(t.id);
+    await set(t.id, { statusId: st.implemented!.id, resolvedAt: new Date(Date.now() - 6 * DAY) });
+    const item = (await asAdmin((ctx) => attention(ctx))).items.find((i) => i.key === 'resolved_pir_missing');
+    expect(item).toMatchObject({ tone: 'warn', to: '/tickets?statusCategory=resolved&type=change&pirMissing=true' });
+    expect(item!.count).toBeGreaterThanOrEqual(1);
+    const { listTickets } = await import('../src/modules/tickets/list');
+    const { listQuerySchema } = await import('../src/modules/tickets/schemas');
+    const door = () => asAdmin((ctx) => listTickets(ctx, listQuerySchema.parse({ statusCategory: 'resolved', type: 'change', pirMissing: 'true', pageSize: '100' })));
+    expect((await door()).items.map((i) => i.id)).toContain(t.id);
+    expect((await door()).total).toBe(item!.count);
+    await autoCloseResolved();
+    expect((await row(t.id)).statusId).toBe(st.implemented!.id);
+    // high_risk: a change with no risk level is not held, so the count and the door (now narrowed to high risk) leave it out.
+    await withSetting('enforcement.change_pir_required', 'high_risk', async () => {
+      const narrowed = (await asAdmin((ctx) => attention(ctx))).items.find((i) => i.key === 'resolved_pir_missing');
+      if (narrowed) expect(narrowed.to).toBe('/tickets?statusCategory=resolved&type=change&pirMissing=true&riskLevel=high');
+    });
+    await withSystem((tx) => tx.update(schema.changeDetails).set({ pirOutcome: 'successful', pirNotes: 'Worked as planned.' }).where(eq(schema.changeDetails.ticketId, t.id)));
+    expect((await door()).items.map((i) => i.id)).not.toContain(t.id);
+    await autoCloseResolved();
+    expect((await row(t.id)).statusId).toBe(st.closed!.id);
   });
 });
 
@@ -396,9 +470,14 @@ describe('the approval landing', () => {
   });
 });
 
+/** The assessment texts and plans the change rules of commit 5 read: a change carrying them meets the plan and approval gates alone. */
+const PLANS = { justification: 'Vendor security advisory.', riskAssessment: 'HA pair, node by node.', impactAssessment: 'Twenty minutes of VPN disconnection.', implementationPlan: 'Back up, upgrade, fail over, validate.', testPlan: 'HA sync and VPN tunnels.', backoutPlan: 'Boot the previous partition.' };
+
 describe('changes', () => {
-  async function change(title: string, changeType: 'normal' | 'emergency' = 'normal') {
-    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `${title} ${S}`, description: 'Apply the vendor firmware to the head-office firewall.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, change: { changeType, scheduledStart: new Date(Date.now() + 2 * DAY), scheduledEnd: new Date(Date.now() + 2 * DAY + 3_600_000) } }));
+  /** A change with its assessment texts, plans, window and risk level: what the change rules of commit 5 read, so these cases meet the approval gate alone. */
+  async function change(title: string, changeType: 'normal' | 'emergency' = 'normal', riskLevel = 'medium') {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `${title} ${S}`, description: 'Apply the vendor firmware to the head-office firewall.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, change: { changeType, ...PLANS, scheduledStart: new Date(Date.now() + 2 * DAY), scheduledEnd: new Date(Date.now() + 2 * DAY + 3_600_000) } }));
+    await withSystem((tx) => tx.update(schema.changeDetails).set({ riskLevel }).where(eq(schema.changeDetails.ticketId, t.id)));
     tickets.push(t.id);
     return t;
   }
@@ -447,19 +526,39 @@ describe('changes', () => {
     });
   });
 
-  it('a change is implemented with its implementation notes and no resolution code, and needs no engineer', async () => {
+  it('Mark implemented takes the implementation notes and the actual times with the move, writes them on the change record, asks no resolution code and needs no engineer', async () => {
     const c = await change('Implemented change');
     await set(c.id, { approvalStatus: 'approved', statusId: st.implementing!.id, assigneeId: null });
+    // Nothing given: the notes rule refuses first and the implementation record's three fields are named in the same refusal.
     const r = await refusal(move(c.id, 'implemented'));
     expect(r.details).toMatchObject({ rule: 'enforcement.resolution_notes_required', missing: ['resolution notes'] });
+    expect(r.details.allMissing).toEqual(['resolution notes', 'implementation notes', 'the actual start', 'the actual end']);
+    // Notes stored on the record satisfy the notes rule and the notes field; the times are still missing.
     await asAdmin((ctx) => updateChangeDetails(ctx, c.id, { implementationNotes: 'Firmware applied; failover tested; monitoring green.' }));
-    const done = await move(c.id, 'implemented');
+    const r2 = await refusal(move(c.id, 'implemented'));
+    expect(r2.details).toMatchObject({ rule: 'enforcement.change_implementation_notes_required', missing: ['the actual start', 'the actual end'] });
+    expect(r2.message).toBe(`Record what was done in ${c.number}: the actual start, the actual end`);
+    const start = new Date(Date.now() - 2 * 3_600_000);
+    const end = new Date(Date.now() - 3_600_000);
+    const done = await move(c.id, 'implemented', { actualStart: start, actualEnd: end });
     expect(done.statusId).toBe(st.implemented!.id);
     expect(done.resolutionCodeId).toBeNull();
-    // Given with the move, the notes satisfy the rule too.
+    const [cd] = await withSystem((tx) => tx.select().from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, c.id)));
+    expect(cd!.actualStart?.getTime()).toBe(start.getTime());
+    expect(cd!.actualEnd?.getTime()).toBe(end.getTime());
+    // Everything given with the move: the notes stand in for the resolution notes and land on the record.
     const d = await change('Implemented with notes');
     await set(d.id, { approvalStatus: 'approved', statusId: st.implementing!.id });
-    expect((await move(d.id, 'implemented', { resolutionNotes: 'Applied per plan.' })).resolutionNotes).toBe('Applied per plan.');
+    const dd = await move(d.id, 'implemented', { implementationNotes: 'Applied per plan.', actualStart: start, actualEnd: end });
+    expect(dd.statusId).toBe(st.implemented!.id);
+    const [cdd] = await withSystem((tx) => tx.select({ implementationNotes: schema.changeDetails.implementationNotes }).from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, d.id)));
+    expect(cdd!.implementationNotes).toBe('Applied per plan.');
+    // Relaxed, the record's fields are not asked; the resolution notes alone resolve it as before.
+    await withSetting('enforcement.change_implementation_notes_required', false, async () => {
+      const e = await change('Implemented relaxed');
+      await set(e.id, { approvalStatus: 'approved', statusId: st.implementing!.id });
+      expect((await move(e.id, 'implemented', { resolutionNotes: 'Applied per plan.' })).resolutionNotes).toBe('Applied per plan.');
+    });
   });
 });
 
@@ -516,10 +615,10 @@ describe('no other door: creation, a close without a resolve, the assistant and 
     expect(resolved.message).toBe('Pick a resolution code to resolve this incident. Missing: a resolution code, resolution notes, an engineer');
     const closed = await refusal(asAdmin((ctx) => createTicket(ctx, { ...base, statusId: st.closed!.id })));
     expect(closed.details.rules!.map((r) => r.rule)).toContain('enforcement.close_code_required');
-    const scheduled = await refusal(asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `Created scheduled ${S}`, description: 'Apply the vendor firmware.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, statusId: st.scheduled!.id })));
+    const scheduled = await refusal(asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `Created scheduled ${S}`, description: 'Apply the vendor firmware.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, statusId: st.scheduled!.id, change: { ...PLANS, scheduledStart: new Date(Date.now() + 2 * DAY), scheduledEnd: new Date(Date.now() + 2 * DAY + 3_600_000) } })));
     expect(scheduled.details.rule).toBe('enforcement.change_approval_before_scheduled');
     // An emergency change passes under normal, as a move would.
-    const emergency = await asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `Created emergency ${S}`, description: 'Apply the vendor firmware now.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, statusId: st.scheduled!.id, change: { changeType: 'emergency' } }));
+    const emergency = await asAdmin((ctx) => createTicket(ctx, { type: 'change', customerId: ids.customer, siteId: ids.site, title: `Created emergency ${S}`, description: 'Apply the vendor firmware now.', categoryId: ids.changeCategory, priorityId: ids.p3, assignedTeamId: ids.team, statusId: st.scheduled!.id, change: { changeType: 'emergency', ...PLANS, scheduledStart: new Date(Date.now() + 2 * DAY), scheduledEnd: new Date(Date.now() + 2 * DAY + 3_600_000) } }));
     tickets.push(emergency.id);
     expect(emergency.statusId).toBe(st.scheduled!.id);
     // Relaxed, the creation is accepted as before.

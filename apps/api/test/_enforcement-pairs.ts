@@ -4,7 +4,9 @@ import { withSystem, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { config } from '../src/config';
-import { assignTicket, changeStatus, closeTicket, createTicket, resolveTicket } from '../src/modules/tickets/service';
+import { assignTicket, changeStatus, closeTicket, createTicket, resolveTicket, updateProblemDetails } from '../src/modules/tickets/service';
+import { decide, requestApproval } from '../src/modules/tickets/approvals';
+import { createConfig } from '../src/modules/config/service';
 import { createTask } from '../src/modules/tickets/activity';
 import type { CreateTicketInput } from '../src/modules/tickets/schemas';
 
@@ -55,7 +57,10 @@ export interface PairFixture {
   /** A classification that applies to changes. */
   changeCategory: string;
   resolutionCodeFixed: string;
+  closureCodeConfirmed: string;
   createdTicketIds: string[];
+  /** Approval workflows a relaxed pass created (dropped with the fixture). */
+  createdWorkflowIds: string[];
 }
 
 async function optionId(tx: Tx, type: string, key: string) {
@@ -83,6 +88,7 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
       ciId: ci.id,
       changeCategory: await optionId(tx, 'ticket_category', 'server__os_administration'),
       resolutionCodeFixed: await optionId(tx, 'resolution_code', 'fixed'),
+      closureCodeConfirmed: await optionId(tx, 'closure_code', 'resolved_confirmed'),
       suffix,
       adminId: adminUser.id,
       customerId: customer.id,
@@ -104,12 +110,13 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
   const admin = await loadPrincipal(fx.adminId);
   if (!admin) throw new Error('could not load the admin principal');
   const { adminId: _adminId, ...rest } = fx;
-  return { ...rest, admin, createdTicketIds: [] };
+  return { ...rest, admin, createdTicketIds: [], createdWorkflowIds: [] };
 }
 
 export async function dropPairFixture(fx: PairFixture) {
   await withSystem(async (tx) => {
     if (fx.createdTicketIds.length) await tx.delete(schema.tickets).where(inArray(schema.tickets.id, fx.createdTicketIds));
+    if (fx.createdWorkflowIds.length) await tx.delete(schema.approvalWorkflows).where(inArray(schema.approvalWorkflows.id, fx.createdWorkflowIds));
     await tx.delete(schema.customers).where(eq(schema.customers.id, fx.customerId));
     await tx.delete(schema.services).where(inArray(schema.services.id, [fx.serviceId, fx.socServiceId]));
   });
@@ -132,9 +139,45 @@ export function completeIncident(fx: PairFixture, title: string): CreateTicketIn
   };
 }
 
-/** A staff change that satisfies every creation rule (no requester, no impact: a change is the provider's own record). */
-export function completeChange(fx: PairFixture, title: string): CreateTicketInput {
-  return { type: 'change', customerId: fx.customerId, siteId: fx.siteId, title: `${title} ${fx.suffix}`, description: 'Apply the vendor firmware to the head-office firewall inside the agreed window.', categoryId: fx.changeCategory, priorityId: fx.p1 };
+/** A planned window six weeks out, moved past the turn of the year so it never falls inside the demo's year-end freeze (`changes.block_blackout_scheduling`). */
+export function futureWindow(): { scheduledStart: Date; scheduledEnd: Date } {
+  const start = new Date(Date.now() + 42 * 86_400_000);
+  if ((start.getUTCMonth() === 11 && start.getUTCDate() >= 20) || (start.getUTCMonth() === 0 && start.getUTCDate() <= 6)) start.setUTCDate(start.getUTCDate() + 21);
+  start.setUTCHours(22, 0, 0, 0);
+  return { scheduledStart: start, scheduledEnd: new Date(start.getTime() + 2 * 3_600_000) };
+}
+
+/**
+ * A staff change that satisfies every creation rule (no requester, no impact: a change is the provider's own record) and
+ * carries what the change rules read before approval, Scheduled and Implementing: the assessment texts, the plans and the
+ * window. Each pair removes one thing.
+ */
+export function completeChange(fx: PairFixture, title: string, change: Partial<NonNullable<CreateTicketInput['change']>> = {}): CreateTicketInput {
+  return {
+    type: 'change',
+    customerId: fx.customerId,
+    siteId: fx.siteId,
+    title: `${title} ${fx.suffix}`,
+    description: 'Apply the vendor firmware to the head-office firewall inside the agreed window.',
+    categoryId: fx.changeCategory,
+    priorityId: fx.p1,
+    change: {
+      changeType: 'normal',
+      justification: 'Vendor security advisory; the current build is out of support.',
+      riskAssessment: 'HA pair upgraded node by node; policy incompatibility is unlikely (release notes reviewed).',
+      impactAssessment: 'Up to twenty minutes of VPN disconnection during the failover.',
+      implementationPlan: 'Back up, upgrade the secondary, fail over, upgrade the primary, validate.',
+      testPlan: 'HA sync, VPN tunnels, SSL-VPN login, IPS logs reaching the SIEM.',
+      backoutPlan: 'Boot the previous firmware partition and restore the saved configuration.',
+      ...futureWindow(),
+      ...change,
+    },
+  };
+}
+
+/** A staff problem that satisfies every creation rule (a classification and a description; neither a requester nor an impact). */
+export function completeProblem(fx: PairFixture, title: string): CreateTicketInput {
+  return { type: 'problem', customerId: fx.customerId, siteId: fx.siteId, title: `${title} ${fx.suffix}`, description: 'Nightly backup jobs time out on the VSS snapshot of the file server.', categoryId: fx.changeCategory, priorityId: fx.p1, problem: { symptoms: 'The first attempt of the nightly backup fails with a VSS timeout; the retry succeeds.' } };
 }
 
 export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, EnforcementPair>> {
@@ -154,6 +197,22 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
   // ---- the per-state rules (commit 4): a ready incident meets every rule of a resolve; each pair removes one thing and moves.
   let last: { number: string } = { number: '' };
   const set = (id: string, patch: Partial<typeof schema.tickets.$inferInsert>) => withSystem((tx) => tx.update(schema.tickets).set(patch).where(eq(schema.tickets.id, id)));
+  const setChange = (id: string, patch: Partial<typeof schema.changeDetails.$inferInsert>) => withSystem((tx) => tx.update(schema.changeDetails).set(patch).where(eq(schema.changeDetails.ticketId, id)));
+  /** A complete change, risk-assessed (the questionnaire's level written directly) and, when asked, approved: what Scheduled and Implementing need beyond the one thing each pair removes. */
+  const readyChange = async (title: string, opts: { approved?: boolean; change?: Partial<NonNullable<CreateTicketInput['change']>>; riskLevel?: string } = {}) => {
+    const t = await create(completeChange(fx, title, opts.change));
+    await setChange(t.id, { riskLevel: opts.riskLevel ?? 'low' });
+    if (opts.approved) await set(t.id, { approvalStatus: 'approved' });
+    last = t;
+    return t;
+  };
+  const readyProblem = async (title: string, opts: { engineer?: boolean } = {}) => {
+    const t = await create(completeProblem(fx, title));
+    if (opts.engineer) await asAdmin((ctx) => assignTicket(ctx, t.id, { assigneeId: fx.admin.id }));
+    last = t;
+    return t;
+  };
+  const implementationRecord = { implementationNotes: 'Upgraded both nodes; one tunnel re-keyed by hand.', actualStart: new Date(Date.now() - 3 * 3_600_000), actualEnd: new Date(Date.now() - 3_600_000) };
   /** A complete incident (P1 from the matrix) with the fixture's CI linked, the fallback team and the admin as engineer, still New. */
   const ready = async (title: string, tweak: Partial<CreateTicketInput> = {}, opts: { engineer?: boolean } = {}) => {
     const t = await create({ ...completeIncident(fx, title), primaryCiId: fx.ciId, ...tweak });
@@ -228,11 +287,88 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
       await asAdmin((ctx) => createTask(ctx, t.id, { title: 'Replace the line card' }));
       return resolve(t.id);
     }, ['open tasks'], 1),
-    // 17. A normal change scheduled before it is approved.
+    // 17. A normal change scheduled before it is approved (its plans, window and risk level are there).
     'enforcement.change_approval_before_scheduled': statePair(async () => {
-      const t = await create(completeChange(fx, 'Pair approval'));
-      last = t;
+      const t = await readyChange('Pair approval');
       return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('scheduled') }));
     }, ['approval']),
+
+    // ---- the change, problem and approval rules (commit 5).
+    // 14. Approval asked on a change whose justification is missing (the plans and the risk level are there; the CAB workflow has no customer step).
+    'enforcement.change_assessment_required': statePair(async () => {
+      const t = await readyChange('Pair assessment', { change: { justification: null } });
+      return asAdmin((ctx) => requestApproval(ctx, t.id, { purpose: 'Approve the firmware window' }));
+    }, ['the justification']),
+    // 15. An approved change scheduled without its backout plan.
+    'enforcement.change_plans_required': statePair(async () => {
+      const t = await readyChange('Pair plans', { approved: true, change: { backoutPlan: null } });
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('scheduled') }));
+    }, ['the backout plan']),
+    // 18. An approved change scheduled without a window.
+    'enforcement.change_window_before_scheduled': statePair(async () => {
+      const t = await readyChange('Pair window', { approved: true, change: { scheduledStart: null, scheduledEnd: null } });
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('scheduled') }));
+    }, ['the planned start', 'the planned end']),
+    // 20. An approved high-risk change started with no CAB meeting on its record.
+    'enforcement.change_cab_before_implementing': statePair(async () => {
+      const t = await readyChange('Pair cab', { approved: true, riskLevel: 'high' });
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('implementing') }));
+    }, ['a CAB meeting']),
+    // 21. Marked implemented with resolution notes but nothing of what was done or when.
+    'enforcement.change_implementation_notes_required': statePair(async () => {
+      const t = await readyChange('Pair implementation', { approved: true });
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('implemented'), resolutionNotes: 'Done as planned.' }));
+    }, ['implementation notes', 'the actual start', 'the actual end']),
+    // 22. An implemented normal change closed before its review.
+    'enforcement.change_pir_required': statePair(async () => {
+      const t = await readyChange('Pair review', { approved: true });
+      await asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('implemented'), ...implementationRecord }));
+      return asAdmin((ctx) => closeTicket(ctx, t.id, { closureCodeId: fx.closureCodeConfirmed }));
+    }, ['the review outcome', 'the review notes']),
+    // 23. A problem moved to Root Cause Identified with no root cause recorded.
+    'enforcement.problem_root_cause_required': statePair(async () => {
+      const t = await readyProblem('Pair root cause');
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('root_cause_identified') }));
+    }, ['the root cause']),
+    // 24. A problem with its root cause moved to Known Error with no workaround.
+    'enforcement.problem_workaround_required': statePair(async () => {
+      const t = await readyProblem('Pair workaround');
+      await asAdmin((ctx) => updateProblemDetails(ctx, t.id, { rootCause: 'The antivirus scan overlaps the backup window.' }));
+      return asAdmin(async (ctx) => changeStatus(ctx, t.id, { statusId: await statusId('known_error') }));
+    }, ['the workaround']),
+    // 25. A problem resolved with a code, notes and an engineer but no permanent fix and no fix change.
+    'enforcement.problem_fix_before_resolve': statePair(async () => {
+      const t = await readyProblem('Pair fix', { engineer: true });
+      return asAdmin((ctx) => resolveTicket(ctx, t.id, { resolutionCodeId: fx.resolutionCodeFixed, resolutionNotes: 'Scan window moved; backups succeed.' }));
+    }, ['the permanent fix']),
+    // 26. Approval asked with no purpose on a change that carries everything else.
+    'enforcement.approval_purpose_required': statePair(async () => {
+      const t = await readyChange('Pair purpose');
+      return asAdmin((ctx) => requestApproval(ctx, t.id, {}));
+    }, ['a purpose']),
+    // 27. Staff ask the customer's approval while nobody at the fixture's organisation may approve (relaxed, the fallback workflow takes it).
+    'enforcement.approval_customer_approver_required': {
+      ...statePair(async () => {
+        const t = await ready('Pair approver');
+        return asAdmin((ctx) => requestApproval(ctx, t.id, { approver: { kind: 'customer' }, purpose: 'Approve the replacement line card' }));
+      }, ['someone who may approve']),
+      messageVars: () => ({ number: last.number, customer: `Enforcement Customer ${fx.suffix}`, name: 'Service manager approval' }),
+    },
+    // 28. An active workflow saved with a step addressed to a user that names nobody (relaxed, it is saved half-built).
+    'enforcement.workflow_steps_complete': {
+      ...statePair(async () => {
+        const row = (await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `Pair workflow ${fx.suffix} ${Date.now()}`, steps: [{ name: 'Manager', approverType: 'user', approverRef: null, required: 'any' }], isActive: true }))) as { id: string };
+        fx.createdWorkflowIds.push(row.id);
+        return row;
+      }, ['user'], 1),
+      messageVars: () => ({ count: 1 }),
+    },
+    // 29. The administrator, no service manager, decides a step addressed to that role with neither the flag nor a note.
+    'enforcement.approve_on_behalf_note_required': statePair(async () => {
+      const t = await ready('Pair on behalf');
+      const started = await asAdmin((ctx) => requestApproval(ctx, t.id, { approver: { kind: 'role', ref: 'service_manager' }, purpose: 'Approve the overtime call-out' }));
+      const step = started.items.find((a) => a.status === 'pending')!;
+      return asAdmin((ctx) => decide(ctx, t.id, step.id, 'approved', null));
+    }, ['approve on behalf', 'a note']),
   };
 }

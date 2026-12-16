@@ -17,6 +17,7 @@ import { CAL_UK } from '../src/seed/demo/state';
 import { REQUEST_TEMPLATES, CHANGE_TEMPLATES } from '../src/seed/demo/ticket-templates';
 import { READY_TO_ACTIVATE_KEYS, DESTRUCTIVE_LOW_RISK_KEYS, CHANGE_TEMPLATE_KEYS } from '../src/seed/catalog';
 import { shippedEnforcementRules } from '@itsm/shared';
+import { customersWithoutApproverCount } from '../src/modules/config/service';
 
 /**
  * Loads the demonstration dataset into the test database when it is empty
@@ -316,6 +317,31 @@ describe('demo dataset', () => {
     expect(await count('tickets', "t join config_options s on s.id = t.status_id join change_details cd on cd.ticket_id = t.id where t.type = 'change' and s.key in ('scheduled', 'implementing') and coalesce(t.approval_status, '') not in ('approved', 'not_required') and cd.change_type <> 'emergency'")).toBe(0);
     // Every demo customer has a register, so the CI rule's exemption counts nobody.
     expect(await count('customers', 'c where c.is_active and not exists (select 1 from cis x where x.customer_id = c.id) and not exists (select 1 from assets a where a.customer_id = c.id)')).toBe(0);
+  });
+
+  it('satisfies the change, problem and approval rules (commit 5): plans, windows, risk levels and CAB decisions on the changes that need them, records and reviews on the ended ones, root causes, workarounds and fixes on the problems, purposes on every step, complete workflows, notes on every decision on someone else\'s behalf', async () => {
+    // The same counts as the offender script (state-offenders-5.sql); each is the API's refusal written as SQL over the seeded rows.
+    const changes = `tickets t join config_options s on s.id = t.status_id join change_details cd on cd.ticket_id = t.id where t.type = 'change'`;
+    const asked = `t.approval_status is not null and t.approval_status <> 'not_required'`;
+    expect(await count(changes, `and ${asked} and (coalesce(cd.justification, '') = '' or coalesce(cd.risk_assessment, '') = '' or coalesce(cd.impact_assessment, '') = '')`), 'assessment texts before approval').toBe(0);
+    expect(await count(changes, `and ${asked} and cd.risk_level is null`), 'risk assessed before approval').toBe(0);
+    expect(await count(changes, `and (s.key in ('scheduled', 'implementing') or s.status_category in ('resolved', 'closed')) and (coalesce(cd.implementation_plan, '') = '' or coalesce(cd.test_plan, '') = '' or coalesce(cd.backout_plan, '') = '')`), 'plans before Scheduled').toBe(0);
+    expect(await count(changes, `and s.key in ('scheduled', 'implementing') and (cd.scheduled_start is null or cd.scheduled_end is null)`), 'window before Scheduled').toBe(0);
+    expect(await count(changes, `and (s.key = 'implementing' or s.status_category in ('resolved', 'closed')) and cd.risk_level = 'high' and cd.change_type <> 'standard' and cd.template_id is null and coalesce((select i.decision from cab_meeting_items i where i.meeting_id = cd.cab_meeting_id and i.ticket_id = t.id), '') <> 'approved'`), 'CAB before Implementing').toBe(0);
+    expect(await count(changes, `and s.status_category in ('resolved', 'closed') and (coalesce(cd.implementation_notes, '') = '' or cd.actual_start is null or cd.actual_end is null)`), 'implementation record').toBe(0);
+    expect(await count(changes, `and s.status_category = 'closed' and cd.template_id is null and cd.change_type <> 'standard' and (coalesce(cd.pir_outcome, '') = '' or coalesce(cd.pir_notes, '') = '')`), 'review before Closed').toBe(0);
+    // High-risk changes were taken through held CAB meetings, so the board has a history beyond its three standing agendas.
+    expect(await count('cab_meetings', 'where closed_at is not null')).toBeGreaterThanOrEqual(1);
+    const problems = `tickets t join config_options s on s.id = t.status_id join problem_details pd on pd.ticket_id = t.id where t.type = 'problem'`;
+    expect(await count(problems, `and (s.key in ('root_cause_identified', 'known_error') or pd.is_known_error) and coalesce(pd.root_cause, '') = ''`), 'root cause').toBe(0);
+    expect(await count(problems, `and (s.key = 'known_error' or pd.is_known_error) and coalesce(pd.workaround, '') = ''`), 'workaround').toBe(0);
+    expect(await count(problems, `and s.key = 'known_error' and not coalesce(pd.is_known_error, false)`), 'flag and status agree').toBe(0);
+    expect(await count(problems, `and s.status_category in ('resolved', 'closed') and coalesce(pd.permanent_fix, '') = '' and pd.fix_change_id is null`), 'fix before resolve').toBe(0);
+    expect(await count('approvals a', "where coalesce(trim(a.purpose), '') = ''"), 'purpose').toBe(0);
+    expect(await count('approval_workflows w', "where w.is_active and (jsonb_array_length(w.steps) = 0 or exists (select 1 from jsonb_array_elements(w.steps) st where st->>'approverType' in ('user', 'team', 'role') and coalesce(st->>'approverRef', '') = ''))"), 'complete workflows').toBe(0);
+    expect(await count('approvals a join users u on u.id = a.decided_by', "where a.status in ('approved', 'rejected') and u.user_type <> 'customer' and coalesce(a.comment, '') = '' and (a.approver_user_id is null or a.approver_user_id <> u.id) and (a.approver_role_key is null or not exists (select 1 from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = u.id and r.key = a.approver_role_key)) and (a.approver_team_id is null or not exists (select 1 from team_members tm where tm.user_id = u.id and tm.team_id = a.approver_team_id))"), 'note on a decision on behalf').toBe(0);
+    // The door behind the attention count: no demo customer lacks an approver, so the count is zero and the customer list filter finds nobody.
+    expect(await withSystem((tx) => customersWithoutApproverCount(tx))).toBe(0);
   });
 
   it('keeps its dates current', async () => {

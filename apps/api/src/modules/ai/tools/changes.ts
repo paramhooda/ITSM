@@ -5,7 +5,7 @@ import type { Ctx } from '@/core/context';
 import { ValidationError } from '@/core/errors';
 import { createTicket } from '@/modules/tickets/service';
 import type { CreateTicketInput } from '@/modules/tickets/schemas';
-import { listTemplates, riskQuestionnaire, assessRisk, assertWindowAllowed, previewConflicts, listMeetings, getMeeting, cabQueue, addItem, calendar, plannedChangeState, type PlannedState } from '@/modules/changes/service';
+import { listTemplates, riskQuestionnaire, assessRisk, assertWindowAllowed, previewConflicts, listMeetings, getMeeting, cabQueue, addItem, assertCabReady, calendar, plannedChangeState, type PlannedState } from '@/modules/changes/service';
 import { scoreChange, type RiskQuestion } from '@/modules/changes/risk';
 import { windowOf } from '@/modules/changes/conflicts';
 import { portalPlannedChanges } from '@/modules/portal/service';
@@ -186,6 +186,8 @@ export const CHANGES: ReturnType<typeof define>[] = [
     invalidates: ['changes', 'tickets'],
     preview: async (ctx, input) => {
       const { t, m } = await resolveAgendaTarget(ctx, input);
+      // The same gate the agenda applies: a change missing its assessment texts, plans or risk level is refused here with the fields named.
+      await assertCabReady(ctx, t);
       return `Add ${t.number} (${t.title.slice(0, 80)}) to the agenda of "${m.title}" on ${iso(m.scheduledAt)}${input.notes ? ` with the note "${trunc(input.notes, 120)}"` : ''}`;
     },
     run: async (ctx, input) => {

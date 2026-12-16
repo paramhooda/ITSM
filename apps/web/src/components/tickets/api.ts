@@ -1,8 +1,18 @@
 import { get, post, put, patch, del } from '@/api/client';
 import type { TicketDetail, TicketListRow, TicketStats, TimelineEntry, SimilarTicket, SavedView, TimeEntry, Task, Approval, SlaMetricSummary, ProblemDetails, ChangeDetails, MyApproval, MajorDetail, MajorUpdate, MajorList, PendingBody, WaitingOn, RequestApprovalBody } from './types';
 
-/** The status endpoint's body: a wait needs `pendingReason` (and `waitingOn` for On Hold); a cancel or a staff reopen needs `comment`. */
-export type StatusBody = { statusId: string; comment?: string | null; resolutionCodeId?: string | null; resolutionNotes?: string | null; closureCodeId?: string | null } | PendingBody;
+/**
+ * The status endpoint's body: a wait needs `pendingReason` (and `waitingOn` for On Hold); a cancel or a staff reopen
+ * needs `comment`; a change's Mark implemented or Failed gives the implementation record with the move
+ * (`implementationNotes`, `actualStart`, `actualEnd`, under `enforcement.change_implementation_notes_required`).
+ */
+export type StatusBody = { statusId: string; comment?: string | null; resolutionCodeId?: string | null; resolutionNotes?: string | null; closureCodeId?: string | null; implementationNotes?: string | null; actualStart?: string | null; actualEnd?: string | null } | PendingBody;
+/** A decision on an approval step: `onBehalf` is the explicit act of a right holder who is not the addressee (`enforcement.approve_on_behalf_note_required`). */
+export interface DecideBody {
+  decision: 'approved' | 'rejected';
+  comment?: string | null;
+  onBehalf?: boolean;
+}
 /** A comment, optionally followed by a status move with the comment as the reason (reply and wait). */
 export interface CommentBody {
   kind: 'comment' | 'work_note';
@@ -83,7 +93,7 @@ export const ticketsApi = {
   approvals: (id: string) => get<{ items: Approval[]; approvalStatus: string | null }>(`/tickets/${id}/approvals`),
   /** Pending approval steps addressed to the signed-in user (by user, role or team). */
   myApprovals: () => get<{ items: MyApproval[]; total: number }>('/approvals/mine'),
-  decide: (id: string, approvalId: string, body: Record<string, unknown>) => post<{ items: Approval[]; approvalStatus: string | null }>(`/tickets/${id}/approvals/${approvalId}/decide`, body),
+  decide: (id: string, approvalId: string, body: DecideBody) => post<{ items: Approval[]; approvalStatus: string | null }>(`/tickets/${id}/approvals/${approvalId}/decide`, body),
   /** Asks for an approval on any open ticket: a workflow, or an approver (the organisation, a person, a role, a team), with the purpose and a due date. */
   requestApproval: (id: string, body: RequestApprovalBody = {}) => post<{ items: Approval[]; ticket: TicketDetail }>(`/tickets/${id}/request-approval`, body),
   /** Withdraws the pending request (the steps are cancelled, the approvers told, the ticket resumes); the reason is posted as a work note. */

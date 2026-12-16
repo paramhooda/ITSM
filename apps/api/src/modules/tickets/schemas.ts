@@ -137,6 +137,10 @@ export const statusChangeSchema = z.object({
   resolutionCodeId: nullableUuid,
   resolutionNotes: z.string().max(20000).nullable().optional(),
   closureCodeId: nullableUuid,
+  /** A change's Mark implemented or Failed: what was done and the actual times, given with the move (`enforcement.change_implementation_notes_required`). */
+  implementationNotes: z.string().max(20000).nullable().optional(),
+  actualStart: z.coerce.date().nullable().optional(),
+  actualEnd: z.coerce.date().nullable().optional(),
   comment: z.string().max(20000).nullable().optional(),
   ...pendingFields,
 });
@@ -245,7 +249,8 @@ export const timeEntrySchema = z.object({
 
 export const watcherSchema = z.object({ userId: uuid.optional() });
 
-export const decideSchema = z.object({ decision: z.enum(['approved', 'rejected']), comment: z.string().max(5000).nullable().optional() });
+/** `onBehalf`: staff deciding a step addressed to someone else say so (`enforcement.approve_on_behalf_note_required` asks it with a note). */
+export const decideSchema = z.object({ decision: z.enum(['approved', 'rejected']), comment: z.string().max(5000).nullable().optional(), onBehalf: z.boolean().optional() });
 /**
  * Who is asked to approve when no catalog workflow applies: `customer` is anyone who may approve for the ticket's
  * organisation (the holders of `portal:approve`: its administrators and its customer approvers), or one of them by user
@@ -258,7 +263,7 @@ export const approverSchema = z.object({ kind: z.enum(['customer', 'customer_adm
 export const requestApprovalSchema = z.object({
   approvalWorkflowId: nullableUuid,
   approver: approverSchema.nullable().optional(),
-  /** What needs approving, shown to the approver and to the requester; defaults to "Approval for <title>" so a bare request still works. */
+  /** What needs approving, shown to the approver and to the requester; required under `enforcement.approval_purpose_required`, else defaults to "Approval for <title>". */
   purpose: z.string().trim().min(3).max(2000).optional(),
   dueAt: z.coerce.date().nullable().optional(),
 });
@@ -330,6 +335,8 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   knownError: boolQ,
   /** Only tickets with open or in-progress tasks (the door of "Resolved tickets automatic closure cannot close" on Administration → Overview). */
   openTasks: boolQ,
+  /** Only changes (not standard) whose post-implementation review lacks its outcome or notes (the door of "Changes automatic closure cannot close" on Administration → Overview). */
+  pirMissing: boolQ,
   /** Customer satisfaction: rated, low (at or below the low-rating threshold), pending (survey awaiting an answer), unrated (ended without a rating). */
   csat: z.enum(['rated', 'low', 'pending', 'unrated']).optional(),
   fields: z.enum(['min', 'full']).optional(),

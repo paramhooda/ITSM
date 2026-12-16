@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Gauge, AlertTriangle, Ban, CalendarClock, CheckCircle2 } from 'lucide-react';
 import { Badge, Button, Select } from '@/components/ui';
+import { useLookups } from '@/hooks/useLookups';
 import { Panel } from '@/components/tickets/Panel';
 import { fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -33,9 +34,14 @@ export function ConflictList({ conflicts, className }: { conflicts: Conflict[]; 
 /**
  * Risk and scheduling for a change: the questionnaire (answers scored into a level that also
  * sets the Risk field) and the conflicts of the current window. Shown above the change record.
+ * While `changes.require_assessment_for_approval` is on and the change has no level yet, the card
+ * says so: Request approval… and the CAB agenda refuse an unassessed change, so the reason sits
+ * where the remedy is.
  */
 export function ChangeRiskCard({ ticketId, details, canEdit }: { ticketId: string; details: ChangeDetails | null; canEdit: boolean }) {
   const qc = useQueryClient();
+  const { lookups } = useLookups();
+  const assessFirst = !details?.riskLevel && lookups?.settings['changes.require_assessment_for_approval'] !== false;
   const questionnaire = useQuery({ queryKey: changeKeys.questionnaire, queryFn: changesApi.questionnaire, staleTime: 60_000 });
   const conflicts = useQuery({ queryKey: changeKeys.conflicts(ticketId), queryFn: () => changesApi.conflicts(ticketId), staleTime: 15_000 });
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -80,6 +86,12 @@ export function ChangeRiskCard({ ticketId, details, canEdit }: { ticketId: strin
         </div>
         <div>
           <div className="text-[11.5px] font-semibold uppercase tracking-wide text-subtle mb-1.5">Risk questionnaire</div>
+          {assessFirst && (
+            <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900 flex items-start gap-2" role="status" data-testid="risk-assess-first">
+              <Gauge className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>Assess the risk first: approval cannot be requested and the change cannot be put on a CAB agenda until it carries a level (<span className="font-mono">changes.require_assessment_for_approval</span>).</span>
+            </div>
+          )}
           {questions.length === 0 ? (
             <div className="text-[12.5px] text-subtle">No risk questions are configured (Administration → Change risk questions).</div>
           ) : (

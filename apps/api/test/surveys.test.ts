@@ -34,16 +34,19 @@ import { findReport } from '../src/modules/reports/registry';
 import { executeReport, runReport } from '../src/modules/reports/service';
 import '../src/modules/reports/definitions';
 import { toolByName, availableTools } from '../src/modules/ai/tools';
-import { relaxCreationRules, relaxStateRules } from './_settings';
+import { relaxCreationRules, relaxStateRules, relaxChangeRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The change, problem and approval rules (commit 5) too: the fixtures resolve bare problems.
+let restoreChangeRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
   restoreStateRules = await relaxStateRules();
+  restoreChangeRules = await relaxChangeRules();
 });
 
 
@@ -878,6 +881,7 @@ describe('customer satisfaction surveys', () => {
 });
 
 afterAll(async () => {
+  await restoreChangeRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

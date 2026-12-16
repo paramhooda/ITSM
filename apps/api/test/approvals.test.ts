@@ -20,15 +20,21 @@ import { addComment } from '../src/modules/tickets/activity';
 import * as approvals from '../src/modules/tickets/approvals';
 import { loadTicket } from '../src/modules/tickets/common';
 import * as portal from '../src/modules/portal/service';
-import { withSetting, relaxCreationRules, relaxStateRules } from './_settings';
+import { createConfig, updateConfig, deleteConfig, customersWithoutApproverCount } from '../src/modules/config/service';
+import { customerUsers, listCustomers } from '../src/modules/customers/service';
+import { customerListQuery } from '../src/modules/customers/schemas';
+import { withSetting, relaxCreationRules, relaxStateRules, relaxChangeRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The change, problem and approval rules (commit 5) as well: the fixtures request approval on bare changes and decide steps as the administrator; the cases at the end of this file turn each rule on where they test it.
+let restoreChangeRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreChangeRules = await relaxChangeRules();
   // The expiry sweep of this file reaches every overdue approval in the database, the demo's changes included: the change approval gate stays on so those land on Draft, waiting for approval, as the rules say.
   restoreStateRules = await relaxStateRules({ except: ['enforcement.change_approval_before_scheduled'] });
 });
@@ -955,7 +961,155 @@ describe('the customer-approver fallback (approvals.customer_fallback_workflow_k
   });
 });
 
+describe('the approval rules (Administration → Settings → Enforcement, commit 5)', () => {
+  const details = (e: unknown) => (e as { details: { rule: string; missing: string[]; fields?: string[] } }).details;
+  const noApprover = { customer: '', user: '', inactive: '' };
+
+  beforeAll(async () => {
+    // An organisation whose portal users are a plain requester and a deactivated approver: nobody who may approve.
+    await withSystem(async (tx) => {
+      const [c] = await tx.insert(schema.customers).values({ code: `APQ${S.toUpperCase()}`, name: `Rule Org ${S}` }).returning();
+      noApprover.customer = c!.id;
+      const [u] = await tx.insert(schema.users).values({ email: `apr.rule.${S}@example.test`, name: 'Rae Requester', userType: 'customer', customerId: c!.id, status: 'active' }).returning();
+      const [gone] = await tx.insert(schema.users).values({ email: `apr.rule.gone.${S}@example.test`, name: 'Gone Approver', userType: 'customer', customerId: c!.id, status: 'disabled' }).returning();
+      noApprover.user = u!.id;
+      noApprover.inactive = gone!.id;
+      await tx.insert(schema.userRoles).values([
+        { userId: u!.id, roleId: await roleId(tx, 'customer_user'), customerId: c!.id },
+        { userId: gone!.id, roleId: await roleId(tx, 'customer_approver'), customerId: c!.id },
+      ]);
+    });
+  });
+
+  afterAll(async () => {
+    if (!noApprover.customer) return;
+    await withSystem(async (tx) => {
+      await tx.delete(schema.tickets).where(eq(schema.tickets.customerId, noApprover.customer));
+      await tx.delete(schema.users).where(inArray(schema.users.id, [noApprover.user, noApprover.inactive].filter(Boolean)));
+      await tx.delete(schema.customers).where(eq(schema.customers.id, noApprover.customer));
+    });
+  });
+
+  it('26. a request needs a written purpose; the preview refuses the same way; relaxed, the planner words one', async () => {
+    const t = await newTicket('request', 'Purpose rule');
+    await withSetting('enforcement.approval_purpose_required', true, async () => {
+      const err = await asAdmin(async (ctx) => approvals.planApproval(ctx, await loadTicket(ctx, t.id), { approver: { kind: 'customer_admin' } })).catch((e: unknown) => e);
+      expect(err).toMatchObject({ statusCode: 422, message: `Say what needs approving on ${t.number}` });
+      expect(details(err)).toMatchObject({ rule: 'enforcement.approval_purpose_required', missing: ['a purpose'], fields: ['purpose'] });
+      await expect(asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: '   ' }))).rejects.toMatchObject({ statusCode: 422 });
+      const plan = await asAdmin(async (ctx) => approvals.planApproval(ctx, await loadTicket(ctx, t.id), { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+      expect(plan.purpose).toBe('Approve the licence');
+    });
+    const relaxed = await asAdmin(async (ctx) => approvals.planApproval(ctx, await loadTicket(ctx, t.id), { approver: { kind: 'customer_admin' } }));
+    expect(relaxed.purpose).toBeTruthy();
+  });
+
+  it('27. staff cannot ask an organisation with nobody who may approve; the refusal names the organisation and the remedy; a deactivated approver counts for nobody; the attention count and the list filter agree; a catalog auto-approval keeps the fallback and its note', async () => {
+    // The one predicate: the deactivated approver does not make the organisation approvable, on the planner's side nor on the organisation's user list.
+    expect(await withSystem((tx) => approvals.organisationHasApprover(tx, noApprover.customer))).toBe(false);
+    expect(await withSystem((tx) => approvals.organisationHasApprover(tx, ids.customer))).toBe(true);
+    const users = await asAdmin((ctx) => customerUsers(ctx, noApprover.customer));
+    expect(users.map((u) => [u.name, u.canApprove])).toEqual([['Gone Approver', false], ['Rae Requester', false]]);
+    const ours = await asAdmin((ctx) => customerUsers(ctx, ids.customer));
+    expect(ours.find((u) => u.id === ids.portalApprover)!.canApprove).toBe(true);
+    expect(ours.find((u) => u.id === ids.portalUser)!.canApprove).toBe(false);
+    const t = await newTicket('request', 'Approver rule', { customerId: noApprover.customer, requesterUserId: noApprover.user });
+    await withSetting('enforcement.approval_customer_approver_required', true, async () => {
+      const err = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' })).catch((e: unknown) => e);
+      expect(err).toMatchObject({ statusCode: 422, message: expect.stringMatching(new RegExp(`^Rule Org ${S} has no one who may approve; add a customer approver on Portal → Users or ask a role instead \\(.+ takes catalog requests in the meantime\\)$`)) });
+      expect(details(err)).toMatchObject({ rule: 'enforcement.approval_customer_approver_required', missing: ['someone who may approve'], fields: ['organisationHasApprover'] });
+      expect((await steps(t.id)).length).toBe(0);
+      // The remedy the message names: a role instead.
+      const started = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'role', ref: 'service_manager' }, purpose: 'Approve the licence' }));
+      expect(firstStep(started.items)).toBeDefined();
+      // The door: the attention count and the list filter name the same organisations.
+      const count = await withSystem((tx) => customersWithoutApproverCount(tx));
+      const listed = await asAdmin((ctx) => listCustomers(ctx, customerListQuery.parse({ approver: 'none', pageSize: 200 })));
+      expect(listed.total).toBe(count);
+      expect(listed.items.some((c) => c.id === noApprover.customer)).toBe(true);
+      expect(listed.items.some((c) => c.id === ids.customer)).toBe(false);
+      const withOne = await asAdmin((ctx) => listCustomers(ctx, customerListQuery.parse({ approver: 'any', pageSize: 200 })));
+      expect(withOne.items.some((c) => c.id === ids.customer)).toBe(true);
+      expect(withOne.items.some((c) => c.id === noApprover.customer)).toBe(false);
+      // A catalog item carrying the Customer approval workflow is not a staff request: creation falls back to the Service manager workflow and the timeline says so.
+      const [wf] = await withSystem((tx) => tx.select({ id: schema.approvalWorkflows.id }).from(schema.approvalWorkflows).where(eq(schema.approvalWorkflows.key, 'customer_approval')));
+      const [item] = await withSystem((tx) => tx.insert(schema.catalogItems).values({ key: `apr_rule_item_${S}`, name: `Rule item ${S}`, approvalWorkflowId: wf!.id, formSchema: [{ key: 'why', label: 'Why', type: 'text', required: true }] }).returning());
+      try {
+        const auto = await asAdmin((ctx) => createTicket(ctx, { type: 'request', customerId: noApprover.customer, title: `From the rule item ${S}`, catalogItemId: item!.id, formData: { why: 'needed' }, requesterUserId: noApprover.user } as never));
+        expect((await steps(auto.id)).map((r) => r.approverRoleKey)).toEqual(['service_manager']);
+        expect((await activities(auto.id, 'approval')).some((a) => a.summary === `No customer approver at Rule Org ${S}; routed to Service manager approval`)).toBe(true);
+      } finally {
+        await withSystem(async (tx) => {
+          await tx.delete(schema.tickets).where(eq(schema.tickets.catalogItemId, item!.id));
+          await tx.delete(schema.catalogItems).where(eq(schema.catalogItems.id, item!.id));
+        });
+      }
+    });
+    // Relaxed, the count is zero whatever the data: the door is shut with the rule.
+    expect(await withSystem((tx) => customersWithoutApproverCount(tx))).toBe(0);
+  });
+
+  it('28. an active approval workflow is saved only with every step named and addressed; an inactive one may be half-built; relaxed, both are saved', async () => {
+    const made: string[] = [];
+    try {
+      await withSetting('enforcement.workflow_steps_complete', true, async () => {
+        const noSteps = await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `No steps ${S}`, steps: [], isActive: true })).catch((e: unknown) => e);
+        expect(noSteps).toMatchObject({ statusCode: 422, message: 'Step 1 of the workflow needs a name and an addressee' });
+        expect(details(noSteps)).toMatchObject({ rule: 'enforcement.workflow_steps_complete', fields: ['steps'] });
+        const unaddressed = await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `Unaddressed ${S}`, steps: [{ name: 'Manager', approverType: 'role', approverRef: 'service_manager' }, { name: 'Owner', approverType: 'team', approverRef: null }], isActive: true })).catch((e: unknown) => e);
+        expect(unaddressed).toMatchObject({ statusCode: 422, message: 'Step 2 of the workflow needs a team' });
+        // A customer step needs no reference; an inactive workflow is saved half-built, and turning it on is the moment the rule bites.
+        const ok = (await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `Complete ${S}`, steps: [{ name: 'Manager', approverType: 'role', approverRef: 'service_manager' }, { name: 'Customer', approverType: 'customer_admin' }], isActive: true }))) as { id: string };
+        made.push(ok.id);
+        const draft = (await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `Draft ${S}`, steps: [{ name: 'Owner', approverType: 'user', approverRef: null }], isActive: false }))) as { id: string };
+        made.push(draft.id);
+        const activate = await asAdmin((ctx) => updateConfig(ctx, 'approval-workflows', draft.id, { isActive: true })).catch((e: unknown) => e);
+        expect(activate).toMatchObject({ statusCode: 422, message: 'Step 1 of the workflow needs a user' });
+        await asAdmin((ctx) => updateConfig(ctx, 'approval-workflows', draft.id, { isActive: true, steps: [{ name: 'Owner', approverType: 'user', approverRef: ids.manager }] }));
+      });
+      const relaxed = (await asAdmin((ctx) => createConfig(ctx, 'approval-workflows', { name: `Relaxed ${S}`, steps: [{ name: 'Owner', approverType: 'user', approverRef: null }], isActive: true }))) as { id: string };
+      made.push(relaxed.id);
+    } finally {
+      for (const id of made) await asAdmin((ctx) => deleteConfig(ctx, 'approval-workflows', id)).catch(() => undefined);
+    }
+  });
+
+  it('29. staff deciding a step addressed to someone else say so and leave a note; the addressee decides as before; the timeline names both; relaxed, the decision passes bare', async () => {
+    const t = await newTicket('request', 'On behalf rule');
+    const started = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+    const step = firstStep(started.items);
+    await withSetting('enforcement.approve_on_behalf_note_required', true, async () => {
+      const bare = await asAdmin((ctx) => approvals.decide(ctx, t.id, step.id, 'approved')).catch((e: unknown) => e);
+      expect(bare).toMatchObject({ statusCode: 422, message: 'You are not the addressee of this step; approve on behalf with a note' });
+      expect(details(bare)).toMatchObject({ rule: 'enforcement.approve_on_behalf_note_required', missing: ['approve on behalf', 'a note'], fields: ['onBehalf', 'comment'] });
+      const noNote = await asAdmin((ctx) => approvals.decide(ctx, t.id, step.id, 'approved', null, { onBehalf: true })).catch((e: unknown) => e);
+      expect(details(noNote)).toMatchObject({ missing: ['a note'] });
+      const noFlag = await asAdmin((ctx) => approvals.decide(ctx, t.id, step.id, 'approved', 'Confirmed by phone with the customer administrator.')).catch((e: unknown) => e);
+      expect(details(noFlag)).toMatchObject({ missing: ['approve on behalf'] });
+      expect((await row(t.id)).approvalStatus).toBe('pending');
+      await asAdmin((ctx) => approvals.decide(ctx, t.id, step.id, 'approved', 'Confirmed by phone with the customer administrator.', { onBehalf: true }));
+      expect((await row(t.id)).approvalStatus).toBe('approved');
+      const note = (await activities(t.id, 'approval')).find((a) => /on behalf of/.test(a.summary))!;
+      const [org] = await withSystem((tx) => tx.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, ids.customer)));
+      expect(note.summary).toBe(`Customer approval approved on behalf of the approvers of ${org!.name} by ${admin.name}: Confirmed by phone with the customer administrator.`);
+      expect((note.data as { onBehalfOf: string }).onBehalfOf).toBe(`the approvers of ${org!.name}`);
+      // The addressee needs neither.
+      const own = await newTicket('request', 'Own decision');
+      const s2 = await asAdmin((ctx) => approvals.requestApproval(ctx, own.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+      await asPortalAdmin((ctx) => approvals.decide(ctx, own.id, firstStep(s2.items).id, 'approved'));
+      expect((await row(own.id)).approvalStatus).toBe('approved');
+      expect((await activities(own.id, 'approval')).some((a) => /on behalf of/.test(a.summary))).toBe(false);
+    });
+    const relaxed = await newTicket('request', 'Relaxed on behalf');
+    const s3 = await asAdmin((ctx) => approvals.requestApproval(ctx, relaxed.id, { approver: { kind: 'customer_admin' }, purpose: 'Approve the licence' }));
+    await asAdmin((ctx) => approvals.decide(ctx, relaxed.id, firstStep(s3.items).id, 'approved'));
+    expect((await row(relaxed.id)).approvalStatus).toBe('approved');
+    expect((await activities(relaxed.id, 'approval')).find((a) => /approved/.test(a.summary))!.summary).toMatch(/on behalf of the approvers of .* by/);
+  });
+});
+
 afterAll(async () => {
+  await restoreChangeRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

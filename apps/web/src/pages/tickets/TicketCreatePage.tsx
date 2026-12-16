@@ -454,10 +454,10 @@ export default function TicketCreatePage() {
                 <Field label="Risk">
                   <Select value={f.riskId} onChange={(e) => patch({ riskId: e.target.value })} placeholder="Default" options={options('change_risk').map((o) => ({ value: o.id, label: o.label }))} />
                 </Field>
-                <Field label="Scheduled start">
+                <Field label="Planned start">
                   <Input type="datetime-local" value={f.scheduledStart} onChange={(e) => patch({ scheduledStart: e.target.value })} />
                 </Field>
-                <Field label="Scheduled end">
+                <Field label="Planned end">
                   <Input type="datetime-local" value={f.scheduledEnd} onChange={(e) => patch({ scheduledEnd: e.target.value })} />
                 </Field>
                 {previewKey && conflictPreview.data && (

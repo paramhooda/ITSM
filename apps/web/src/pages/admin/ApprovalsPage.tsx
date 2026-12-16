@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Plus, Pencil, Trash2, X, ChevronUp, ChevronDown } from 'lucide-react';
-import { Button, Select, Input, Badge, type Column } from '@/components/ui';
-import { useLookups, useEngineers } from '@/hooks/useLookups';
+import { Button, Select, Input, Badge, Field, MissingLine, type Column } from '@/components/ui';
+import { useLookups, useEngineers, useEnforcement } from '@/hooks/useLookups';
 import { useConfigFilter } from '@/hooks/useConfigFilter';
 import { SectionHeader } from '@/components/admin/AdminLayout';
 import { ConfigTable, ActiveDot, MutedCell } from '@/components/admin/ConfigTable';
@@ -35,12 +35,21 @@ const APPROVER_TYPES = [
 
 type Values = Record<string, unknown>;
 
-/** Approval workflows: the list with the search and the include-inactive switch in the URL (`q`, `inactive`). */
+/** The steps of a workflow that still lack their addressee (a role, a team or a user), by number, as the API refuses them. */
+const incompleteSteps = (steps: Step[]) => steps.map((s, i) => (['role', 'team', 'user'].includes(s.approverType) && !s.approverRef ? i + 1 : 0)).filter(Boolean);
+
+/**
+ * Approval workflows: the list with the search and the include-inactive switch in the URL (`q`, `inactive`). An active
+ * workflow needs every step addressed (`enforcement.workflow_steps_complete`: the editor marks the approver of each
+ * role, team or user step and the save is held with the reason); an inactive one may be saved half-built.
+ */
 export default function ApprovalsPage() {
   const q = useConfigKind<Workflow>('approval-workflows');
   const { create, update, remove } = useConfigMutations('approval-workflows', { label: 'Approval workflow' });
   const editor = useEditor<Workflow>();
   const lookups = useLookups();
+  const enf = useEnforcement();
+  const stepsRule = enf['enforcement.workflow_steps_complete'];
   const roles = useRoles();
   const engineers = useEngineers();
 
@@ -63,13 +72,17 @@ export default function ApprovalsPage() {
     { key: 'name', label: 'Name', type: 'text', required: true },
     { key: 'isActive', label: 'Active', type: 'boolean' },
     { key: 'description', label: 'Description', type: 'textarea', rows: 2 },
-    { key: 'steps', label: 'Steps (in order)', type: 'custom', render: ({ value, onChange }) => <StepsEditor value={(value as Step[]) ?? []} onChange={onChange} /> },
+    { key: 'steps', label: 'Steps (in order)', type: 'custom', render: ({ value, onChange, values }) => <StepsEditor value={(value as Step[]) ?? []} onChange={onChange} isActive={!!values.isActive} rule={stepsRule} /> },
   ];
 
   async function submit(v: Values) {
     const steps = ((v.steps as Step[]) ?? []).map((s) => ({ name: s.name?.trim() || (['customer', 'customer_admin'].includes(s.approverType) ? 'Customer approval' : APPROVER_TYPES.find((t) => t.value === s.approverType)?.label) || 'Approval', approverType: s.approverType, approverRef: ['role', 'team', 'user'].includes(s.approverType) ? s.approverRef || null : null, required: s.required ?? 'any' }));
-    if (!steps.length) throw new Error('Add at least one approval step');
-    if (steps.some((s) => ['role', 'team', 'user'].includes(s.approverType) && !s.approverRef)) throw new Error('Each role/team/user step needs an approver');
+    // An active workflow is complete (the API refuses it otherwise); an inactive one may be saved half-built and finished later.
+    if (v.isActive && stepsRule) {
+      if (!steps.length) throw new Error('Step 1 of the workflow needs a name and an addressee: add a step, or save the workflow inactive');
+      const open = incompleteSteps(steps);
+      if (open.length) throw new Error(`Step ${open[0]} of the workflow needs an approver (a role, a team or a user), or save the workflow inactive`);
+    }
     const body = { name: v.name, description: v.description || null, steps, isActive: !!v.isActive };
     if (editor.row) await update.mutateAsync({ id: editor.row.id, ...body });
     else await create.mutateAsync(body);
@@ -120,8 +133,11 @@ export default function ApprovalsPage() {
   );
 }
 
-function StepsEditor({ value, onChange }: { value: Step[]; onChange: (v: unknown) => void }) {
+function StepsEditor({ value, onChange, isActive, rule }: { value: Step[]; onChange: (v: unknown) => void; /** The workflow is active. */ isActive: boolean; /** `enforcement.workflow_steps_complete` is on. */ rule: boolean }) {
+  // Active with the rule on: every role, team or user step marks its approver.
+  const active = isActive && rule;
   const lookups = useLookups();
+  const open = active ? incompleteSteps(value) : [];
   const roles = useRoles();
   const engineers = useEngineers();
   const update = (i: number, patch: Partial<Step>) => onChange(value.map((s, j) => (j === i ? { ...s, ...patch } : s)));
@@ -150,16 +166,25 @@ function StepsEditor({ value, onChange }: { value: Step[]; onChange: (v: unknown
             <button type="button" className="h-7 w-7 inline-flex items-center justify-center rounded text-subtle hover:text-red-600" onClick={() => onChange(value.filter((_, j) => j !== i))} title="Remove step"><X className="h-3.5 w-3.5" /></button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pl-8">
-            <Select value={s.approverType} options={APPROVER_TYPES} onChange={(e) => update(i, { approverType: e.target.value as Step['approverType'], approverRef: null })} />
-            {['role', 'team', 'user'].includes(s.approverType) ? <Select value={s.approverRef ?? ''} placeholder="Select…" options={refOptions(s)} onChange={(e) => update(i, { approverRef: e.target.value || null })} /> : <div className="text-[12px] text-subtle self-center">Resolved from the ticket's customer</div>}
-            <Select value={s.required ?? 'any'} options={[{ value: 'any', label: 'Any approver suffices' }, { value: 'all', label: 'All approvers required' }]} onChange={(e) => update(i, { required: e.target.value as Step['required'] })} />
+            <Field label="Approved by">
+              <Select value={s.approverType} options={APPROVER_TYPES} onChange={(e) => update(i, { approverType: e.target.value as Step['approverType'], approverRef: null })} />
+            </Field>
+            <Field label="Who" rule="enforcement.workflow_steps_complete" required={active && ['role', 'team', 'user'].includes(s.approverType)}>
+              {['role', 'team', 'user'].includes(s.approverType) ? <Select value={s.approverRef ?? ''} placeholder="Select…" options={refOptions(s)} onChange={(e) => update(i, { approverRef: e.target.value || null })} data-testid={`step-${i + 1}-approver`} /> : <div className="text-[12px] text-subtle h-9 flex items-center">Resolved from the ticket's customer</div>}
+            </Field>
+            <Field label="Agreement">
+              <Select value={s.required ?? 'any'} options={[{ value: 'any', label: 'Any approver suffices' }, { value: 'all', label: 'All approvers required' }]} onChange={(e) => update(i, { required: e.target.value as Step['required'] })} />
+            </Field>
           </div>
         </div>
       ))}
-      <div>
+      <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="outline" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => onChange([...value, { name: '', approverType: 'role', approverRef: null, required: 'any' }])}>
           Add step
         </Button>
+        {active && !value.length && <MissingLine items={['a step']} testId="workflow-steps-missing" />}
+        {open.length > 0 && <MissingLine items={open.map((n) => `an approver on step ${n}`)} testId="workflow-steps-missing" />}
+        {rule && !isActive && <span className="text-[12px] text-subtle">An inactive workflow may be saved half-built.</span>}
       </div>
     </div>
   );

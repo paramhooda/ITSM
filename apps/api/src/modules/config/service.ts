@@ -10,7 +10,9 @@ import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
 import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
-import { enforcementResetValues, loadEnforcement, validateEnforcementSetting } from '@/modules/config/enforcement';
+import { enforcementResetValues, loadEnforcement, refuse, validateEnforcementSetting } from '@/modules/config/enforcement';
+import { customerHasApproverSql } from '@/modules/customers/approvers';
+import { openTasksSql, pirHeldSql } from '@/modules/tickets/closable';
 import { ENFORCEMENT_FLIPPED_DEFAULTS, ENFORCEMENT_SHIPPED_THROUGH, enforcementIsDefault, shippedEnforcementRules } from '@itsm/shared';
 
 /**
@@ -317,6 +319,23 @@ function validateConfigInput(kind: string, input: Record<string, unknown>, merge
   }
 }
 
+/**
+ * An active approval workflow has complete steps (`enforcement.workflow_steps_complete`): at least one, and every step
+ * addressed to a user, a team or a role names it. An inactive workflow may be saved half-built. `merged` is the row as
+ * it will stand (the input on create, before + patch on update).
+ */
+async function assertWorkflowStepsComplete(tx: Ctx['tx'], merged: Record<string, unknown>) {
+  if (merged.isActive === false) return;
+  const enf = await loadEnforcement(tx);
+  if (!enf['enforcement.workflow_steps_complete']) return;
+  const steps = Array.isArray(merged.steps) ? (merged.steps as { approverType?: string; approverRef?: string | null }[]) : [];
+  if (!steps.length) refuse('enforcement.workflow_steps_complete', { count: 1 }, ['name and an addressee'], ['steps']);
+  steps.forEach((step, i) => {
+    const type = step?.approverType ?? '';
+    if (['user', 'team', 'role'].includes(type) && !(typeof step.approverRef === 'string' && step.approverRef.trim())) refuse('enforcement.workflow_steps_complete', { count: i + 1 }, [type], ['steps']);
+  });
+}
+
 export async function listConfig(ctx: Ctx, kind: string) {
   const def = tableOf(kind);
   const t = def.table as typeof schema.businessCalendars;
@@ -328,6 +347,7 @@ export async function createConfig(ctx: Ctx, kind: string, input: Record<string,
   const def = tableOf(kind);
   if (kind === 'notification-categories') throw new ValidationError('Categories cannot be added');
   validateConfigInput(kind, input);
+  if (kind === 'approval-workflows') await assertWorkflowStepsComplete(ctx.tx, input);
   const [row] = await ctx.tx.insert(def.table as typeof schema.businessCalendars).values(input as never).returning();
   const key = (row as { key?: unknown }).key;
   if (typeof key === 'string' && key) await clearTombstone(ctx.tx, getTableName(def.table), key);
@@ -342,6 +362,7 @@ export async function updateConfig(ctx: Ctx, kind: string, id: string, patch: Re
   if (!before) throw new NotFoundError(def.label);
   const { id: _id, createdAt: _c, isSystem: _s, ...rest } = patch;
   validateConfigInput(kind, rest, { ...(before as Record<string, unknown>), ...rest });
+  if (kind === 'approval-workflows') await assertWorkflowStepsComplete(ctx.tx, { ...(before as Record<string, unknown>), ...rest });
   if (kind === 'notification-categories') {
     const row = before as unknown as typeof schema.notificationCategories.$inferSelect;
     if (row.key === 'briefing') throw new ValidationError('The daily briefing is chosen by each person on their profile');
@@ -502,7 +523,7 @@ export async function unusedSlaPolicyCount(tx: Ctx['tx']): Promise<number> {
 
 /**
  * Resolved tickets the auto-close job skips because a person could not close them either: open or in-progress tasks
- * while `enforcement.open_tasks_block_resolve` is on (the review rules of later commits join here). Zero while the rule
+ * while `enforcement.open_tasks_block_resolve` is on (the post-implementation review has its own count, `resolvedPirMissingCount`). Zero while the rule
  * is relaxed: the job then closes them.
  */
 export async function resolvedNotClosableCount(ctx: Ctx): Promise<number> {
@@ -514,8 +535,25 @@ export async function resolvedNotClosableCount(ctx: Ctx): Promise<number> {
   const rows = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(schema.tickets)
-    .where(and(...fence, sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} = 'resolved')`, sql`exists (select 1 from ${schema.ticketTasks} k where k.ticket_id = ${schema.tickets.id} and k.status in ('open', 'in_progress'))`));
+    .where(and(...fence, sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} = 'resolved')`, openTasksSql(schema.tickets.id)));
   return Number(rows[0]?.n ?? 0);
+}
+
+/**
+ * Resolved changes the auto-close job skips because the post-implementation review is missing (`enforcement.change_pir_required`:
+ * every non-standard change under `all`, high-risk ones under `high_risk`). Zero while the rule is relaxed to `none`.
+ */
+export async function resolvedPirMissingCount(ctx: Ctx): Promise<{ count: number; highRiskOnly: boolean }> {
+  const tx = ctx.tx;
+  const enf = await loadEnforcement(tx);
+  const held = pirHeldSql(enf, schema.tickets.id, schema.tickets.type);
+  if (!held) return { count: 0, highRiskOnly: false };
+  const fence = ctx.can('soc:read') ? [] : [ne(schema.tickets.domain, 'soc')];
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.tickets)
+    .where(and(...fence, sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} = 'resolved')`, held));
+  return { count: Number(rows[0]?.n ?? 0), highRiskOnly: enf['enforcement.change_pir_required'] === 'high_risk' };
 }
 
 /** Active customers with no configuration item and no asset: `enforcement.ci_before_resolve` passes their incidents, so the gap is shown here rather than hidden. Zero while the rule is relaxed. */
@@ -529,6 +567,21 @@ export async function customersWithoutCmdbCount(tx: Ctx['tx']): Promise<number> 
   return Number(rows[0]?.n ?? 0);
 }
 
+/**
+ * Active customers with nobody who may approve: a staff request for their approval is refused with the remedy under
+ * `enforcement.approval_customer_approver_required`, and a catalog request falls back to the staff workflow with a note,
+ * so the gap is shown here. Zero while the rule is relaxed. The same predicate as `canApproveFor`.
+ */
+export async function customersWithoutApproverCount(tx: Ctx['tx']): Promise<number> {
+  const enf = await loadEnforcement(tx);
+  if (!enf['enforcement.approval_customer_approver_required']) return 0;
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.customers)
+    .where(and(eq(schema.customers.isActive, true), sql`not ${customerHasApproverSql(schema.customers.id)}`));
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   if (!ctx.can('admin:config') && !ctx.can('admin:system')) throw new ForbiddenError('Missing permission: admin:config or admin:system');
   const now = Date.now();
@@ -536,7 +589,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   const in14Days = new Date(now + 14 * 86_400_000);
   const n = sql<number>`count(*)::int`;
   const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
-  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, customersWithoutCmdb] = await Promise.all([
+  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, pirMissing, customersWithoutCmdb, customersWithoutApprover] = await Promise.all([
     count(ctx.tx.select({ n }).from(schema.notificationOutbox).where(and(eq(schema.notificationOutbox.status, 'failed'), gte(schema.notificationOutbox.createdAt, dayAgo)))),
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
@@ -548,12 +601,16 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     count(ctx.tx.select({ n }).from(schema.escalationRules).where(eq(schema.escalationRules.isActive, false))),
     enforcementRelaxedCount(ctx.tx),
     resolvedNotClosableCount(ctx),
+    resolvedPirMissingCount(ctx),
     customersWithoutCmdbCount(ctx.tx),
+    customersWithoutApproverCount(ctx.tx),
   ]);
   const all: AttentionItem[] = [
     { key: 'enforcement_relaxed', label: 'Enforcement rules relaxed from the shipped defaults', count: enforcementRelaxed, tone: 'warn', to: '/admin/settings?group=enforcement&view=changed' },
     { key: 'resolved_not_closable', label: 'Resolved tickets automatic closure cannot close (open tasks)', count: resolvedNotClosable, tone: 'warn', to: '/tickets?statusCategory=resolved&openTasks=true' },
+    { key: 'resolved_pir_missing', label: 'Resolved changes automatic closure cannot close (no post-implementation review)', count: pirMissing.count, tone: 'warn', to: `/tickets?statusCategory=resolved&type=change&pirMissing=true${pirMissing.highRiskOnly ? '&riskLevel=high' : ''}` },
     { key: 'customers_without_cmdb', label: 'Customers with no configuration items and no assets (the CI rule passes them)', count: customersWithoutCmdb, tone: 'info', to: '/customers/accounts?cmdb=none' },
+    { key: 'customers_without_approver', label: 'Customers whose approvals fall back to staff (nobody there may approve)', count: customersWithoutApprover, tone: 'info', to: '/customers/accounts?approver=none' },
     { key: 'outbox_failed', label: 'Notification deliveries failed in the last 24 hours', count: outboxFailed, tone: 'bad', to: '/admin/outbox' },
     { key: 'integrations_silent', label: 'Active integrations with no events in the last 24 hours', count: integrationsSilent, tone: 'warn', to: '/admin/integrations?tab=integrations' },
     { key: 'api_keys_expiring', label: 'API keys expired or expiring within 14 days', count: keysExpiring, tone: 'warn', to: '/admin/api-keys' },

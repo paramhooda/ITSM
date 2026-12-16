@@ -16,7 +16,7 @@ import { TICKET_LIST_OPEN_CATEGORIES, PORTAL_TICKET_LINK_KEYS } from './ticketLi
 export const TICKET_LIST_DEFAULTS: Record<string, string> = { statusCategory: TICKET_LIST_OPEN_CATEGORIES, sort: 'lastActivityAt', order: 'desc' };
 
 /** Keys copied to the API as they are when set (comma lists included). */
-export const PASS_THROUGH = ['customerId', 'priorityId', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'domain', 'categoryId', 'securitySeverityId', 'statusId', 'waitingOn', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'openTasks'] as const;
+export const PASS_THROUGH = ['customerId', 'priorityId', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'domain', 'categoryId', 'securitySeverityId', 'statusId', 'waitingOn', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'openTasks', 'pirMissing'] as const;
 
 export type ListState = Record<string, string | undefined>;
 

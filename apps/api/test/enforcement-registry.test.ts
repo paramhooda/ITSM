@@ -48,7 +48,29 @@ const shipped = shippedEnforcementRules();
 const later = ENFORCEMENT_RULE_LIST.filter((r) => r.enforcedIn > ENFORCEMENT_SHIPPED_THROUGH);
 const shippedFlips = ENFORCEMENT_FLIPPED_DEFAULTS.filter((f) => f.enforcedIn <= ENFORCEMENT_SHIPPED_THROUGH);
 const creationKeys: EnforcementKey[] = ['enforcement.ticket_classification_required', 'enforcement.ticket_impact_urgency_required', 'enforcement.ticket_requester_required', 'enforcement.ticket_description_required', 'enforcement.security_severity_required'];
-const stateKeys: EnforcementKey[] = ['enforcement.team_before_work', 'enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.close_code_required', 'enforcement.classification_before_resolve', 'enforcement.ci_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve', 'enforcement.change_approval_before_scheduled'];
+/** The per-state rows in table order: the commit 4 rows and the change and problem rows of commit 5 between them. */
+const stateKeys: EnforcementKey[] = [
+  'enforcement.team_before_work',
+  'enforcement.resolution_code_required',
+  'enforcement.resolution_notes_required',
+  'enforcement.change_implementation_notes_required',
+  'enforcement.close_code_required',
+  'enforcement.classification_before_resolve',
+  'enforcement.ci_before_resolve',
+  'enforcement.assignee_before_resolve',
+  'enforcement.problem_fix_before_resolve',
+  'enforcement.open_tasks_block_resolve',
+  'enforcement.change_pir_required',
+  'enforcement.change_plans_required',
+  'enforcement.change_window_before_scheduled',
+  'enforcement.change_approval_before_scheduled',
+  'enforcement.change_cab_before_implementing',
+  'enforcement.problem_root_cause_required',
+  'enforcement.problem_workaround_required',
+];
+const stateKeysOf4: EnforcementKey[] = ['enforcement.team_before_work', 'enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.close_code_required', 'enforcement.classification_before_resolve', 'enforcement.ci_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve', 'enforcement.change_approval_before_scheduled'];
+/** The commit 5 rules enforced outside the status core: the approvals planner, the CAB, the decision, the workflow editor. */
+const approvalKeys: EnforcementKey[] = ['enforcement.change_assessment_required', 'enforcement.approval_purpose_required', 'enforcement.approval_customer_approver_required', 'enforcement.workflow_steps_complete', 'enforcement.approve_on_behalf_note_required'];
 
 let fx: PairFixture;
 let portal: Principal;
@@ -93,11 +115,12 @@ describe('enforcement registry: invariants', () => {
       expect(r.description.length, r.key).toBeGreaterThan(20);
     }
     expect(ENFORCEMENT_RULE_LIST.length).toBe(52);
-    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys].sort());
+    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys, ...approvalKeys].sort());
     for (const key of stateKeys) {
-      expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(4);
+      expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(stateKeysOf4.includes(key) ? 4 : 5);
       expect(STATE_RULES.some((r) => r.key === key), `${key} in STATE_RULES`).toBe(true);
     }
+    for (const key of approvalKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(5);
     expect(STATE_RULES.map((r) => r.key)).toEqual(stateKeys);
   });
 
@@ -313,8 +336,10 @@ describe('enforcement registry: settings validation and reset', () => {
   it('the reset writes every shipped default and the flipped lifecycle values over relaxed rows, never a later commit\'s key, and audits the keys; a per-key reset touches that key alone', async () => {
     const planned = enforcementResetValues('enforcement');
     expect(planned.map((r) => r.key).sort()).toEqual([...shipped.map((r) => r.key), ...shippedFlips.map((f) => f.key)].sort());
-    expect(planned.some((r) => r.key === 'changes.require_assessment_for_approval')).toBe(false);
-    expect(() => enforcementResetValues('enforcement', ['enforcement.change_pir_required'])).toThrow(/Not a shipped enforcement setting/);
+    // The two change flips shipped with commit 5; a commit 6 key is not a shipped setting yet.
+    expect(planned.some((r) => r.key === 'changes.require_assessment_for_approval' && r.value === true)).toBe(true);
+    expect(planned.some((r) => r.key === 'changes.block_blackout_scheduling' && r.value === true)).toBe(true);
+    expect(() => enforcementResetValues('enforcement', ['enforcement.catalog_item_team_required'])).toThrow(/Not a shipped enforcement setting/);
     const relaxedAll = Object.fromEntries(shipped.map((r) => [r.key, r.relaxed]));
     await asAdmin((ctx) => updateSettings(ctx, { ...relaxedAll, 'tickets.transition_rules': 'standard' }));
     const relaxedRows = await rows();

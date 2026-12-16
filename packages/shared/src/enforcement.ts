@@ -35,7 +35,7 @@ export const ENFORCEMENT_GROUPS: { key: EnforcementGroup; label: string }[] = [
 ];
 
 /** The last commit of the batch whose rules the API and the UI enforce; bumped by each commit's gate. */
-export const ENFORCEMENT_SHIPPED_THROUGH = 4;
+export const ENFORCEMENT_SHIPPED_THROUGH = 5;
 
 /** The variables a message template may use (`{what}` on a creation rule, which has no number yet). */
 export const ENFORCEMENT_MESSAGE_VARS = ['what', 'number', 'name', 'count', 'fields', 'customer'] as const;
@@ -457,7 +457,7 @@ const RULES = {
     enforcedIn: 5,
     label: 'An approver exists for a customer step',
     description: 'A staff request for a customer\'s approval is refused, with the remedy, when nobody at the organisation may approve; a request raised from the catalog keeps the fallback workflow with a note and the organisation is counted',
-    message: '{customer} has no one who may approve; add a customer approver on Portal → Users or ask a role instead',
+    message: '{customer} has no one who may approve; add a customer approver on Portal → Users or ask a role instead ({name} takes catalog requests in the meantime)',
     fields: ['organisationHasApprover'],
     apiPoint: 'planApproval where staff ask (the dialog, the API, the assistant)',
     uiPoint: 'RequestApprovalDialog shows the remedy; customer Setup strip',
@@ -1217,6 +1217,10 @@ export const WORKING_STATUS_KEYS: readonly string[] = ['in_progress', 'in_fulfil
 export const CHANGE_APPROVAL_GATED_KEYS: readonly string[] = ['scheduled', 'implementing'];
 /** The approval states that satisfy the change approval gate (a pre-approved standard change is `not_required`). */
 export const APPROVAL_SATISFIED: readonly string[] = ['approved', 'not_required'];
+/** The problem statuses that need the root cause first under `enforcement.problem_root_cause_required`. */
+export const PROBLEM_ROOT_CAUSE_GATED_KEYS: readonly string[] = ['root_cause_identified', 'known_error'];
+/** The problem status the known-error flag sets, and that needs the workaround under `enforcement.problem_workaround_required`. */
+export const KNOWN_ERROR_STATUS_KEY = 'known_error';
 
 /** What the per-state rules read of a ticket; the API loads it from the row and its children, the web from the detail payload. */
 export interface TicketStateView {
@@ -1246,6 +1250,29 @@ export interface TicketStateView {
   /** A change's implementation notes stand in for the resolution notes. */
   implementationNotes: string | null;
   closureCodeId: string | null;
+  // --- a change's record (the rows of commit 5 read these; null on the other types)
+  /** The template a standard change was raised from: exempt from the CAB and the post-implementation review. */
+  changeTemplateId: string | null;
+  /** The questionnaire's level (low, medium, high) the CAB and review rules read under `high_risk`; null until the risk is assessed. */
+  riskLevel: string | null;
+  implementationPlan: string | null;
+  testPlan: string | null;
+  backoutPlan: string | null;
+  communicationPlan: string | null;
+  scheduledStart: string | Date | null;
+  scheduledEnd: string | Date | null;
+  cabMeetingId: string | null;
+  /** The decision of the change's agenda item at that meeting (pending, approved, rejected, deferred); null without a meeting. */
+  cabDecision: string | null;
+  actualStart: string | Date | null;
+  actualEnd: string | Date | null;
+  pirOutcome: string | null;
+  pirNotes: string | null;
+  // --- a problem's record
+  rootCause: string | null;
+  workaround: string | null;
+  permanentFix: string | null;
+  fixChangeId: string | null;
 }
 
 /** The move the rules are checked for: the categories on both sides and the target's key. */
@@ -1260,6 +1287,10 @@ export interface StateMoveInput {
   resolutionCodeId?: string | null;
   resolutionNotes?: string | null;
   closureCodeId?: string | null;
+  /** What *Mark implemented* (or *Failed*) gives with a change's move: the notes and the actual times. */
+  implementationNotes?: string | null;
+  actualStart?: string | Date | null;
+  actualEnd?: string | Date | null;
 }
 
 /** The paths exempt from the per-state rules: a customer user (the portal keeps its own rules) and a flow-set move; auto-close from the closure code rule alone. */
@@ -1291,8 +1322,13 @@ export interface StateMissing extends EnforcementMissing {
 }
 
 const typeApplies = (key: EnforcementKey, type: TicketType) => (ENFORCEMENT_RULES[key].appliesTo ?? []).includes(type);
-const given = (v: string | null | undefined, stored: string | null) => (v !== undefined ? v : stored);
+const given = <T>(v: T | undefined, stored: T) => (v !== undefined ? v : stored);
 const text = (v: string | null | undefined) => (typeof v === 'string' && v.trim().length > 0 ? v : null);
+const present = (v: string | Date | null | undefined) => (v instanceof Date ? true : !!text(v));
+/** A standard change: raised from a template or typed standard. Pre-approved, never on a CAB agenda, no post-implementation review. */
+export const isStandardChange = (t: Pick<TicketStateView, 'type' | 'changeType' | 'changeTemplateId'>) => t.type === 'change' && (t.changeType === 'standard' || !!t.changeTemplateId);
+/** Whether a `none | high_risk | all` value holds this change (the CAB and review rules). */
+const riskGateBites = (value: 'none' | 'high_risk' | 'all', t: Pick<TicketStateView, 'riskLevel'>) => value === 'all' || (value === 'high_risk' && t.riskLevel === 'high');
 const RESOLVED_TARGETS: readonly (StatusCategory | null)[] = ['resolved'];
 /**
  * A move the resolve rules read: into a resolved status, or into Closed from anywhere but a resolved status (closing
@@ -1307,8 +1343,8 @@ const ENDED_TARGETS: readonly (StatusCategory | null)[] = ['closed', 'cancelled'
  * The mandatory fields per state, one row per rule, keyed by the move's target
  * and the ticket's type; read by the API (`assertStateRequirements`, the
  * auto-close job) and by the web (`stateRequirements`), so the greyed item, the
- * disabled button and the refusal agree word for word. Commits 5 and 6 grow the
- * table with the change, problem and major-incident rows.
+ * disabled button and the refusal agree word for word. Commit 5 added the change and problem rows; commit 6 adds the
+ * major-incident rows.
  */
 export const STATE_RULES: readonly StateRule[] = [
   // 6. A team (or an engineer) before work starts.
@@ -1329,7 +1365,21 @@ export const STATE_RULES: readonly StateRule[] = [
     key: 'enforcement.resolution_notes_required',
     dialog: true,
     applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.resolution_notes_required', t.type),
-    check: (enf, t, g) => (enf['enforcement.resolution_notes_required'] && !text(g.resolutionNotes) && !text(t.resolutionNotes) && !(t.type === 'change' && text(t.implementationNotes)) ? ['resolutionNotes'] : []),
+    check: (enf, t, g) => (enf['enforcement.resolution_notes_required'] && !text(g.resolutionNotes) && !text(t.resolutionNotes) && !(t.type === 'change' && text(given(g.implementationNotes, t.implementationNotes))) ? ['resolutionNotes'] : []),
+  },
+  // 21. What was done and the actual times, given with a change's Mark implemented or Failed (or stored before it).
+  {
+    key: 'enforcement.change_implementation_notes_required',
+    dialog: true,
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.change_implementation_notes_required', t.type),
+    check: (enf, t, g) => {
+      if (!enf['enforcement.change_implementation_notes_required']) return [];
+      const missing: string[] = [];
+      if (!text(given(g.implementationNotes, t.implementationNotes))) missing.push('implementationNotes');
+      if (!present(given(g.actualStart, t.actualStart))) missing.push('actualStart');
+      if (!present(given(g.actualEnd, t.actualEnd))) missing.push('actualEnd');
+      return missing;
+    },
   },
   // 9. A closure code to close or cancel (staff; the customer paths and auto-close carry their own).
   {
@@ -1372,12 +1422,43 @@ export const STATE_RULES: readonly StateRule[] = [
     applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.assignee_before_resolve', t.type),
     check: (enf, t) => (enf['enforcement.assignee_before_resolve'] && !t.assigneeId ? ['assigneeId'] : []),
   },
+  // 25. A permanent fix recorded, or a fix change linked, before a problem is resolved.
+  {
+    key: 'enforcement.problem_fix_before_resolve',
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.problem_fix_before_resolve', t.type),
+    check: (enf, t) => (enf['enforcement.problem_fix_before_resolve'] && !text(t.permanentFix) && !t.fixChangeId ? ['permanentFix'] : []),
+  },
   // 13. No open tasks before resolving or closing.
   {
     key: 'enforcement.open_tasks_block_resolve',
     applies: (move, t) => (RESOLVED_TARGETS.includes(move.toCategory) || move.toCategory === 'closed') && typeApplies('enforcement.open_tasks_block_resolve', t.type),
     check: (enf, t) => (enf['enforcement.open_tasks_block_resolve'] && t.openTaskCount > 0 ? ['tasks'] : []),
     count: (t) => t.openTaskCount,
+  },
+  // 22. The post-implementation review before a change is closed; a standard (template) change is exempt, `high_risk` holds high-risk changes alone.
+  {
+    key: 'enforcement.change_pir_required',
+    applies: (move, t) => move.toCategory === 'closed' && typeApplies('enforcement.change_pir_required', t.type),
+    check: (enf, t) => {
+      const v = enf['enforcement.change_pir_required'];
+      if (v === 'none' || isStandardChange(t) || !riskGateBites(v, t)) return [];
+      const missing: string[] = [];
+      if (!text(t.pirOutcome)) missing.push('pirOutcome');
+      if (!text(t.pirNotes)) missing.push('pirNotes');
+      return missing;
+    },
+  },
+  // 15. The plans before a change is scheduled or started (a template's plans count: they are copied onto the change).
+  {
+    key: 'enforcement.change_plans_required',
+    applies: (move, t) => CHANGE_APPROVAL_GATED_KEYS.includes(move.toKey) && typeApplies('enforcement.change_plans_required', t.type),
+    check: (enf, t) => enf['enforcement.change_plans_required'].filter((f) => !text(t[f as 'implementationPlan' | 'testPlan' | 'backoutPlan' | 'communicationPlan'])),
+  },
+  // 18. A planned start and end before a change is scheduled or started.
+  {
+    key: 'enforcement.change_window_before_scheduled',
+    applies: (move, t) => CHANGE_APPROVAL_GATED_KEYS.includes(move.toKey) && typeApplies('enforcement.change_window_before_scheduled', t.type),
+    check: (enf, t) => (enf['enforcement.change_window_before_scheduled'] ? (['scheduledStart', 'scheduledEnd'] as const).filter((f) => !present(t[f])) : []),
   },
   // 17. Approval before a change is scheduled or started; an emergency change passes under `normal` (flagged "Approval after the fact").
   {
@@ -1389,6 +1470,29 @@ export const STATE_RULES: readonly StateRule[] = [
       if (v === 'normal' && t.changeType === 'emergency') return [];
       return APPROVAL_SATISFIED.includes(t.approvalStatus ?? '') ? [] : ['approvalStatus'];
     },
+  },
+  // 20. The CAB's approval on an agenda before a normal or emergency change is started; `high_risk` holds high-risk changes alone, a standard change never goes to the CAB.
+  {
+    key: 'enforcement.change_cab_before_implementing',
+    applies: (move, t) => move.toKey === 'implementing' && typeApplies('enforcement.change_cab_before_implementing', t.type),
+    check: (enf, t) => {
+      const v = enf['enforcement.change_cab_before_implementing'];
+      if (v === 'none' || isStandardChange(t) || !riskGateBites(v, t)) return [];
+      if (!t.cabMeetingId) return ['cabMeetingId'];
+      return t.cabDecision === 'approved' ? [] : ['cabDecision'];
+    },
+  },
+  // 23. The root cause before a problem reaches Root Cause Identified or Known Error.
+  {
+    key: 'enforcement.problem_root_cause_required',
+    applies: (move, t) => PROBLEM_ROOT_CAUSE_GATED_KEYS.includes(move.toKey) && typeApplies('enforcement.problem_root_cause_required', t.type),
+    check: (enf, t) => (enf['enforcement.problem_root_cause_required'] && !text(t.rootCause) ? ['rootCause'] : []),
+  },
+  // 24. A documented workaround before a problem reaches Known Error (the flag sets the status, so the flag meets the same rule).
+  {
+    key: 'enforcement.problem_workaround_required',
+    applies: (move, t) => move.toKey === KNOWN_ERROR_STATUS_KEY && typeApplies('enforcement.problem_workaround_required', t.type),
+    check: (enf, t) => (enf['enforcement.problem_workaround_required'] && !text(t.workaround) ? ['workaround'] : []),
   },
 ];
 
@@ -1421,6 +1525,34 @@ export function stateMissing(enf: Enforcement, ticket: TicketStateView, move: St
 
 /** Whether an emergency change reaches Scheduled or Implementing on the emergency pass (the "Approval after the fact" chip). */
 export const changeApprovalAfterTheFact = (enf: Enforcement, ticket: Pick<TicketStateView, 'type' | 'changeType' | 'approvalStatus'>) => ticket.type === 'change' && ticket.changeType === 'emergency' && enf['enforcement.change_approval_before_scheduled'] === 'normal' && !APPROVAL_SATISFIED.includes(ticket.approvalStatus ?? '');
+
+/**
+ * What flagging a problem a known error still lacks (23, the root cause; 24, the workaround): the same rules the move to
+ * Known Error meets, so the flag and the status agree. Read by `updateProblemDetails` and the problem form's checkbox.
+ */
+export function knownErrorFlagMissing(enf: Enforcement, problem: Pick<TicketStateView, 'rootCause' | 'workaround'>): EnforcementMissing[] {
+  const out: EnforcementMissing[] = [];
+  if (enf['enforcement.problem_root_cause_required'] && !text(problem.rootCause)) out.push({ rule: 'enforcement.problem_root_cause_required', fields: ['rootCause'], labels: enforcementFieldLabels(['rootCause']) });
+  if (enf['enforcement.problem_workaround_required'] && !text(problem.workaround)) out.push({ rule: 'enforcement.problem_workaround_required', fields: ['workaround'], labels: enforcementFieldLabels(['workaround']) });
+  return out;
+}
+
+/** The assessment texts and plans of a change (the detail payload's `change`, the API's `change_details` row). */
+export type ChangeApprovalView = Record<'justification' | 'riskAssessment' | 'impactAssessment' | 'implementationPlan' | 'testPlan' | 'backoutPlan' | 'communicationPlan', string | null | undefined>;
+
+/**
+ * What a change still lacks before approval is requested or it is put on a CAB agenda, under the two list rules (14, the
+ * assessment texts; 15, the plans), in rule order; read by `planApproval`, the CAB's `addItem` and the request dialog.
+ */
+export function changeApprovalMissing(enf: Enforcement, change: ChangeApprovalView | null | undefined): EnforcementMissing[] {
+  const out: EnforcementMissing[] = [];
+  const lacking = (fields: readonly string[]) => fields.filter((f) => !text(change?.[f as keyof ChangeApprovalView]));
+  const assessment = lacking(enf['enforcement.change_assessment_required']);
+  if (assessment.length) out.push({ rule: 'enforcement.change_assessment_required', fields: assessment, labels: enforcementFieldLabels(assessment) });
+  const plans = lacking(enf['enforcement.change_plans_required']);
+  if (plans.length) out.push({ rule: 'enforcement.change_plans_required', fields: plans, labels: enforcementFieldLabels(plans) });
+  return out;
+}
 
 // ---------------------------------------------------------------- lifecycle settings (shared types)
 

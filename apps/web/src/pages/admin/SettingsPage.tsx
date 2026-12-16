@@ -381,7 +381,7 @@ function EnforcementGroup({ items, all, draft, setDraft, canWrite }: { items: Se
       })}
       <div className="px-4 py-3 border-t border-default text-[12px] text-muted flex flex-col gap-1" data-testid="enf-footer">
         <div>
-          Shipped with this group: the lifecycle defaults this release flipped to the strict value. Each stays its own setting in the Tickets and Approvals groups and comes back with <em>Use the shipped defaults</em>.
+          Shipped with this group: the lifecycle and change defaults this release flipped to the strict value. Each stays its own setting in the Tickets, Approvals and Change management groups and comes back with <em>Use the shipped defaults</em>.
         </div>
         <ul className="flex flex-wrap gap-x-4 gap-y-0.5">
           {FLIPPED_SHIPPED.map((f) => (

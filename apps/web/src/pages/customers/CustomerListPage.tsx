@@ -30,10 +30,14 @@ interface CustomerSummary {
 }
 
 const DEFAULTS = { sort: 'name', order: 'asc', isActive: 'true' };
-const FILTER_KEYS = ['q', 'statusId', 'typeId', 'industryId', 'accountManagerId', 'tag', 'cmdb'];
+const FILTER_KEYS = ['q', 'statusId', 'typeId', 'industryId', 'accountManagerId', 'tag', 'cmdb', 'approver'];
 const CMDB_VIEWS = [
   { value: 'none', label: 'No configuration items and no assets' },
   { value: 'any', label: 'With a register' },
+];
+const APPROVER_VIEWS = [
+  { value: 'none', label: 'Nobody who may approve' },
+  { value: 'any', label: 'With a customer approver' },
 ];
 const ACTIVE_VIEWS = [
   { value: 'true', label: 'Active' },
@@ -50,7 +54,7 @@ export default function CustomerListPage() {
   const engineers = useEngineers();
   const [creating, setCreating] = useState(false);
 
-  const filters = useMemo(() => ({ q: state.q, statusId: state.statusId, typeId: state.typeId, industryId: state.industryId, accountManagerId: state.accountManagerId, isActive: state.isActive, tag: state.tag, cmdb: state.cmdb }), [state]);
+  const filters = useMemo(() => ({ q: state.q, statusId: state.statusId, typeId: state.typeId, industryId: state.industryId, accountManagerId: state.accountManagerId, isActive: state.isActive, tag: state.tag, cmdb: state.cmdb, approver: state.approver }), [state]);
   const query = useQuery({
     queryKey: ['customers', 'list', state],
     queryFn: () => get<Paginated<CustomerListItem>>('/customers', { page, pageSize, sort: state.sort, order: state.order, ...filters }),
@@ -116,6 +120,7 @@ export default function CustomerListPage() {
   if (state.accountManagerId) addApplied('accountManagerId', `Account manager: ${managers.find((u) => u.id === state.accountManagerId)?.name ?? '…'}`);
   if (state.tag) addApplied('tag', `Tag: ${state.tag}`);
   if (state.cmdb) addApplied('cmdb', `Register: ${CMDB_VIEWS.find((v) => v.value === state.cmdb)?.label ?? state.cmdb}`);
+  if (state.approver) addApplied('approver', `Approver: ${APPROVER_VIEWS.find((v) => v.value === state.approver)?.label ?? state.approver}`);
   const total = query.data?.total;
 
   const rail = (
@@ -134,6 +139,9 @@ export default function CustomerListPage() {
       </FilterGroup>
       <FilterGroup label="Register" hint="Whether the customer has configuration items or assets at all; the CI rule on high-priority incidents passes a customer with none" defaultOpen={!!state.cmdb}>
         <FilterOptions options={CMDB_VIEWS} value={state.cmdb} onChange={(v) => set({ cmdb: v as string | undefined })} />
+      </FilterGroup>
+      <FilterGroup label="Approver" hint="Whether anyone at the customer may approve on the portal; a staff request for a customer's approval needs one while the approver rule is on" defaultOpen={!!state.approver}>
+        <FilterOptions options={APPROVER_VIEWS} value={state.approver} onChange={(v) => set({ approver: v as string | undefined })} />
       </FilterGroup>
     </>
   );

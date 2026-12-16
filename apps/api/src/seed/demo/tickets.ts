@@ -6,6 +6,8 @@ import { logger } from '@/core/logger';
 import { createTicket, assignTicket, changeStatus, resolveTicket, closeTicket, reopenTicket, updateProblemDetails, updateChangeDetails } from '@/modules/tickets/service';
 import { addComment, addTimeEntry, createTask, updateTask } from '@/modules/tickets/activity';
 import { decide, requestApproval } from '@/modules/tickets/approvals';
+import * as changes from '@/modules/changes/service';
+import { demoRiskAnswers } from './changes';
 import { applyEscalationRules } from '@/modules/tickets/escalation';
 import { reloadTicket, systemCtx } from '@/modules/tickets/common';
 import type { CreateTicketInput } from '@/modules/tickets/schemas';
@@ -851,6 +853,11 @@ async function runProblem(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
     const next = addMinutes(cursor, rng.int(min, max));
     return next.getTime() < now.getTime() - 30 * MINUTE ? next : null;
   };
+  // A stage too recent for the clock is skipped, so a later stage writes what the skipped one would have: the root cause before
+  // Root Cause Identified and the known-error flag, the workaround before the flag, the permanent fix before resolving (the
+  // problem rules of Administration → Settings → Enforcement).
+  let rootCauseWritten = false;
+  let fixWritten = false;
   if (reach >= 1) {
     const at = step(2 * 24 * 60, 10 * 24 * 60);
     if (at) {
@@ -858,6 +865,7 @@ async function runProblem(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
       times.push(at);
       r.mark(at);
       await updateProblemDetails(r.ctx(assignee), ticket.id, { investigation: t.investigation(plan.vars), rootCause: t.rootCause(plan.vars) });
+      rootCauseWritten = true;
       r.mark(addMinutes(at, 2));
       await changeStatus(r.ctx(assignee), ticket.id, { statusId: refs.option('ticket_status', 'root_cause_identified') });
       await r.workNotesAndTime(ticket.id, assignee, [addMinutes(at, 10)], [() => `Root cause analysis documented. ${t.rootCause(plan.vars)}`]);
@@ -869,7 +877,9 @@ async function runProblem(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
       cursor = at;
       times.push(at);
       r.mark(at);
-      await updateProblemDetails(r.ctx(assignee), ticket.id, { isKnownError: true, workaround: t.workaround(plan.vars), permanentFix: t.permanentFix(plan.vars) });
+      await updateProblemDetails(r.ctx(assignee), ticket.id, { ...(rootCauseWritten ? {} : { investigation: t.investigation(plan.vars), rootCause: t.rootCause(plan.vars) }), isKnownError: true, workaround: t.workaround(plan.vars), permanentFix: t.permanentFix(plan.vars) });
+      rootCauseWritten = true;
+      fixWritten = true;
       r.actorAudit(assignee, 'problem.known_error', at);
     }
   }
@@ -878,6 +888,8 @@ async function runProblem(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
     if (at) {
       cursor = at;
       times.push(at);
+      r.mark(addMinutes(at, -5));
+      if (!fixWritten) await updateProblemDetails(r.ctx(assignee), ticket.id, { ...(rootCauseWritten ? {} : { investigation: t.investigation(plan.vars), rootCause: t.rootCause(plan.vars) }), workaround: t.workaround(plan.vars), permanentFix: t.permanentFix(plan.vars) });
       r.mark(at);
       await resolveTicket(r.ctx(assignee), ticket.id, { resolutionCodeId: refs.option('resolution_code', 'fixed'), resolutionNotes: t.resolution(plan.vars) });
       r.actorAudit(assignee, 'ticket.resolve', at);
@@ -893,6 +905,25 @@ async function runProblem(state: DemoState, tx: Tx, plan: Plan): Promise<TicketR
   }
   tl.lastActivityAt = new Date(Math.max(...times.map((d) => d.getTime())));
   return r.result(ticket, tl);
+}
+
+/**
+ * The board's decision on a high-risk change before it is started (`enforcement.change_cab_before_implementing`): one
+ * "Weekly CAB" per day the demo holds, the change added to its agenda and approved for the stated window. The change
+ * phase closes these meetings with minutes and backdates them.
+ */
+async function holdCab(state: DemoState, ctx: Ctx, ticketId: string, at: Date) {
+  const key = isoDate(at);
+  let held = state.cabHeld.get(key);
+  if (!held) {
+    const m = await changes.createMeeting(ctx, { title: 'Weekly CAB', scheduledAt: at, chairUserId: user(state, 'rajesh').id, location: 'Teams bridge (NOC)', attendeeUserIds: [user(state, 'rajesh').id, user(state, 'ananya').id] });
+    held = { id: m.id, at };
+    state.cabHeld.set(key, held);
+  }
+  const view = await changes.addItem(ctx, held.id, { ticketId, notes: 'High-risk change reviewed by the board before the window.' });
+  const item = view.items.find((i) => i.ticketId === ticketId);
+  if (!item) throw new Error('the change did not reach the CAB agenda');
+  await changes.decideItem(ctx, held.id, item.id, { decision: 'approved', notes: 'Approved for the stated window.', applyToApproval: false });
 }
 
 async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRun> {
@@ -919,7 +950,12 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
   const tl: Timeline = { createdAt: T0, acknowledgedAt: T0, firstResponseAt: null, pauses: [], firstResolvedAt: null, reopenedAt: null, resolvedAt: null, restoredAt: null, closedAt: null, cancelledAt: null, lastActivityAt: T0 };
   const times: Date[] = [T0];
   if (stage === 'draft') return r.result(ticket, tl);
-  const reqAt = addMinutes(T0, rng.int(10, 240));
+  // The risk is assessed before approval is asked (`changes.require_assessment_for_approval`): the questionnaire's answers for the template's risk.
+  const assessAt = addMinutes(T0, rng.int(5, 90));
+  times.push(assessAt);
+  r.mark(assessAt);
+  const risk = await changes.assessRisk(r.ctx('rajesh'), ticket.id, demoRiskAnswers(rng, t.riskKey));
+  const reqAt = addMinutes(assessAt, rng.int(10, 150));
   times.push(reqAt);
   r.mark(reqAt);
   await requestApproval(r.ctx('rajesh'), ticket.id, { purpose: `CAB approval for ${plan.title}`, dueAt: addDays(reqAt, 3) });
@@ -981,6 +1017,13 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
     return r.result(ticket, tl);
   }
   const implAt = scheduledStart.getTime() < now.getTime() ? scheduledStart : new Date(now.getTime() - rng.int(20, 90) * MINUTE);
+  // The board's decision before a high-risk change starts (`enforcement.change_cab_before_implementing`): on the agenda of the day's CAB, approved.
+  if (risk.level === 'high' && t.changeType !== 'standard') {
+    const cabAt = new Date(Math.min(addMinutes(schedAt, 15).getTime(), addMinutes(implAt, -5).getTime()));
+    times.push(cabAt);
+    r.mark(cabAt);
+    await holdCab(state, r.ctx('rajesh'), ticket.id, cabAt);
+  }
   times.push(implAt);
   r.mark(implAt);
   await changeStatus(r.ctx(assignee), ticket.id, { statusId: refs.option('ticket_status', 'implementing') });
@@ -994,14 +1037,13 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
   await r.workNotesAndTime(ticket.id, assignee, [addMinutes(implAt, Math.round(duration / 2))], [() => 'Implementation in progress per plan; pre-checks complete, backup taken.'], isFieldWork(plan.classification));
   times.push(endAt);
   r.mark(endAt);
+  // What was done and the actual end go with the move (`enforcement.change_implementation_notes_required`); the actual start was recorded when the window opened.
   if (stage === 'failed') {
-    await changeStatus(r.ctx(assignee), ticket.id, { statusId: refs.option('ticket_status', 'failed'), resolutionNotes: 'Post-implementation validation failed; backout plan executed and service restored to the previous state. Re-planning with the vendor.', comment: 'Change backed out; service verified on the previous configuration.' });
+    await changeStatus(r.ctx(assignee), ticket.id, { statusId: refs.option('ticket_status', 'failed'), resolutionNotes: 'Post-implementation validation failed; backout plan executed and service restored to the previous state. Re-planning with the vendor.', implementationNotes: 'Validation failed (see notes); backout executed successfully.', actualEnd: endAt, comment: 'Change backed out; service verified on the previous configuration.' });
     r.mark(addMinutes(endAt, 2));
-    await updateChangeDetails(r.ctx('rajesh'), ticket.id, { actualEnd: endAt, implementationNotes: 'Validation failed (see notes); backout executed successfully.', pirNotes: 'Backout successful. Root cause of the failure: vendor firmware incompatibility not listed in the release notes.', pirOutcome: 'backed_out' });
+    await updateChangeDetails(r.ctx('rajesh'), ticket.id, { pirNotes: 'Backout successful. Root cause of the failure: vendor firmware incompatibility not listed in the release notes.', pirOutcome: 'backed_out' });
   } else {
-    await resolveTicket(r.ctx(assignee), ticket.id, { resolutionCodeId: refs.option('resolution_code', 'config_change'), resolutionNotes: t.implementationNotes(plan.vars) });
-    r.mark(addMinutes(endAt, 2));
-    await updateChangeDetails(r.ctx('rajesh'), ticket.id, { actualEnd: endAt, implementationNotes: t.implementationNotes(plan.vars) });
+    await changeStatus(r.ctx(assignee), ticket.id, { statusId: refs.option('ticket_status', 'implemented'), resolutionCodeId: refs.option('resolution_code', 'config_change'), resolutionNotes: t.implementationNotes(plan.vars), implementationNotes: t.implementationNotes(plan.vars), actualEnd: endAt });
     const pirAt = addDays(endAt, 2);
     if (pirAt.getTime() < now.getTime()) {
       r.mark(pirAt);

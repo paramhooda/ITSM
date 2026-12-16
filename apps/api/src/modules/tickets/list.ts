@@ -11,6 +11,7 @@ import type { RiskLevel } from '@/modules/sla/risk';
 import type { Sentiment } from '@/modules/ai/sentiment';
 import { TYPE_LABEL, csv, isCustomerUser, loadTicket, optionMap, toLabel } from './common';
 import type { ListQuery, StatsQuery } from './schemas';
+import { openTasksSql, pirMissingSql } from './closable';
 import { toDay, addDays, daysBetween } from '@/modules/reports/dates';
 import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { surveyPendingCond } from '@/modules/surveys/figures';
@@ -130,7 +131,9 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
     conds.push(sql`EXISTS (SELECT 1 FROM ticket_slas s WHERE s.ticket_id = ${T.id} AND s.metric = 'resolution' AND ${ended})`);
   }
   // Staff only: tasks are internal (the portal's detail never shows them), so a customer's openTasks is ignored rather than answered.
-  if (q.openTasks && !isCustomerUser(ctx)) conds.push(sql`EXISTS (SELECT 1 FROM ticket_tasks k WHERE k.ticket_id = ${T.id} AND k.status IN ('open', 'in_progress'))`);
+  if (q.openTasks && !isCustomerUser(ctx)) conds.push(openTasksSql(T.id));
+  // Staff only, like the tasks: changes still waiting for their post-implementation review (the review rule's door on Administration → Overview).
+  if (q.pirMissing && !isCustomerUser(ctx)) conds.push(pirMissingSql(T.id, T.type));
   if (q.unassigned) conds.push(isNull(T.assigneeId));
   if (q.mine) conds.push(eq(T.assigneeId, ctx.user.id));
   if (q.watching) conds.push(sql`EXISTS (SELECT 1 FROM ticket_watchers w WHERE w.ticket_id = ${T.id} AND w.user_id = ${ctx.user.id}::uuid)`);
