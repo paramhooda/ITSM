@@ -1,4 +1,4 @@
-import { formatTarget, DEFAULT_WORKING_DAY_MINUTES, transitionsFor, type StatusCategory } from '@itsm/shared';
+import { formatTarget, DEFAULT_WORKING_DAY_MINUTES, transitionsFor, enforcementOf, stateMissing, changeApprovalAfterTheFact, CHANGE_APPROVAL_GATED_KEYS, type Enforcement, type EnforcementKey, type StatusCategory, type TicketStateView } from '@itsm/shared';
 import { fmtDate, fmtDateTime, fmtDuration } from '@/lib/format';
 import type { AttentionItem } from '@/components/record/RecordAttention';
 import { ticketAttention, type Clock, type TicketAttentionActions } from '@/components/record/attention';
@@ -49,7 +49,12 @@ export type ActionKey =
   | 'call-requester'
   | 'escalate'
   | 'scope'
-  | 'declare-major';
+  | 'declare-major'
+  // The remedies of a blocked move (the links after the banner's reason line): open the Details group to classify, the Affected items group's pickers, a new CI, the Tasks group.
+  | 'classify'
+  | 'link-items'
+  | 'create-ci'
+  | 'open-tasks';
 
 export interface Action {
   key: ActionKey;
@@ -100,8 +105,10 @@ export interface NextAction {
   secondary: Action[];
   /** The attention flags and the record's own chips (known error), worst first; triage proposals are rendered beside them by the banner. */
   chips: AttentionItem[];
-  /** What the primary move still needs on the ticket itself ("Missing: …"); empty until a blocking state requirement exists. */
+  /** What the primary move still needs on the ticket itself ("Missing: …"): the blocking requirements' labels, in the rules' order. */
   blockers: string[];
+  /** One link per blocking requirement that has a one-click remedy (Assign…, Classify…, Link asset…, Create CI…, Tasks, Request approval…), rendered after the reason line. */
+  remedies: Action[];
   /** The composer opens on Work note unless the next action is a reply (Nudge, Reply, a low rating). */
   composer: ComposerMode;
 }
@@ -114,6 +121,8 @@ export interface NextActionViewer {
 /** The settings the banner reads, taken from `/config/lookups` through `nextActionSettingsOf`. */
 export interface NextActionSettings {
   lifecycle: LifecycleSettings;
+  /** The enforcement registry (`enforcementOf` over the lookups' settings): the per-state rules `stateRequirements` greys moves for. */
+  enforcement: Enforcement;
   /** `tickets.auto_close_days`: days after resolution before the job closes the ticket (0 = never). */
   autoCloseDays: number;
   /** `approvals.rejection_note_required`: who must give a note when rejecting (`all`, the shipped default: staff too). */
@@ -135,6 +144,7 @@ export function nextActionSettingsOf(settings: Record<string, unknown> | undefin
   const note = settings?.['approvals.rejection_note_required'];
   return {
     lifecycle,
+    enforcement: enforcementOf(settings),
     autoCloseDays: num(settings?.['tickets.auto_close_days'], 5),
     rejectionNoteRequired: note === 'none' || note === 'portal' ? note : 'all',
     defaultDueDays: num(settings?.['approvals.default_due_days'], 3),
@@ -151,15 +161,44 @@ export function autoCloseAt(resolvedAt: string | null | undefined, settings: Pic
 
 // ---------------------------------------------------------------- state requirements (the blocker slot)
 
-/** What a move needs: `blocking` means the ticket itself must carry it first (greyed item, disabled button); otherwise the dialog asks for it. */
+/**
+ * What a move needs: `blocking` means the ticket itself must carry it first (a greyed item in the status menu, a disabled
+ * primary on the banner, the reason printed under both); otherwise the dialog asks for it with the move (a code, the notes,
+ * a reason) and marks the field required.
+ */
 export interface StateRequirement {
+  /** The `enforcement.*` key of the rule, or the lifecycle setting's own key (`pending-reason`, `cancel-comment`, `reopen-comment`, `approval-purpose`). */
   key: string;
   label: string;
   blocking: boolean;
+  /** The rule behind the requirement; absent for the lifecycle settings' own rows. */
+  rule?: EnforcementKey;
+  /** The figure a counted rule prints (the open tasks). */
+  count?: number;
+  /** The engineer rule met by the dialog itself: the viewer may assign, so the resolve dialog offers *Assign to me and resolve* instead of the menu greying the move. */
+  selfAssign?: boolean;
 }
+
+/**
+ * The per-state rules the web greys a move for, in the shared table's order (`STATE_RULES` in `@itsm/shared`; `nextAction.test.ts`
+ * pins the two lists equal). Written as string literals so `enforcement-marks.test.ts` finds each shipped key's mark here.
+ */
+export const STATE_RULES: readonly EnforcementKey[] = [
+  'enforcement.team_before_work',
+  'enforcement.resolution_code_required',
+  'enforcement.resolution_notes_required',
+  'enforcement.close_code_required',
+  'enforcement.classification_before_resolve',
+  'enforcement.ci_before_resolve',
+  'enforcement.assignee_before_resolve',
+  'enforcement.open_tasks_block_resolve',
+  'enforcement.change_approval_before_scheduled',
+];
 
 /** The working status key per type (the API's `REOPEN_KEY`): where Start work, Resume and Reply-and-resume go. */
 export const WORKING_KEY: Record<TicketType, string> = { incident: 'in_progress', request: 'in_fulfilment', problem: 'under_investigation', change: 'implementing' };
+/** The resolved status key per type (the API's `RESOLVE_KEY`): where Resolve, Fulfil and Implemented go. */
+export const RESOLVE_KEY: Record<TicketType, string> = { incident: 'resolved', request: 'fulfilled', problem: 'resolved', change: 'implemented' };
 /** The customer wait every type shares. */
 export const CUSTOMER_WAIT_KEY = 'pending_customer';
 const APPROVAL_KEY = 'awaiting_approval';
@@ -167,22 +206,65 @@ const WAIT_BY_KEY: Record<string, WaitingOn> = { pending_customer: 'customer', p
 
 const reasonRequired = (s: LifecycleSettings, waitingOn: WaitingOn | null) => s.pendingReasonRequired === 'always' || (s.pendingReasonRequired === 'customer' && waitingOn === 'customer');
 
+/** The slice of the detail payload the per-state rules read. */
+export type StateTicket = Pick<TicketDetail, 'type' | 'status' | 'pending' | 'assignedTeamId' | 'assigneeId' | 'categoryId' | 'categoryIsArea' | 'subcategoryId' | 'priority' | 'primaryCiId' | 'primaryAssetId' | 'cis' | 'assets' | 'customerHasRegister' | 'tasks' | 'approvalStatus' | 'change' | 'resolutionNotes' | 'resolutionCode' | 'closureCode' | 'permissions'>;
+
 /**
- * What moving `ticket` to `target` needs. Round 1 carries the rules the lifecycle settings already hold (a reason on
- * a wait, a comment on cancel and reopen, notes on resolve), none of them blocking: the dialogs collect them. The
- * enforcement commits grow this table with blocking rules (a team before work, a code and a classification before
- * resolving…) computed from the same settings the API reads, so the greyed item and the refusal agree.
+ * The ticket as the shared per-state rules read it, from the detail payload (the API builds the same view from the row and
+ * its children in `loadTicketStateView`). The classification counts as an area alone when the API says the category is a
+ * service area (`categoryIsArea`, the portal's "Not sure"; a parentless category is classified); a payload that does not say whether the customer keeps a register reads as if it did, so the
+ * move is greyed rather than refused.
  */
-export function stateRequirements(ticket: Pick<TicketDetail, 'type' | 'status' | 'pending'>, target: Pick<OptionLabel, 'key' | 'category' | 'wait'>, settings: NextActionSettings): StateRequirement[] {
+export function stateViewOf(t: StateTicket): TicketStateView {
+  return {
+    type: t.type,
+    assignedTeamId: t.assignedTeamId,
+    assigneeId: t.assigneeId,
+    categoryId: t.categoryId,
+    categoryIsRoot: !!t.categoryId && t.categoryIsArea,
+    subcategoryId: t.subcategoryId,
+    priorityLevel: t.priority?.level ?? null,
+    primaryCiId: t.primaryCiId,
+    primaryAssetId: t.primaryAssetId,
+    ciCount: t.cis.length,
+    assetCount: t.assets.length,
+    customerHasRegister: t.customerHasRegister ?? true,
+    openTaskCount: t.tasks.filter((k) => k.status === 'open' || k.status === 'in_progress').length,
+    approvalStatus: t.approvalStatus,
+    changeType: t.change?.changeType ?? null,
+    resolutionCodeId: t.resolutionCode?.id ?? null,
+    resolutionNotes: t.resolutionNotes,
+    implementationNotes: t.change?.implementationNotes ?? null,
+    closureCodeId: t.closureCode?.id ?? null,
+  };
+}
+
+/** "2 open tasks" for the counted rule, the field's own words otherwise. */
+const requirementLabel = (labels: string[], count: number | undefined) => (count !== undefined ? `${count} open task${count === 1 ? '' : 's'}` : labels.join(', '));
+
+/**
+ * What moving `ticket` to `target` needs, in the order the API refuses it: the per-state rules of the Enforcement group
+ * (`stateMissing`, the same function `assertStateRequirements` runs, so the greyed item and the refusal agree word for word),
+ * then the lifecycle settings' own rules (a reason on a wait, what needs approving, a comment on cancel and reopen). A rule
+ * the dialog collects with the move (a code, the notes) is not blocking: the dialog marks the field. The engineer rule is
+ * not blocking either when the viewer may assign: the resolve dialog offers *Assign to me and resolve*. A customer user is
+ * exempt from every per-state rule (the portal keeps its own).
+ */
+export function stateRequirements(ticket: StateTicket, target: Pick<OptionLabel, 'key' | 'category' | 'wait'>, settings: NextActionSettings, viewer: { isCustomer: boolean } = { isCustomer: false }): StateRequirement[] {
   const out: StateRequirement[] = [];
   const from = ticket.status?.category ?? 'open';
   const ended = from === 'resolved' || from === 'closed' || from === 'cancelled';
+  const canAssign = !viewer.isCustomer && ticket.permissions.assign;
+  const missing = stateMissing(settings.enforcement, stateViewOf(ticket), { fromCategory: from as StatusCategory, toCategory: (target.category ?? null) as StatusCategory | null, toKey: target.key }, {}, { isCustomer: viewer.isCustomer });
+  for (const m of missing) {
+    const selfAssign = m.rule === 'enforcement.assignee_before_resolve' && canAssign;
+    out.push({ key: m.rule, rule: m.rule, label: requirementLabel(m.labels, m.count), blocking: !m.dialog && !selfAssign, ...(m.count !== undefined ? { count: m.count } : {}), ...(selfAssign ? { selfAssign: true } : {}) });
+  }
   if (target.category === 'pending' && target.wait !== false) {
     const party: WaitingOn | null = WAIT_BY_KEY[target.key] ?? (target.key === 'on_hold' ? null : target.key === APPROVAL_KEY ? null : 'internal');
     if (target.key === APPROVAL_KEY) out.push({ key: 'approval-purpose', label: 'what needs approving', blocking: false });
     else if (party === null ? settings.lifecycle.pendingReasonRequired !== 'never' : reasonRequired(settings.lifecycle, party)) out.push({ key: 'pending-reason', label: 'a reason for the wait', blocking: false });
   }
-  if (target.category === 'resolved' && !ended) out.push({ key: 'resolution-notes', label: 'resolution notes', blocking: false });
   if (target.category === 'cancelled' && settings.lifecycle.cancelCommentRequired) out.push({ key: 'cancel-comment', label: 'a reason', blocking: false });
   if (ended && (target.category === 'open' || target.category === 'new') && settings.lifecycle.reopenCommentRequired) out.push({ key: 'reopen-comment', label: 'a reason', blocking: false });
   return out;
@@ -193,6 +275,9 @@ export const blockerLine = (reqs: StateRequirement[]) => {
   const b = reqs.filter((r) => r.blocking).map((r) => r.label);
   return b.length ? `Missing: ${b.join(', ')}` : null;
 };
+
+/** The move's status row by key, or by category when the type's key is not among the statuses. */
+export const statusFor = (statuses: OptionLabel[], key: string, category?: StatusCategory): OptionLabel | null => statuses.find((s) => s.key === key) ?? (category ? statuses.find((s) => s.category === category) : undefined) ?? null;
 
 // ---------------------------------------------------------------- reply-and-wait vocabulary
 
@@ -306,6 +391,30 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
   const list = (...actions: (Action | null)[]) => actions.filter((a): a is Action => !!a).slice(0, 2);
   const hold = () => act('hold', 'Put on hold…', !viewer.isCustomer && p.update, { variant: 'outline' });
   const askApproval = () => act('request-approval', 'Request approval…', canAskApproval, { variant: 'outline' });
+  // The per-state rules of a move the banner offers: the blocking ones disable the button with the reason (the menu greys the same item with the same words).
+  const reqsTo = (statusKey: string, category?: StatusCategory): StateRequirement[] => {
+    const target = statusFor(ticket.statuses, statusKey, category);
+    return target ? stateRequirements(ticket, target, settings, viewer) : [];
+  };
+  const blocking = (reqs: StateRequirement[]) => reqs.filter((r) => r.blocking);
+  /** A secondary held back by a blocking requirement: still shown, disabled, with the reason as its tooltip. */
+  const gate = (action: Action | null, reqs: StateRequirement[]): Action | null => {
+    const line = blockerLine(reqs);
+    return action && line ? { ...action, disabled: true, reason: line } : action;
+  };
+  /** The one-click remedies of the blocking requirements, in their order; a rule the viewer cannot act on offers none. */
+  const remediesOf = (reqs: StateRequirement[]): Action[] => {
+    const out: Action[] = [];
+    for (const r of blocking(reqs)) {
+      if (r.rule === 'enforcement.team_before_work') out.push(...list(act('assign', 'Assign…', !viewer.isCustomer && p.assign)));
+      else if (r.rule === 'enforcement.classification_before_resolve') out.push(...list(act('classify', 'Classify…', !viewer.isCustomer && p.update)));
+      else if (r.rule === 'enforcement.ci_before_resolve') out.push(...list(act('link-items', 'Link asset…', !viewer.isCustomer && p.update), act('create-ci', 'Create CI…', !viewer.isCustomer && !!on['create-ci'])));
+      else if (r.rule === 'enforcement.assignee_before_resolve') out.push(...list(act('assign-me', 'Assign to me', !viewer.isCustomer && p.assign)));
+      else if (r.rule === 'enforcement.open_tasks_block_resolve') out.push(...list(act('open-tasks', 'Tasks', !viewer.isCustomer)));
+      else if (r.rule === 'enforcement.change_approval_before_scheduled') out.push(...list(act('request-approval', 'Request approval…', canAskApproval)));
+    }
+    return out;
+  };
   const chips = viewer.isCustomer
     ? []
     : ticketAttention(ticket, now, { onAssignMe: on['assign-me'], onEscalate: on.escalate, onNudge: on.nudge ?? on.reply, onScope: on.scope, onDeclareMajor: on['declare-major'], onPostUpdate: on['post-update'] } satisfies TicketAttentionActions, { inBanner: true });
@@ -318,11 +427,16 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
   }
   if (ke?.linked) chips.push({ key: 'known-error', tone: 'info', text: `Known error ${ke.linked.number}${ke.linked.workaround ? ' · workaround' : ''}`, action: { label: 'Open', to: `/knowledge/known-errors/${ke.linked.id}` } });
   else if (ke?.suggestions?.[0]) chips.push({ key: 'known-error', tone: 'info', text: `Known error ${ke.suggestions[0].number} may apply${ke.suggestions[0].workaround ? ' · workaround' : ''}`, action: { label: 'Open', to: `/knowledge/known-errors/${ke.suggestions[0].id}` } });
+  // An emergency change that reached Scheduled or Implementing on the emergency pass of enforcement.change_approval_before_scheduled = normal: the ECAB confirms afterwards, and the record says so until it does.
+  if (!viewer.isCustomer && ticket.type === 'change' && changeApprovalAfterTheFact(settings.enforcement, stateViewOf(ticket)) && (CHANGE_APPROVAL_GATED_KEYS.includes(key) || key === 'review' || cat === 'resolved' || cat === 'closed')) {
+    chips.push({ key: 'approval-after-the-fact', tone: 'warn', text: 'Approval after the fact', action: canAskApproval && !END_CATEGORIES.includes(cat) && on['request-approval'] ? { label: 'Request approval…', onClick: on['request-approval'] } : undefined });
+  }
 
-  // The blocker slot: a primary with blocking requirements stays visible, disabled, with the "Missing: …" line as its reason (empty in round 1, grown by the enforcement commits).
-  const done = (state: BannerState, tone: BannerTone, headline: string, primary: Action | null, secondary: (Action | null)[], composer: ComposerMode = 'note', blockers: string[] = []): NextAction => {
-    const blocked = blockers.length ? `Missing: ${blockers.join(', ')}` : null;
-    return { state, tone, headline, primary: primary && blocked ? { ...primary, disabled: true, reason: blocked } : primary, secondary: list(...secondary), chips, blockers, composer };
+  // The blocker slot: a primary whose move the per-state rules block stays visible, disabled, with the "Missing: …" line as its reason and the remedies as links after it.
+  const done = (state: BannerState, tone: BannerTone, headline: string, primary: Action | null, secondary: (Action | null)[], composer: ComposerMode = 'note', reqs: StateRequirement[] = []): NextAction => {
+    const blockers = blocking(reqs).map((r) => r.label);
+    const blocked = blockerLine(reqs);
+    return { state, tone, headline, primary: primary && blocked ? { ...primary, disabled: true, reason: blocked } : primary, secondary: list(...secondary), chips, blockers, remedies: primary && blocked ? remediesOf(reqs) : [], composer };
   };
 
   // ---- ended
@@ -338,7 +452,7 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     const closes = autoCloseAt(ticket.resolvedAt, settings);
     const headline = join([`Resolved${ticket.resolvedAt ? ` ${ago(ticket.resolvedAt, now)}` : ''}`, closes ? `closes automatically on ${fmtDate(closes)}` : null, survey && survey.rating != null ? `rated ${survey.rating}/5${survey.answeredBy ? ` by ${survey.answeredBy.name}` : ''}` : null]);
     const phone = ticket.requesterContact?.phone ?? null;
-    return done('resolved', low ? 'bad' : 'good', `${headline}.`, act('close', 'Close', p.close), [act('reopen', 'Reopen…', p.reopen, { variant: 'outline' }), low && phone ? { key: 'call-requester', label: 'Call the requester', href: `tel:${phone}`, variant: 'outline' } : null], low ? 'reply' : 'note');
+    return done('resolved', low ? 'bad' : 'good', `${headline}.`, act('close', 'Close', p.close), [act('reopen', 'Reopen…', p.reopen, { variant: 'outline' }), low && phone ? { key: 'call-requester', label: 'Call the requester', href: `tel:${phone}`, variant: 'outline' } : null], low ? 'reply' : 'note', reqsTo('closed', 'closed'));
   }
 
   // ---- a pending approval
@@ -363,7 +477,8 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     const expected = w.expectedAt ? `expected ${fmtDate(w.expectedAt)}` : null;
     const pausedClocks = ticket.slas.filter((s) => s.state === 'paused').map((s) => s.label.toLowerCase());
     const pausedLine = w.slaPausedSince ? `${pausedClocks.length ? pausedClocks.map((l) => `${l[0]!.toUpperCase()}${l.slice(1)}`).join(' and ') : 'Resolution'} ${pausedClocks.length > 1 ? 'clocks' : 'clock'} paused since ${fmtDateTime(w.slaPausedSince)}.` : null;
-    const resume = act('resume', 'Resume', p.update, { variant: 'outline' });
+    const working = reqsTo(WORKING_KEY[ticket.type]);
+    const resume = gate(act('resume', 'Resume', p.update, { variant: 'outline' }), working);
     const edit = act('edit-wait', 'Edit wait…', p.update, { variant: 'outline' });
     if (w.waitingOn === 'customer') {
       const headline = `${join([`Waiting on the customer${since ? ` ${since}` : ''}`, reason, expected])}.${pausedLine ? ` ${pausedLine}` : ''}`;
@@ -376,9 +491,9 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     }
     if (w.waitingOn === 'agreement') {
       const headline = `${join([`On hold as agreed with the customer${since ? ` ${since}` : ''}`, reason, expected])}.${pausedLine ? ` ${pausedLine}` : ''}`;
-      return done('pending-agreement', 'info', headline, resume, [edit]);
+      return done('pending-agreement', 'info', headline, act('resume', 'Resume', p.update), [edit], 'note', working);
     }
-    return done('pending-internal', 'info', `${join([`On hold (internal)${since ? ` ${since}` : ''}`, reason, expected])}. Clocks keep running.`, resume, [edit]);
+    return done('pending-internal', 'info', `${join([`On hold (internal)${since ? ` ${since}` : ''}`, reason, expected])}. Clocks keep running.`, act('resume', 'Resume', p.update), [edit], 'note', working);
   }
 
   // ---- a major incident in flight: the banner is the command strip
@@ -386,7 +501,7 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     const due = ticket.major.nextUpdateDueAt;
     const overdueBy = due ? Math.round((ms(now) - at(due)) / MINUTE) : 0;
     const headline = due ? (overdueBy > 0 ? `Major incident · stakeholder update overdue by ${fmtDuration(overdueBy)}.` : `Major incident · next update due in ${fmtDuration(-overdueBy)}.`) : 'Major incident.';
-    return done('major', 'bad', headline, act('post-update', 'Post update', p.major), [act('resolve', RESOLVE_VERB[ticket.type], p.resolve, { variant: 'outline' })]);
+    return done('major', 'bad', headline, act('post-update', 'Post update', p.major), [gate(act('resolve', RESOLVE_VERB[ticket.type], p.resolve, { variant: 'outline' }), reqsTo(RESOLVE_KEY[ticket.type], 'resolved'))]);
   }
 
   // ---- the change lifecycle
@@ -404,13 +519,13 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     if (key === 'scheduled') {
       const c = ticket.change;
       const window = c?.scheduledStart ? `${fmtDateTime(c.scheduledStart)}${c.scheduledEnd ? ` – ${fmtDateTime(c.scheduledEnd)}` : ''}` : 'no window set';
-      return done('change-scheduled', 'neutral', `Scheduled for ${window}.`, act('start-implementing', 'Start implementing', p.update || p.change), [hold()]);
+      return done('change-scheduled', 'neutral', `Scheduled for ${window}.`, act('start-implementing', 'Start implementing', p.update || p.change), [hold()], 'note', reqsTo('implementing'));
     }
     if (key === 'implementing') {
       const started = ticket.change?.actualStart;
-      return done('change-implementing', 'neutral', started ? `Implementing since ${fmtDateTime(started)}.` : 'Implementing.', act('implemented', 'Implemented', p.resolve), [act('failed', 'Failed…', p.resolve, { variant: 'outline' })]);
+      return done('change-implementing', 'neutral', started ? `Implementing since ${fmtDateTime(started)}.` : 'Implementing.', act('implemented', 'Implemented', p.resolve), [gate(act('failed', 'Failed…', p.resolve, { variant: 'outline' }), reqsTo('failed', 'resolved'))], 'note', reqsTo('implemented', 'resolved'));
     }
-    if (key === 'review') return done('change-review', 'info', 'Record the post-implementation review.', act('close', 'Close', p.close), [act('reopen', 'Reopen…', p.reopen, { variant: 'outline' })]);
+    if (key === 'review') return done('change-review', 'info', 'Record the post-implementation review.', act('close', 'Close', p.close), [act('reopen', 'Reopen…', p.reopen, { variant: 'outline' })], 'note', reqsTo('closed', 'closed'));
   }
 
   // ---- new, or open without an owner: somebody has to take it
@@ -418,7 +533,7 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
     return done('new-unassigned', 'warn', 'Nobody owns this yet.', act('assign-me', 'Assign to me', !viewer.isCustomer && p.assign), [act('assign', 'Assign…', !viewer.isCustomer && p.assign, { variant: 'outline' }), hold()]);
   }
   if (cat === 'new') {
-    if (mine) return done('new-mine', 'info', 'Yours to start.', act('start', 'Start work', p.update), [hold()]);
+    if (mine) return done('new-mine', 'info', 'Yours to start.', act('start', 'Start work', p.update), [hold()], 'note', reqsTo(WORKING_KEY[ticket.type]));
     return done('new-other', 'info', `Waiting for ${owner ?? 'the owner'} to start.`, act('reassign', 'Reassign…', !viewer.isCustomer && p.assign), [act('reply', 'Reply', p.comment, { variant: 'outline' })]);
   }
 
@@ -426,7 +541,7 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
   if (mine) {
     const breached = ticket.slas.find((s) => (s.metric === 'resolution' || s.metric === 'restoration') && (s.state === 'breached' || (s.state === 'running' && s.remainingMinutes < 0)));
     const headline = breached ? `${breached.label} SLA breached ${breached.breachedAt ? ago(breached.breachedAt, now) : `${clockWords(-breached.remainingMinutes, breached)} ago`}. Escalate, or ${RESOLVE_WORD[ticket.type]} it.` : 'You are working on this.';
-    return done('open-mine', breached ? 'bad' : 'neutral', headline, act('resolve', RESOLVE_VERB[ticket.type], p.resolve), [hold(), askApproval()]);
+    return done('open-mine', breached ? 'bad' : 'neutral', headline, act('resolve', RESOLVE_VERB[ticket.type], p.resolve), [hold(), askApproval()], 'note', reqsTo(RESOLVE_KEY[ticket.type], 'resolved'));
   }
   return done('open-other', 'neutral', `${owner ?? 'Someone'} is working on this.`, act('reply', 'Reply', p.comment), [act('reassign', 'Reassign…', !viewer.isCustomer && p.assign, { variant: 'outline' })], 'reply');
 }

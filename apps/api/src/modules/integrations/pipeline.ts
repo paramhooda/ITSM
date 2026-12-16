@@ -16,9 +16,10 @@ import type { Principal } from '@/core/principal';
 import { logger } from '@/core/logger';
 import { ValidationError } from '@/core/errors';
 import { findCiByReference, type MatchedBy } from '@/modules/cmdb/match';
-import { createTicket, resolveTicket, reopenTicket } from '@/modules/tickets/service';
+import { createTicket, reopenTicket } from '@/modules/tickets/service';
 import { addComment } from '@/modules/tickets/activity';
-import { optionByKey, type TicketRow } from '@/modules/tickets/common';
+import { optionByKey, reloadTicket, type TicketRow } from '@/modules/tickets/common';
+import { RESOLVE_KEY, changeStatusCore, statusByKey } from '@/modules/tickets/status';
 import { getAdapter, normalizeKeys, firstStr, SEVERITY_RANK, type NormalizedEvent, type EventSeverity, type EventStatus } from './adapters';
 import { normalizeRules, DEFAULT_SEVERITY_TO_SECURITY, type Rules } from './schemas';
 
@@ -462,8 +463,12 @@ export async function apply(ctx: Ctx, integ: IntegrationRow, row: EventRow, ev: 
       break;
     }
     case 'recovered': {
+      // The source reports the alert cleared: the platform's own move, exempt from the mandatory fields per state (an alert ticket
+      // is unclassified and unassigned by construction) and from the transition profile, like the approvals service's moves.
       const code = await optionByKey(ctx.tx, 'resolution_code', 'self_recovered');
-      await resolveTicket(ctx, open!.id, { resolutionCodeId: code?.id ?? null, resolutionNotes: `${adapterLabel} reports recovery: ${ev.message}` });
+      const current = await reloadTicket(ctx.tx, open!.id);
+      const to = await statusByKey(ctx, RESOLVE_KEY[current.type], current.type);
+      await changeStatusCore(ctx, current, to, { resolutionCodeId: code?.id ?? null, resolutionNotes: `${adapterLabel} reports recovery: ${ev.message}`, action: 'resolve', flowSet: true });
       patch.ticketId = open!.id;
       break;
     }

@@ -21,16 +21,19 @@ import { addComment, timeline } from '../src/modules/tickets/activity';
 import { changeStatusCore, resumeFromPending } from '../src/modules/tickets/status';
 import { requestApproval, decide } from '../src/modules/tickets/approvals';
 import { applyTicketUpgrades, applyOptionUpgrades } from '../src/seed/upgrades';
-import { withSetting, relaxCreationRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxStateRules } from './_settings';
 import { toolByName } from '../src/modules/ai/tools';
 import { compactDetail } from '../src/modules/ai/helpers';
 import type { PreviewDetail } from '../src/modules/ai/tools/types';
 
-// The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
-// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+// The creation rules and the per-state rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets and resolves them
+// without codes or engineers to test the lifecycle itself; tickets.test.ts, state-rules.test.ts and enforcement-registry.test.ts test the rules.
+// The restore hooks sit at the end of the file so they run before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+let restoreStateRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreStateRules = await relaxStateRules();
 });
 
 
@@ -657,4 +660,7 @@ describe('the seed upgrades', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+afterAll(async () => {
+  await restoreStateRules();
+  await restoreCreationRules();
+});

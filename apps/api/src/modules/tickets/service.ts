@@ -1,6 +1,6 @@
 import { eq, and, inArray, asc, desc, sql } from 'drizzle-orm';
-import { waitingOnLabels, creationWhat, enforcementFieldLabels, ENFORCEMENT_RULES, impactUrgencyApplies, ticketCreationMissing, type Enforcement, type EnforcementKey, type TicketType, type WaitingOn } from '@itsm/shared';
-import { loadEnforcement, refuseCreation } from '@/modules/config/enforcement';
+import { waitingOnLabels, WORKING_STATUS_KEYS, creationWhat, enforcementFieldLabels, ENFORCEMENT_RULES, impactUrgencyApplies, ticketCreationMissing, stateMissing, type Enforcement, type StatusCategory, type TicketStateView, type EnforcementKey, type TicketType, type WaitingOn } from '@itsm/shared';
+import { loadEnforcement, refuseCreation, refuseMissing, refuseRules } from '@/modules/config/enforcement';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { enqueue } from '@/jobs/queues';
@@ -18,7 +18,7 @@ import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
 import { decorateApprovals, startApproval } from './approvals';
 import { effectiveFormSchema, DETAILS_FIELD } from '@/modules/catalog/service';
-import { changeStatusCore, statusByKey, applicableStatuses, RESOLVE_KEY, REOPEN_KEY } from './status';
+import { changeStatusCore, statusByKey, applicableStatuses, customerHasRegister, stateRulesMayApply, RESOLVE_KEY, REOPEN_KEY } from './status';
 import { loadLifecycleSettings, loadRequestRouting } from './settings';
 import { loadPauseRule } from '@/modules/sla/pause';
 import type { SlaMetricSummary } from '@/modules/sla/engine';
@@ -260,6 +260,34 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     const [u] = await ctx.tx.select({ id: schema.users.id, userType: schema.users.userType, status: schema.users.status }).from(schema.users).where(eq(schema.users.id, assigneeId)).limit(1);
     if (!u || u.userType !== 'msp' || u.status !== 'active') throw new ValidationError('Assignee must be an active MSP user');
   }
+  // A ticket created straight into a later status (working, resolved, closed, cancelled, a change's Scheduled or Implementing) meets the
+  // per-state rules as if it had moved there from nowhere: the same shared `stateMissing` the status core runs, so a statusId is no
+  // door around them. Nothing is carried yet (no codes, notes or tasks); a pre-approved template's change counts as approved.
+  if (!customer && stateRulesMayApply(status)) {
+    const priority = priorityId ? await optionById(ctx.tx, priorityId) : null;
+    const view: TicketStateView = {
+      type,
+      assignedTeamId: teamId,
+      assigneeId,
+      categoryId,
+      categoryIsRoot: category?.type === 'ticket_service_area',
+      subcategoryId,
+      priorityLevel: priority?.level ?? null,
+      primaryCiId: input.primaryCiId ?? null,
+      primaryAssetId: input.primaryAssetId ?? null,
+      ciCount: input.ciIds?.length ?? 0,
+      assetCount: input.assetIds?.length ?? 0,
+      customerHasRegister: await customerHasRegister(ctx.tx, customerId),
+      openTaskCount: 0,
+      approvalStatus: template?.skipApproval ? 'not_required' : null,
+      changeType: type === 'change' ? (changeInput.changeType ?? 'normal') : null,
+      resolutionCodeId: null,
+      resolutionNotes: null,
+      implementationNotes: type === 'change' ? (changeInput.implementationNotes ?? null) : null,
+      closureCodeId: null,
+    };
+    refuseRules(stateMissing(enforcement, view, { fromCategory: null, toCategory: status.statusCategory as StatusCategory | null, toKey: status.key }), { number: creationWhat(type) });
+  }
 
   const now = new Date();
   const number = await nextTicketNumber(ctx.tx, type);
@@ -403,6 +431,8 @@ export async function getTicket(ctx: Ctx, id: string) {
   // Staff only: how many on-call pages the ticket has (any status), so the record mounts its On-call group only when there is one and fetches the rows on expand.
   const [pageRow] = customer ? [] : await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(schema.pages).where(eq(schema.pages.ticketId, t.id));
   const statuses = await applicableStatuses(ctx, t.type);
+  // Staff only: whether the customer keeps a register at all (the CI rule, enforcement.ci_before_resolve, passes a customer with no CIs and no assets), so the record greys the move exactly as the API would refuse it.
+  const hasRegister = customer ? null : await customerHasRegister(ctx.tx, t.customerId);
 
   const base = customer ? stripInternal(t) : stripVector(t);
   const statusRow = opts.get(t.statusId) ?? null;
@@ -419,6 +449,8 @@ export async function getTicket(ctx: Ctx, id: string) {
     subcategory: toLabel(opts.get(t.subcategoryId ?? '')),
     /** The classification root (the category's parent, or the category itself when it has none) and the full "Root › Category › Leaf" label. */
     root: path.rootId ? { id: path.rootId, label: path.rootLabel } : null,
+    /** The classification stops at the service area (the portal's "Not sure"): what the resolve rule reads as unclassified, the same predicate as `loadTicketStateView`. */
+    categoryIsArea: opts.get(t.categoryId ?? '')?.type === 'ticket_service_area',
     pathLabel: path.pathLabel,
     source: toLabel(opts.get(t.sourceId ?? '')),
     securitySeverity: toLabel(opts.get(t.securitySeverityId ?? '')),
@@ -460,7 +492,7 @@ export async function getTicket(ctx: Ctx, id: string) {
     change: change ? { ...change, risk: toLabel(riskOpt), ...(customer ? {} : await enrichChange(ctx, t, change, statuses.find((s) => s.id === t.statusId)?.statusCategory ?? 'open')) } : null,
     major: majorRow ? { status: majorRow.status, declaredAt: majorRow.declaredAt, resolvedAt: majorRow.resolvedAt, lastUpdateAt: majorRow.lastUpdateAt, nextUpdateDueAt: majorRow.nextUpdateDueAt, updateIntervalMinutes: majorRow.updateIntervalMinutes, commanderUserId: majorRow.commanderUserId, commsLeadUserId: majorRow.commsLeadUserId, bridgeUrl: majorRow.bridgeUrl, portalBanner: majorRow.portalBanner, pirCompletedAt: majorRow.pirCompletedAt } : null,
     escalations,
-    ...(customer ? {} : { pageCount: pageRow?.n ?? 0 }),
+    ...(customer ? {} : { pageCount: pageRow?.n ?? 0, customerHasRegister: !!hasRegister }),
     statuses: statuses.map((s) => toLabel(s)),
     permissions: permissionsFor(ctx, t),
   };
@@ -717,11 +749,14 @@ export async function changeStatus(ctx: Ctx, id: string, input: StatusInput): Pr
   else if (fromEnded) {
     if (!ctx.can('tickets:resolve', t.customerId) && !ctx.can('tickets:update', t.customerId)) throw new ForbiddenError('Missing permission: tickets:resolve');
   } else requireAction(ctx, t, 'tickets:update');
-  if (cat === 'resolved' && !input.resolutionNotes && !t.resolutionNotes && !input.comment) throw new ValidationError('Resolution notes are required to resolve a ticket');
+  // Resolution notes: enforcement.resolution_notes_required holds every path to them in the status core; relaxed, a comment stands in as before.
+  const enforcement = await loadEnforcement(ctx.tx);
+  if (cat === 'resolved' && !enforcement['enforcement.resolution_notes_required'] && !input.resolutionNotes && !t.resolutionNotes && !input.comment) throw new ValidationError('Resolution notes are required to resolve a ticket');
   if (!isCustomerUser(ctx) && cat === 'cancelled' && settings.cancelCommentRequired && !input.comment?.trim()) throw new ValidationError(`A reason is required to cancel ${t.number}`);
   if (!isCustomerUser(ctx) && fromEnded && (cat === 'open' || cat === 'new') && settings.reopenCommentRequired && !input.comment?.trim()) throw new ValidationError(`A reason is required to reopen ${t.number}`);
   return changeStatusCore(ctx, t, to, {
     settings,
+    enforcement,
     resolutionCodeId: input.resolutionCodeId,
     resolutionNotes: input.resolutionNotes,
     closureCodeId: input.closureCodeId,
@@ -745,9 +780,11 @@ export async function resolveTicket(ctx: Ctx, id: string, input: { resolutionCod
   const t = await loadTicket(ctx, id);
   requireAction(ctx, t, 'tickets:resolve');
   const to = await statusByKey(ctx, RESOLVE_KEY[t.type], t.type);
+  const enforcement = await loadEnforcement(ctx.tx);
   let codeId = input.resolutionCodeId ?? null;
-  if (!codeId) codeId = (await defaultOption(ctx, 'resolution_code'))?.id ?? null;
-  return changeStatusCore(ctx, t, to, { resolutionCodeId: codeId, resolutionNotes: input.resolutionNotes, comment: input.comment, action: 'resolve' });
+  // The default resolution code stands in only while enforcement.resolution_code_required is relaxed: on, the engineer picks one (the status core refuses).
+  if (!codeId && !enforcement['enforcement.resolution_code_required']) codeId = (await defaultOption(ctx, 'resolution_code'))?.id ?? null;
+  return changeStatusCore(ctx, t, to, { enforcement, resolutionCodeId: codeId ?? undefined, resolutionNotes: input.resolutionNotes, comment: input.comment, action: 'resolve' });
 }
 
 export async function closeTicket(ctx: Ctx, id: string, input: { closureCodeId?: string | null; comment?: string | null }) {

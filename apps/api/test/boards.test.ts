@@ -20,13 +20,16 @@ import { createTask, updateTask } from '../src/modules/tickets/activity';
 import * as handover from '../src/modules/handover/service';
 import * as boards from '../src/modules/boards/service';
 import { toolByName, availableTools } from '../src/modules/ai/tools';
-import { relaxCreationRules } from './_settings';
+import { relaxCreationRules, relaxStateRules, withSetting } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The per-state rules too: the fixtures resolve bare tickets; the drop refusal case switches one rule back on with withSetting.
+let restoreStateRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreStateRules = await relaxStateRules();
 });
 
 
@@ -245,9 +248,16 @@ describe('ticket board', () => {
     expect(typed.lanes.map((l) => l.statusKey)).not.toContain('under_investigation');
   });
 
-  it('a move the record refuses is refused for the board too: a status that does not apply, a resolution without notes, a ticket out of sight', async () => {
+  it('a move the record refuses is refused for the board too: a status that does not apply, a resolution without notes, a drop into Resolved without a code (the per-state rule\'s words), a ticket out of sight', async () => {
     await expect(asAlice((ctx) => changeStatus(ctx, ids.q1, { statusId: ids.underInvestigation }))).rejects.toThrow(/does not apply/);
     await expect(asAlice((ctx) => changeStatus(ctx, ids.a1, { statusId: ids.resolved }))).rejects.toThrow(/Resolution notes are required/);
+    // The terminal drop dialog posts what it collected; the status core refuses with the rule's message, which the board shows as the card snaps back.
+    await withSetting('enforcement.resolution_code_required', true, async () => {
+      await expect(asAlice((ctx) => changeStatus(ctx, ids.a1, { statusId: ids.resolved, resolutionNotes: 'Uplink stable again' }))).rejects.toMatchObject({ statusCode: 422, message: /^Pick a resolution code to resolve INC-/, details: { rule: 'enforcement.resolution_code_required', missing: ['a resolution code'] } });
+    });
+    await withSetting('enforcement.open_tasks_block_resolve', true, async () => {
+      await expect(asAlice((ctx) => changeStatus(ctx, ids.a1, { statusId: ids.resolved, resolutionNotes: 'Uplink stable again' }))).rejects.toThrow(/has 2 open tasks; finish or cancel them first/);
+    });
     await expect(asCarol((ctx) => changeStatus(ctx, ids.a1, { statusId: ids.inProgress }))).rejects.toThrow(/not found/i);
     const b = await asAlice((ctx) => boards.ticketBoard(ctx, { scope: 'mine', lanes: 'status', includeClosed: none }));
     expect(b.cards.find((c) => c.id === ids.q1)!.status.key).toBe('new');
@@ -505,4 +515,7 @@ describe('settings', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+afterAll(async () => {
+  await restoreStateRules();
+  await restoreCreationRules();
+});

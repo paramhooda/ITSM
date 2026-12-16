@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip } from '@/components/ui/Tooltip';
@@ -80,17 +80,55 @@ export function RailCard({ title, action, children, className, padded = true }: 
   );
 }
 
+const RAIL_GROUP_OPEN = 'itsm:rail-group-open';
+
+/**
+ * Opens the rail group with this `id` and scrolls it into view (the banner's remedy links: *Tasks* opens the Tasks group,
+ * *Link asset…* the Affected items group in edit mode, *Classify…* the Details group). A DOM event rather than a prop, so
+ * the record page does not have to thread an "open this group" state through every panel; the group's own `defaultOpen`
+ * still applies on the next state change. `mode` is passed on to the group's body (`CisAssetsPanel` reads `edit`).
+ */
+export function openRailGroup(id: string, mode?: string) {
+  window.dispatchEvent(new CustomEvent(RAIL_GROUP_OPEN, { detail: { id, mode } }));
+  window.setTimeout(() => document.getElementById(`rail-group-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+}
+
+/** The latest open request of the enclosing group (its mode and a counter so a repeat request is seen), read by the body. */
+const RailGroupRequest = createContext<{ mode: string | undefined; n: number } | null>(null);
+
+/** The body of a rail group learns it was opened on request, and in which mode (`CisAssetsPanel` opens its pickers on `edit`); the body mounts with the group, so the request is read from context rather than the event. */
+export function useRailGroupOpened(onOpened: (mode: string | undefined) => void) {
+  const request = useContext(RailGroupRequest);
+  useEffect(() => {
+    if (request) onOpened(request.mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.n]);
+}
+
 /**
  * A collapsible group of the properties rail: a `RailCard` whose header is the disclosure, with a count and an optional
  * header action. Open or closed is decided by the record's state through `defaultOpen` (and re-applied when that
- * state changes), never remembered in the browser, so two testers see the same record and a report reproduces. The
- * body mounts only while open, so a group that fetches does so on expand.
+ * state changes), never remembered in the browser, so two testers see the same record and a report reproduces; a
+ * remedy link may open a group by its `id` through `openRailGroup`. The body mounts only while open, so a group that
+ * fetches does so on expand.
  */
-export function RailGroup({ title, icon: Icon, count, defaultOpen = false, action, children, className, padded = true, testId, hint }: { title: ReactNode; icon?: LucideIcon; /** A figure in the header ("Tasks 2"); 0 prints as 0, null or undefined prints nothing. */ count?: number | string | null; defaultOpen?: boolean; /** A quiet header action (a ghost link such as "+ Add"); clicking it never toggles the group. */ action?: ReactNode; children: ReactNode; className?: string; padded?: boolean; testId?: string; /** A short clause beside the title while closed ("paused", "F2 · 2 bd"). */ hint?: ReactNode }) {
+export function RailGroup({ id, title, icon: Icon, count, defaultOpen = false, action, children, className, padded = true, testId, hint }: { /** The handle `openRailGroup` opens the group by. */ id?: string; title: ReactNode; icon?: LucideIcon; /** A figure in the header ("Tasks 2"); 0 prints as 0, null or undefined prints nothing. */ count?: number | string | null; defaultOpen?: boolean; /** A quiet header action (a ghost link such as "+ Add"); clicking it never toggles the group. */ action?: ReactNode; children: ReactNode; className?: string; padded?: boolean; testId?: string; /** A short clause beside the title while closed ("paused", "F2 · 2 bd"). */ hint?: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [request, setRequest] = useState<{ mode: string | undefined; n: number } | null>(null);
   useEffect(() => setOpen(defaultOpen), [defaultOpen]);
+  useEffect(() => {
+    if (!id) return;
+    const onOpen = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; mode?: string }>).detail;
+      if (d?.id !== id) return;
+      setOpen(true);
+      setRequest((r) => ({ mode: d.mode, n: (r?.n ?? 0) + 1 }));
+    };
+    window.addEventListener(RAIL_GROUP_OPEN, onOpen);
+    return () => window.removeEventListener(RAIL_GROUP_OPEN, onOpen);
+  }, [id]);
   return (
-    <section className={cn('card', className)} data-testid={testId} data-open={open ? 'true' : 'false'}>
+    <section className={cn('card', className)} id={id ? `rail-group-${id}` : undefined} data-testid={testId} data-open={open ? 'true' : 'false'}>
       <header className="flex items-center gap-2 px-3 py-2">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex-1 min-w-0 inline-flex items-center gap-1.5 text-left text-[12.5px] font-semibold text-default hover:text-default">
           <ChevronRight className={cn('h-3.5 w-3.5 text-subtle shrink-0 transition-transform', open && 'rotate-90')} aria-hidden />
@@ -101,7 +139,11 @@ export function RailGroup({ title, icon: Icon, count, defaultOpen = false, actio
         </button>
         {action && <span className="shrink-0 text-[12px]">{action}</span>}
       </header>
-      {open && <div className={cn('border-t border-default', padded && 'px-4 py-3')}>{children}</div>}
+      {open && (
+        <RailGroupRequest.Provider value={request}>
+          <div className={cn('border-t border-default', padded && 'px-4 py-3')}>{children}</div>
+        </RailGroupRequest.Provider>
+      )}
     </section>
   );
 }

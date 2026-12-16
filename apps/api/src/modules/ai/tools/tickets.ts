@@ -10,7 +10,7 @@ import { listForTicket as approvalsForTicket } from '@/modules/tickets/approvals
 import { escalationHistory } from '@/modules/tickets/escalation';
 import { scopePreview } from '@/modules/tickets/scope';
 import { optionByKey, optionById, isWait, type TicketRow } from '@/modules/tickets/common';
-import { applicableStatuses, assertWaitEntry } from '@/modules/tickets/status';
+import { applicableStatuses, assertStateRequirements, assertWaitEntry, statusByKey, RESOLVE_KEY } from '@/modules/tickets/status';
 import { loadLifecycleSettings, reasonRequired } from '@/modules/tickets/settings';
 import { activeSlaRows, statusPausesSla, metricLabel } from '@/modules/sla/engine';
 import { loadPauseRule, metricPauses, waitPauses } from '@/modules/sla/pause';
@@ -48,6 +48,24 @@ async function resolvePortalArea(ctx: Ctx, customerId: string, ref?: string | nu
 /** Ticket tools: everything the ticket pages can do, each wrapping the same service function the page uses. */
 
 const short = (t: Pick<TicketRow, 'number' | 'title'>) => `${t.number} ("${t.title.slice(0, 80)}")`;
+
+/** The resolution and closure codes a tool names (key or label), as option ids; undefined when not named. */
+async function stateCodes(ctx: Ctx, input: { resolutionCode?: string; closureCode?: string }) {
+  const resolution = await resolveOption(ctx, 'resolution_code', input.resolutionCode);
+  const closure = await resolveOption(ctx, 'closure_code', input.closureCode);
+  return { resolutionCodeId: resolution?.id ?? undefined, closureCodeId: closure?.id ?? undefined };
+}
+
+/**
+ * The mandatory fields per state (Administration → Settings → Enforcement) for a move to the type's status of `key`, run in
+ * a preview so the refusal names what is missing before the confirmation, in the record's words (the run meets the same
+ * check in the status core).
+ */
+async function previewStateRules(ctx: Ctx, t: TicketRow, key: string, given: { resolutionCodeId?: string; resolutionNotes?: string | null; closureCodeId?: string; comment?: string | null }) {
+  const to = await statusByKey(ctx, key, t.type);
+  const from = await optionById(ctx.tx, t.statusId);
+  await assertStateRequirements(ctx, t, from, to, given, await loadEnforcement(ctx.tx));
+}
 
 async function resolveStatus(ctx: Ctx, t: TicketRow, ref: string) {
   const statuses = await applicableStatuses(ctx, t.type);
@@ -535,6 +553,10 @@ export const TICKETS: ReturnType<typeof define>[] = [
       /** Post the reason as a reply the customer can read (default: yes for a customer wait, no otherwise). */
       notifyCustomer: z.boolean().optional(),
       resolutionNotes: z.string().max(20000).optional(),
+      /** The resolution code (key or label) of a move into a resolved status, or a close without a resolve. */
+      resolutionCode: z.string().max(120).optional(),
+      /** The closure code (key or label) of a move into Closed. */
+      closureCode: z.string().max(120).optional(),
       comment: z.string().max(20000).optional(),
     }),
     requires: ['tickets:update'],
@@ -546,9 +568,11 @@ export const TICKETS: ReturnType<typeof define>[] = [
       const to = await resolveStatus(ctx, t, input.status);
       if (to.statusCategory === 'cancelled') throw new ValidationError('Use cancel_ticket to cancel a ticket');
       const wait = isWait(to);
+      const codes = await stateCodes(ctx, input);
       const updated = await changeStatus(ctx, t.id, {
         statusId: to.id,
         resolutionNotes: input.resolutionNotes ?? null,
+        ...codes,
         comment: input.comment ?? (!wait ? (input.reason ?? null) : null),
         // No reason given on a wait leaves the field undefined: a rewrite of the same wait keeps the stored reason, a fresh wait stores none.
         pendingReason: wait ? input.reason : undefined,
@@ -573,6 +597,9 @@ export const TICKETS: ReturnType<typeof define>[] = [
       const entry = assertWaitEntry(t, from, to, { pendingReason: input.reason, waitingOn: input.waitingOn, expectedAt }, settings);
       const fromEnded = ['resolved', 'closed', 'cancelled'].includes(from?.statusCategory ?? '');
       if (fromEnded && settings.reopenCommentRequired && !input.reason && !input.comment) throw new ValidationError(`A reason is required to reopen ${t.number}`);
+      // The mandatory fields per state (Administration → Settings → Enforcement) refuse the preview with the same words the record's menu prints, so the assistant names the blockers before proposing the move.
+      const codes = await stateCodes(ctx, input);
+      await assertStateRequirements(ctx, t, from, to, { resolutionNotes: input.resolutionNotes ?? null, comment: input.comment ?? null, ...codes }, await loadEnforcement(ctx.tx));
       const lines: string[] = [`Status: ${from?.label ?? '—'} → ${to.label}`];
       const rows = await activeSlaRows(ctx.tx, t.id);
       const policyId = rows[0]?.policyId ?? t.slaPolicyId;
@@ -600,7 +627,9 @@ export const TICKETS: ReturnType<typeof define>[] = [
       } else {
         const paused = rows.filter((r) => r.state === 'paused');
         if (paused.length && isWait(from)) lines.push(`${paused.map((r) => metricLabel(r.metric)).join(' and ')} ${paused.length > 1 ? 'clocks resume' : 'clock resumes'} with the paused time credited`);
+        if (input.resolutionCode) lines.push(`Resolution code: ${input.resolutionCode}`);
         if (input.resolutionNotes) lines.push(`Resolution notes: ${trunc(input.resolutionNotes, 120)}`);
+        if (input.closureCode) lines.push(`Closure code: ${input.closureCode}`);
         if (input.comment ?? input.reason) lines.push(`Comment: ${trunc(input.comment ?? input.reason, 120)}`);
       }
       return { text: `Set ${short(t)} to ${to.label}`, lines };
@@ -610,39 +639,52 @@ export const TICKETS: ReturnType<typeof define>[] = [
     name: 'resolve_ticket',
     toolset: 'tickets',
     tier: 'write',
-    description: 'Resolve a ticket with resolution notes (the requester is told and can confirm or reopen). Only on an explicit instruction naming the ticket.',
-    inputSchema: z.object({ ticket: ticketRef, resolutionNotes: z.string().min(3).max(20000), comment: z.string().max(20000).optional() }),
+    description: 'Resolve a ticket with a resolution code (key or label, e.g. "fixed", "workaround"; required by default) and resolution notes (the requester is told and can confirm or reopen). The preview names anything else the ticket must carry first (an engineer, a classification, the affected configuration item, open tasks). Only on an explicit instruction naming the ticket.',
+    inputSchema: z.object({ ticket: ticketRef, resolutionCode: z.string().max(120).optional(), resolutionNotes: z.string().min(3).max(20000), comment: z.string().max(20000).optional() }),
     requires: ['tickets:resolve'],
     portal: null,
     action: true,
     invalidates: ['tickets'],
     run: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
-      const updated = await resolveTicketSvc(ctx, t.id, { resolutionNotes: input.resolutionNotes, comment: input.comment ?? null });
+      const { resolutionCodeId } = await stateCodes(ctx, input);
+      const updated = await resolveTicketSvc(ctx, t.id, { resolutionCodeId, resolutionNotes: input.resolutionNotes, comment: input.comment ?? null });
       const d = await getTicket(ctx, updated.id);
       return { resolved: true, ticket: d.number, status: d.status?.label, link: ticketLink(ctx, d.id) };
     },
     summary: (input) => `Resolved ${input.ticket.toUpperCase()}`,
-    preview: async (ctx, input) => `Resolve ${short(await resolveTicket(ctx, input.ticket))} with the notes "${trunc(input.resolutionNotes, 160)}"`,
+    preview: async (ctx, input) => {
+      const t = await resolveTicket(ctx, input.ticket);
+      const codes = await stateCodes(ctx, input);
+      // The mandatory fields per state refuse here with the record's words, before the confirmation (the run's default code stands in only while the code rule is relaxed).
+      await previewStateRules(ctx, t, RESOLVE_KEY[t.type], { resolutionCodeId: codes.resolutionCodeId, resolutionNotes: input.resolutionNotes, comment: input.comment ?? null });
+      return `Resolve ${short(t)}${input.resolutionCode ? ` as "${input.resolutionCode}"` : ''} with the notes "${trunc(input.resolutionNotes, 160)}"`;
+    },
   }),
   define({
     name: 'close_ticket',
     toolset: 'tickets',
     tier: 'write',
-    description: 'Close a resolved ticket. Only on an explicit instruction naming the ticket.',
-    inputSchema: z.object({ ticket: ticketRef, comment: z.string().max(20000).optional() }),
+    description: 'Close a resolved ticket with a closure code (key or label, e.g. "resolved_confirmed", "duplicate"; required by default). Closing a ticket that was never resolved needs what resolving needs; the preview names what is missing. Only on an explicit instruction naming the ticket.',
+    inputSchema: z.object({ ticket: ticketRef, closureCode: z.string().max(120).optional(), comment: z.string().max(20000).optional() }),
     requires: ['tickets:resolve'],
     portal: null,
     action: true,
     invalidates: ['tickets'],
     run: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
-      const updated = await closeTicket(ctx, t.id, { comment: input.comment ?? null });
+      const { closureCodeId } = await stateCodes(ctx, input);
+      const updated = await closeTicket(ctx, t.id, { closureCodeId, comment: input.comment ?? null });
       const d = await getTicket(ctx, updated.id);
       return { closed: true, ticket: d.number, status: d.status?.label, link: ticketLink(ctx, d.id) };
     },
     summary: (input) => `Closed ${input.ticket.toUpperCase()}`,
-    preview: async (ctx, input) => `Close ${short(await resolveTicket(ctx, input.ticket))}${input.comment ? ` with the comment "${trunc(input.comment, 120)}"` : ''}`,
+    preview: async (ctx, input) => {
+      const t = await resolveTicket(ctx, input.ticket);
+      const codes = await stateCodes(ctx, input);
+      await previewStateRules(ctx, t, 'closed', { closureCodeId: codes.closureCodeId, comment: input.comment ?? null });
+      return `Close ${short(t)}${input.closureCode ? ` as "${input.closureCode}"` : ''}${input.comment ? ` with the comment "${trunc(input.comment, 120)}"` : ''}`;
+    },
   }),
   define({
     name: 'reopen_ticket',
@@ -687,22 +729,25 @@ export const TICKETS: ReturnType<typeof define>[] = [
     name: 'cancel_ticket',
     toolset: 'tickets',
     tier: 'destructive',
-    description: 'Cancel a ticket that should not be worked (raised by mistake, duplicate). Only on an explicit instruction naming the ticket.',
-    inputSchema: z.object({ ticket: ticketRef, reason: z.string().min(1).max(2000) }),
+    description: 'Cancel a ticket that should not be worked (raised by mistake, duplicate) with a reason and a closure code (key or label, e.g. "duplicate"; required by default). Only on an explicit instruction naming the ticket.',
+    inputSchema: z.object({ ticket: ticketRef, reason: z.string().min(1).max(2000), closureCode: z.string().max(120).optional() }),
     requires: ['tickets:resolve'],
     portal: null,
     action: true,
     invalidates: ['tickets'],
     run: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
-      const updated = await cancelTicket(ctx, t.id, { comment: input.reason });
+      const { closureCodeId } = await stateCodes(ctx, input);
+      const updated = await cancelTicket(ctx, t.id, { closureCodeId, comment: input.reason });
       const d = await getTicket(ctx, updated.id);
       return { cancelled: true, ticket: d.number, status: d.status?.label, link: ticketLink(ctx, d.id) };
     },
     summary: (input) => `Cancelled ${input.ticket.toUpperCase()}`,
     preview: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
-      return { text: `Cancel ${short(t)} because "${trunc(input.reason, 120)}" (1 ticket)`, count: 1, lines: [`${t.number}: ${t.title.slice(0, 80)}`] };
+      const codes = await stateCodes(ctx, input);
+      await previewStateRules(ctx, t, 'cancelled', { closureCodeId: codes.closureCodeId, comment: input.reason });
+      return { text: `Cancel ${short(t)} because "${trunc(input.reason, 120)}" (1 ticket)`, count: 1, lines: [`${t.number}: ${t.title.slice(0, 80)}`, ...(input.closureCode ? [`Closure code: ${input.closureCode}`] : [])] };
     },
   }),
   define({
@@ -961,7 +1006,21 @@ export const TICKETS: ReturnType<typeof define>[] = [
     },
     summary: (input, result) => `${input.action === 'assign' ? 'Assigned' : input.action === 'status' ? 'Changed the status of' : 'Set the priority of'} ${(result as { tickets: string[] }).tickets.length} tickets`,
     preview: async (ctx, input) => {
-      const { rows, what } = await bulkPlan(ctx, input);
+      const { rows, what, to } = await bulkPlan(ctx, input);
+      // A bulk move carries no code or notes: the tickets the mandatory fields per state hold are named here, before the confirmation, in the record's words.
+      if (to) {
+        const enf = await loadEnforcement(ctx.tx);
+        const blocked: string[] = [];
+        for (const t of rows) {
+          try {
+            await assertStateRequirements(ctx, t, await optionById(ctx.tx, t.statusId), to, { comment: input.comment ?? null }, enf);
+          } catch (err) {
+            if (!(err instanceof ValidationError)) throw err;
+            blocked.push(`${t.number}: ${err.message}`);
+          }
+        }
+        if (blocked.length) throw new ValidationError(`${blocked.length} of ${rows.length} tickets cannot move to ${to.label}${to.statusCategory === 'resolved' || to.statusCategory === 'closed' || to.statusCategory === 'cancelled' ? ' in bulk (use resolve_ticket, close_ticket or cancel_ticket with the codes, one ticket at a time)' : ''}. ${blocked.slice(0, 10).join('; ')}`);
+      }
       return { text: `${what} on ${rows.length} tickets: ${rows.map((r) => r.number).join(', ')}`, count: rows.length, lines: rows.map((r) => `${r.number}: ${r.title.slice(0, 60)}`) };
     },
   }),
@@ -973,6 +1032,7 @@ async function bulkPlan(ctx: Ctx, input: BulkInput) {
   for (const ref of input.tickets) rows.push(await resolveTicket(ctx, ref));
   const payload: { teamId?: string | null; assigneeId?: string | null; statusId?: string; priorityId?: string; comment?: string | null } = { comment: input.comment ?? null };
   let what: string;
+  let to: Awaited<ReturnType<typeof resolveStatus>> | null = null;
   if (input.action === 'assign') {
     const [eng, team] = await Promise.all([resolveEngineer(ctx, input.engineer), resolveTeam(ctx, input.team)]);
     if (!eng && !team) throw new ValidationError('Provide an engineer and/or a team');
@@ -981,7 +1041,7 @@ async function bulkPlan(ctx: Ctx, input: BulkInput) {
     what = `Assign to ${[eng?.name, team?.name].filter(Boolean).join(' / ')}`;
   } else if (input.action === 'status') {
     if (!input.status) throw new ValidationError('Provide the status');
-    const to = await resolveStatus(ctx, rows[0]!, input.status);
+    to = await resolveStatus(ctx, rows[0]!, input.status);
     payload.statusId = to.id;
     what = `Set the status to ${to.label}`;
   } else {
@@ -990,7 +1050,7 @@ async function bulkPlan(ctx: Ctx, input: BulkInput) {
     payload.priorityId = prio.id;
     what = `Set the priority to ${prio.label}`;
   }
-  return { rows, payload, what };
+  return { rows, payload, what, to };
 }
 
 type UpdateInput = { title?: string; description?: string; category?: string; subcategory?: string; impact?: string; urgency?: string; priority?: string; service?: string; site?: string; tags?: string[] };

@@ -129,6 +129,8 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
     const ended = q.slaOutcome === 'met' ? sql`s.state = 'met' AND ${sql.join([sql`true`, ...rawDateRange(sql`s.completed_at`, q.slaEndedFrom, q.slaEndedTo)], sql` AND `)}` : sql`s.state = 'breached' AND ${sql.join([sql`true`, ...rawDateRange(sql`s.breached_at`, q.slaEndedFrom, q.slaEndedTo)], sql` AND `)}`;
     conds.push(sql`EXISTS (SELECT 1 FROM ticket_slas s WHERE s.ticket_id = ${T.id} AND s.metric = 'resolution' AND ${ended})`);
   }
+  // Staff only: tasks are internal (the portal's detail never shows them), so a customer's openTasks is ignored rather than answered.
+  if (q.openTasks && !isCustomerUser(ctx)) conds.push(sql`EXISTS (SELECT 1 FROM ticket_tasks k WHERE k.ticket_id = ${T.id} AND k.status IN ('open', 'in_progress'))`);
   if (q.unassigned) conds.push(isNull(T.assigneeId));
   if (q.mine) conds.push(eq(T.assigneeId, ctx.user.id));
   if (q.watching) conds.push(sql`EXISTS (SELECT 1 FROM ticket_watchers w WHERE w.ticket_id = ${T.id} AND w.user_id = ${ctx.user.id}::uuid)`);

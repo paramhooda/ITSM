@@ -92,7 +92,7 @@ export const ticketsApi = {
   remindApproval: (id: string) => post<{ reminded: number; items: Approval[] }>(`/tickets/${id}/approvals/remind`, {}),
   problem: (id: string, body: Record<string, unknown>) => patch<ProblemDetails>(`/tickets/${id}/problem`, body),
   change: (id: string, body: Record<string, unknown>) => patch<ChangeDetails>(`/tickets/${id}/change`, body),
-  bulk: (body: Record<string, unknown>) => post<{ succeeded: number; failed: number }>('/tickets/bulk', body),
+  bulk: (body: Record<string, unknown>) => post<{ succeeded: number; failed: number; results: { id: string; ok: boolean; error?: string }[] }>('/tickets/bulk', body),
   // Major incidents
   major: (id: string) => get<MajorDetail>(`/tickets/${id}/major`),
   declareMajor: (id: string, body: Record<string, unknown> = {}) => post<MajorDetail>(`/tickets/${id}/major/declare`, body),

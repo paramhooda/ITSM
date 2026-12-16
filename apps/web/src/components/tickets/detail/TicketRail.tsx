@@ -125,7 +125,7 @@ export function TicketPropertyGroups({ ticket, settings, isCustomer, aiOn, route
     <div className={cn('flex flex-col gap-2', className)} data-testid="ticket-properties">
       <div className="px-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-subtle">Properties</div>
 
-      <RailGroup title="Details" icon={Info} count={detailCount} defaultOpen={detailsOpen} testId="group-details">
+      <RailGroup id="details" title="Details" icon={Info} count={detailCount} defaultOpen={detailsOpen} testId="group-details">
         <Rows
           rows={[
             { label: 'Customer', value: isCustomer ? ticket.customer?.name : ticket.customer ? <Link to={`/customers/${ticket.customerId}`} className="hover:underline font-medium">{ticket.customer.name}</Link> : null },
@@ -168,11 +168,11 @@ export function TicketPropertyGroups({ ticket, settings, isCustomer, aiOn, route
         </RailGroup>
       )}
 
-      <RailGroup title="Affected items" icon={Server} count={ticket.cis.length + ticket.assets.length} testId="group-items">
+      <RailGroup id="items" title="Affected items" icon={Server} count={ticket.cis.length + ticket.assets.length} testId="group-items">
         <CisAssetsPanel compact ticket={ticket} canEdit={editable} />
       </RailGroup>
 
-      <RailGroup title="People" icon={Users} count={2 + (isCustomer ? 0 : 1 + ticket.watchers.length)} testId="group-people" action={p.watch && !isCustomer ? <WatchLink ticket={ticket} /> : undefined}>
+      <RailGroup id="people" title="People" icon={Users} count={2 + (isCustomer ? 0 : 1 + ticket.watchers.length)} testId="group-people" action={p.watch && !isCustomer ? <WatchLink ticket={ticket} /> : undefined}>
         <Rows
           rows={[
             { label: 'Owner', value: isCustomer ? <span>{ticket.assignee?.name ?? <span className="text-muted">Being assigned</span>}</span> : canAssign ? <FieldSelect value={ticket.assigneeId} placeholder="Unassigned" options={teamEngineers.map((e) => ({ value: e.id, label: e.name }))} onChange={(v) => onAssign({ assigneeId: v, autoProgress: true })} testId="people-owner" /> : ticket.assignee ? <Person p={ticket.assignee} /> : <span className="text-amber-700">Unassigned</span> },
@@ -203,7 +203,7 @@ export function TicketPropertyGroups({ ticket, settings, isCustomer, aiOn, route
       </RailGroup>
 
       {!isCustomer && (
-        <RailGroup title="Tasks" icon={ListChecks} count={ticket.tasks.length} defaultOpen={ticket.tasks.length > 0} padded={false} hint={ticket.tasks.length ? `${ticket.tasks.filter((t) => t.status === 'done').length} done` : null} testId="group-tasks">
+        <RailGroup id="tasks" title="Tasks" icon={ListChecks} count={ticket.tasks.length} defaultOpen={ticket.tasks.length > 0} padded={false} hint={ticket.tasks.length ? `${ticket.tasks.filter((t) => t.status === 'done').length} done` : null} testId="group-tasks">
           <TasksPanel compact ticketId={ticket.id} tasks={ticket.tasks} canEdit={p.tasks && !closed} />
         </RailGroup>
       )}

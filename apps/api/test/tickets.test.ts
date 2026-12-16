@@ -9,7 +9,7 @@ import { toolByName } from '../src/modules/ai/tools';
 import { buildApp } from '../src/core/app';
 import { hashPassword } from '../src/lib/crypto';
 import { ValidationError } from '../src/core/errors';
-import { withSetting, relaxCreationRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxStateRules } from './_settings';
 import { listTickets, countTickets } from '../src/modules/tickets/list';
 import { addComment, timeline } from '../src/modules/tickets/activity';
 import { requestApproval } from '../src/modules/tickets/approvals';
@@ -97,12 +97,17 @@ afterAll(async () => {
 
 describe('tickets + SLA engine', () => {
   let ticketId = '';
-  // This block builds bare tickets to test the SLA engine; the creation rules are relaxed for it alone and tested below.
+  // This block builds bare tickets to test the SLA engine; the creation rules are relaxed for it alone and tested below, the per-state rules too (state-rules.test.ts tests them).
   let restoreCreationRules: () => Promise<void> = async () => undefined;
+  let restoreStateRules: () => Promise<void> = async () => undefined;
   beforeAll(async () => {
     restoreCreationRules = await relaxCreationRules();
+    restoreStateRules = await relaxStateRules();
   });
-  afterAll(() => restoreCreationRules());
+  afterAll(async () => {
+    await restoreStateRules();
+    await restoreCreationRules();
+  });
 
   it('creates a P1 incident on the default policy (Standard 9x5): clocks in working minutes of the business calendar, P1 included', async () => {
     const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customerId, siteId: ids.siteId, serviceId: ids.serviceId, title: `Core switch down (9x5) ${suffix}`, description: 'Outage', priorityId: ids.p1, categoryId: ids.firewall, subcategoryId: ids.firewallDown }));

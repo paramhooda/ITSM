@@ -250,6 +250,18 @@ describe('skills, one scripted conversation each', () => {
     expect(t?.pendingWaitingOn).toBeNull();
   });
 
+  it('act: set_status into Resolved on a ticket missing a code and an engineer is refused in the preview with the blockers named (the code, the classification), nothing is proposed and the ticket stays put', async () => {
+    const fake = new Scripted().script(tool('set_status', { ticket: numbers.a1, status: 'resolved', resolutionNotes: 'Failover rebuilt and tested.' }), say('I could not resolve it: it still needs a resolution code and an engineer.'));
+    ai.setProviderForTests(fake);
+    const res = await asAdmin((ctx) => ai.chat(ctx, { message: `resolve ${numbers.a1}, the failover is rebuilt` }));
+    expect(res.pendingAction ?? null).toBeNull();
+    const refused = toolMessage(fake.seen[1]!, 'set_status');
+    expect(refused).toContain(`Pick a resolution code to resolve ${numbers.a1}`);
+    expect(refused).toMatch(/Missing: a resolution code, classification/);
+    const [t] = await withSystem((tx) => tx.select({ statusId: schema.tickets.statusId, resolvedAt: schema.tickets.resolvedAt }).from(schema.tickets).where(eq(schema.tickets.id, ticketIds[0]!)));
+    expect(t?.resolvedAt).toBeNull();
+  });
+
   it('approvals: a reply that drops the figure gets the facts first', async () => {
     const fake = new Scripted().script(tool('my_approvals', {}), say('Nothing is waiting for you.'));
     ai.setProviderForTests(fake);

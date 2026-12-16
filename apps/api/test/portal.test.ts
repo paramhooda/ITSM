@@ -12,7 +12,7 @@ import { withSystem, closeDb, schema, type Tx } from '@/db/client';
 import { runAs, type Ctx } from '@/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '@/core/principal';
 import { config } from '@/config';
-import { createTicket, changeStatus, resolveTicket } from '@/modules/tickets/service';
+import { assignTicket, createTicket, changeStatus, resolveTicket } from '@/modules/tickets/service';
 import { addComment } from '@/modules/tickets/activity';
 import * as portal from '@/modules/portal/service';
 import { portalTicketStatsQuery } from '@/modules/portal/schemas';
@@ -590,8 +590,11 @@ describe('portal ticket list vocabulary', () => {
       createdTickets.push(r.id, x.id);
       resolved = r.id;
       reopened = x.id;
-      await resolveTicket(ctx, r.id, { resolutionNotes: 'Fixed' });
-      await resolveTicket(ctx, x.id, { resolutionNotes: 'Fixed, or so we thought' });
+      // Resolved as the per-state rules ask: an engineer and a resolution code with the notes.
+      const fixed = await optionId(ctx.tx, 'resolution_code', 'fixed');
+      for (const id of [r.id, x.id]) await assignTicket(ctx, id, { assigneeId: ctx.user.id });
+      await resolveTicket(ctx, r.id, { resolutionCodeId: fixed, resolutionNotes: 'Fixed' });
+      await resolveTicket(ctx, x.id, { resolutionCodeId: fixed, resolutionNotes: 'Fixed, or so we thought' });
     });
     await withSystem(async (tx) => {
       pendingCustomerId = await optionId(tx, 'ticket_status', 'pending_customer');

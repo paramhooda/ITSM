@@ -18,6 +18,13 @@ export function ActionButton({ action, primary, busy, size = 'sm', className }: 
   return <Button size={size} variant={variant} className={className} disabled={action.disabled} title={action.reason} loading={busy === action.key} data-action={action.key} data-testid={testId} onClick={action.onClick}>{action.label}</Button>;
 }
 
+/** One remedy after the reason line ("Missing: a team · Assign…"): a handler or a route, in link clothes, so the fix is one click from the words that name it. */
+function RemedyLink({ action }: { action: Action }) {
+  const cls = 'font-medium text-brand-700 underline-offset-2 hover:underline whitespace-nowrap';
+  if (action.to) return <Link to={action.to} className={cls} data-testid={`ticket-state-remedy-${action.key}`}>{action.label}</Link>;
+  return <button type="button" onClick={action.onClick} className={cls} data-testid={`ticket-state-remedy-${action.key}`}>{action.label}</button>;
+}
+
 /** The header's two buttons: the banner's primary and first secondary, from the same `NextAction`, so the two never disagree. */
 export function headerActions(action: NextAction, busy?: ActionKey | null): ReactNode {
   const first = action.secondary[0];
@@ -34,8 +41,9 @@ export function headerActions(action: NextAction, busy?: ActionKey | null): Reac
  * The state banner under the ticket header: a tone rail, the NEXT label, one headline saying what the ticket waits
  * for, one primary button and at most two secondaries (from `nextAction`), then the chip row (the attention flags,
  * the record's own chips and, through `children`, the triage proposals inline) and the blocker line when the primary
- * is held back by a state requirement. The chip row keeps `data-testid="record-attention"` so the browser scripts
- * that read the attention chips keep working.
+ * is held back by a per-state rule ("Missing: a team", the words the API refuses with) followed by the remedies as
+ * links (Assign…, Classify…, Link asset…, Create CI…, Tasks, Request approval…). The chip row keeps
+ * `data-testid="record-attention"` so the browser scripts that read the attention chips keep working.
  */
 export function TicketStateBanner({ action, busy, children, hideButtons, className }: { action: NextAction; busy?: ActionKey | null; /** Triage chips rendered inline beside the attention chips. */ children?: ReactNode; /** At 420 px the header shows no buttons, so the banner's row is the one place; above it the header carries the same two and the banner shows them too (one component feeds both). */ hideButtons?: boolean; className?: string }) {
   const chips = sortAttention(action.chips);
@@ -69,7 +77,14 @@ export function TicketStateBanner({ action, busy, children, hideButtons, classNa
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-subtle shrink-0">Next</span>
             <p className={cn('text-[13.5px] font-medium leading-snug break-words min-w-0', HEADLINE[action.tone])} data-testid="ticket-state-headline">{action.headline}</p>
           </div>
-          {reason && <p className="mt-1 text-[12px] text-amber-700" data-testid="ticket-state-blockers">{reason}</p>}
+          {reason && (
+            <p className="mt-1 text-[12px] text-amber-700 flex flex-wrap items-center gap-x-2 gap-y-0.5" data-testid="ticket-state-blockers">
+              <span>{reason}</span>
+              {action.remedies.map((r) => (
+                <RemedyLink key={r.key} action={r} />
+              ))}
+            </p>
+          )}
         </div>
         {!hideButtons && (action.primary || action.secondary.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5 shrink-0" data-testid="ticket-state-actions">

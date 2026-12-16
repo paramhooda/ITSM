@@ -38,6 +38,8 @@ export const customerListQuery = z.object({
   accountManagerId: uuid.optional(),
   tag: z.string().max(50).optional(),
   isActive: z.enum(['true', 'false', 'all']).optional(),
+  /** `none`: customers with no configuration item and no asset (the door of the CI rule's exemption count on Administration → Overview); `any`: the rest. */
+  cmdb: z.enum(['none', 'any']).optional(),
   fields: z.enum(['min', 'full']).optional(),
 });
 export type CustomerListQuery = z.infer<typeof customerListQuery>;

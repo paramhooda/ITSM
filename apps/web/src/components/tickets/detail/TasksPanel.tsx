@@ -10,7 +10,9 @@ import type { Task } from '../types';
 
 /**
  * Simple checklist of sub-tasks. As a card with its own header, or `compact` for a rail group: no chrome, and the add
- * row sits behind a "+ Add task" ghost link so an empty list never renders an editor as content.
+ * row sits behind a "+ Add task" ghost link so an empty list never renders an editor as content. The banner's *Tasks*
+ * remedy (`enforcement.open_tasks_block_resolve`: open or in-progress tasks hold Resolve and Close) opens the group on
+ * this list, each open task with its checkbox, so finishing them is one click away.
  */
 export function TasksPanel({ ticketId, tasks, canEdit, compact }: { ticketId: string; tasks: Task[]; canEdit: boolean; compact?: boolean }) {
   const qc = useQueryClient();
@@ -25,7 +27,7 @@ export function TasksPanel({ ticketId, tasks, canEdit, compact }: { ticketId: st
   const list = (
     <ul className="divide-y divide-[var(--border)]">
       {tasks.map((t) => (
-        <li key={t.id} className={cn('flex items-center gap-2 py-1.5 group', compact ? 'px-4' : 'px-4')}>
+        <li key={t.id} className={cn('flex items-center gap-2 py-1.5 group', compact ? 'px-4' : 'px-4')} data-task-status={t.status}>
           <input type="checkbox" checked={t.status === 'done'} disabled={!canEdit} onChange={() => toggle.mutate(t)} className="h-4 w-4 accent-brand-600" />
           <span className={cn('flex-1 text-[13px]', t.status === 'done' && 'line-through text-subtle', t.status === 'cancelled' && 'text-subtle')}>{t.title}</span>
           {canEdit && (

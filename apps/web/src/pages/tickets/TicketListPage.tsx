@@ -10,7 +10,7 @@ import { Panel, Segmented } from '@/components/dashboards/Panel';
 import { PageHeader, Button, Select, DataTable, Pagination, Dialog, Input, Checkbox, Avatar, Kbd, FilterChip, ListShell, FilterGroup, FilterOptions, FilterSelect, FilterDateRange, FilterToggle, type AppliedFilter, type Column } from '@/components/ui';
 import { Menu } from '@/components/Menu';
 import { useListState } from '@/hooks/useListState';
-import { useLookups, useEngineers, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useEngineers, useCustomersLookup, useEnforcement } from '@/hooks/useLookups';
 import { groupByRoot, pathLabelOf } from '@/lib/optionPath';
 import { useAuthStore } from '@/stores/auth';
 import { relativeTime, fmtDateTime, fmtNumber, fmtDate } from '@/lib/format';
@@ -73,7 +73,7 @@ const ASSIGNEE_VIEWS = [
 ];
 const DOMAIN_LABELS: Record<string, string> = { general: 'General', noc: 'NOC', soc: 'SOC', amc: 'AMC', service_desk: 'Service desk' };
 /** Every filter the page owns; sort/order/page live beside them in the URL but are not filters. */
-const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly'];
+const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly', 'openTasks'];
 /** Who an open ticket waits on (`pending_waiting_on`): one word with the dashboards' "Awaiting customer" and the portal's "Waiting on you" (`customer`); the other parties are the desk's own pills. */
 const WAITING_ON_OPTIONS: { value: WaitingOn; label: string; dot: string }[] = [
   { value: 'customer', label: 'Customer', dot: 'amber' },
@@ -241,10 +241,22 @@ export default function TicketListPage() {
   });
   // Set status… onto a wait asks for one reason for the whole selection before anything moves.
   const [bulkPending, setBulkPending] = useState<PendingTarget | null>(null);
+  const enforcement = useEnforcement();
+  const bulkEndHeld = (category: string | null | undefined) =>
+    category === 'resolved' && (enforcement['enforcement.resolution_code_required'] || enforcement['enforcement.resolution_notes_required'])
+      ? 'resolve each ticket: a code and notes'
+      : (category === 'closed' || category === 'cancelled') && enforcement['enforcement.close_code_required']
+        ? 'a closure code on each ticket'
+        : null;
   const bulk = useMutation({
     mutationFn: (body: Record<string, unknown>) => ticketsApi.bulk({ ...body, ids: [...selected] }),
     onSuccess: (r) => {
-      toast.success(`${r.succeeded} updated${r.failed ? `, ${r.failed} failed` : ''}`);
+      // The failures say why in the rule's own words: each distinct refusal once, with how many tickets it held.
+      const reasons = new Map<string, number>();
+      for (const x of r.results ?? []) if (!x.ok && x.error) reasons.set(x.error, (reasons.get(x.error) ?? 0) + 1);
+      const why = [...reasons].slice(0, 3).map(([m, n]) => (n > 1 ? `${m} (and ${n - 1} more like it)` : m)).join(' · ');
+      if (r.failed) (r.succeeded ? toast.warning : toast.error)(`${r.succeeded} updated, ${r.failed} failed`, why ? { description: why } : undefined);
+      else toast.success(`${r.succeeded} updated`);
       setSelected(new Set());
       qc.invalidateQueries({ queryKey: ['tickets'] });
     },
@@ -413,6 +425,7 @@ export default function TicketListPage() {
       case 'slaEndedTo': return state.slaOutcome && addApplied('slaOutcome', `Resolution SLA ${state.slaOutcome === 'met' ? 'met' : 'breached'}: ${dateRangeLabel(state.slaEndedFrom, state.slaEndedTo)}`, ['slaOutcome', 'slaEndedFrom', 'slaEndedTo']);
       case 'isMajor': return state.isMajor === 'true' && addApplied('isMajor', 'Major incidents');
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
+      case 'openTasks': return state.openTasks === 'true' && addApplied('openTasks', 'With open tasks');
       // Tickets whose incident type is a catalog's `Other` (the taxonomy's feedback): the toggle under More, the Overview's count line and the assistant all arrive here.
       case 'other': return state.other === 'true' && addApplied('other', 'Classified as Other');
       // Tickets classified to a service area alone (the portal's Not sure): the Overview's sibling door and the toggle under More land here.
@@ -487,6 +500,9 @@ export default function TicketListPage() {
           <FilterToggle label="Known errors only" checked={state.knownError === 'true'} onChange={(v) => set({ knownError: v ? 'true' : undefined })} />
         </FilterGroup>
       )}
+      <FilterGroup label="Tasks" hint="Tickets with open or in-progress tasks; such tickets cannot be resolved or closed while the open-tasks rule is on, and automatic closure leaves them alone" defaultOpen={state.openTasks === 'true'}>
+        <FilterToggle label="With open tasks" checked={state.openTasks === 'true'} onChange={(v) => set({ openTasks: v ? 'true' : undefined })} />
+      </FilterGroup>
       {tab === 'change' && (
         <>
           <FilterGroup label="Change type" hint="Standard, normal or emergency" defaultOpen={!!state.changeType}>
@@ -655,7 +671,11 @@ export default function TicketListPage() {
                   }}
                   options={options('ticket_status', tab !== 'all' ? { ticketType: tab } : undefined)
                     .filter((o) => o.key !== 'awaiting_approval')
-                    .map((o) => ({ value: o.id, label: o.statusCategory === 'pending' && o.metadata?.wait !== false ? `${o.label}…` : o.label }))}
+                    .map((o) => {
+                      // The bulk move carries no code or notes: an end status the Enforcement rules ask them for is greyed with the reason (the record's dialogs collect them per ticket).
+                      const held = bulkEndHeld(o.statusCategory);
+                      return { value: o.id, label: held ? `${o.label} (${held})` : o.statusCategory === 'pending' && o.metadata?.wait !== false ? `${o.label}…` : o.label, disabled: !!held };
+                    })}
                 />
               )}
               <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>

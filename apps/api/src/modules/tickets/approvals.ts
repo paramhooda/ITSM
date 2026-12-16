@@ -5,9 +5,9 @@ import type { Ctx } from '@/core/context';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
 import { logger } from '@/core/logger';
 import { waitingOnLabels, type WaitingOn } from '@itsm/shared';
-import { type OptionRow, type TicketRow, CUSTOMER_ROLE_KEYS, ORG_APPROVERS_KEY, addActivity, isCustomerUser, isWait, loadTicket, optionById, reloadTicket, requireAction, systemCtx, userIdOf, optionMap, toLabel } from './common';
+import { type OptionRow, type TicketRow, CUSTOMER_ROLE_KEYS, ORG_APPROVERS_KEY, addActivity, defaultStatusFor, isCustomerUser, isWait, loadTicket, optionById, reloadTicket, requireAction, systemCtx, userIdOf, optionMap, toLabel } from './common';
 import { notifyTicketEvent, resolveRecipients } from './notify';
-import { AFTER_APPROVAL_KEY, REJECTED_RETURN_KEY, REOPEN_KEY, afterRejection, changeStatusCore, resumeFromPending, statusByKey, type ResumeTrigger } from './status';
+import { AFTER_APPROVAL_KEY, REJECTED_RETURN_KEY, REOPEN_KEY, afterRejection, landingHeldBy, waitingForWords, changeStatusCore, resumeFromPending, statusByKey, type ResumeTrigger } from './status';
 import { loadLifecycleSettings, rejectionNoteRequired, type LifecycleSettings } from './settings';
 import type { RequestApprovalInput } from './schemas';
 
@@ -604,8 +604,11 @@ async function applyApproval(ctx: Ctx, ticket: TicketRow, note: string | null, n
   if (status?.key === 'awaiting_approval') return (await resumeFromPending(ctx, current, { trigger: 'approval', note })) ?? current;
   // Another wait entered by hand while the approval ran (a supplier, a change) is left as it is; a working status moves to the type's after-approval status when it differs.
   if (status && isWait(status)) return current;
-  const next = await statusByKey(ctx, AFTER_APPROVAL_KEY[ticket.type], ticket.type);
-  if (next.id !== current.statusId) current = await changeStatusCore(ctx, current, next, { action: 'approval', silent: true, flowSet: true });
+  let next = await statusByKey(ctx, AFTER_APPROVAL_KEY[ticket.type], ticket.type);
+  // The working status only where a person could take the ticket (a team or an engineer under enforcement.team_before_work); otherwise the type's first status, waiting for what the rules name.
+  const held = await landingHeldBy(ctx, current, next);
+  if (held.length) next = await defaultStatusFor(ctx.tx, ticket.type);
+  if (next.id !== current.statusId) current = await changeStatusCore(ctx, current, next, { action: 'approval', silent: true, flowSet: true, ...(held.length ? { summary: `Approved; waiting for ${waitingForWords(held)} · ${next.label}` } : {}) });
   return current;
 }
 

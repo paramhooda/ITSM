@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Panel } from '../Panel';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Server, Boxes, Pencil, Check } from 'lucide-react';
+import { Server, Boxes, Pencil, Check, Plus } from 'lucide-react';
 import { Button } from '@/components/ui';
+import { useRailGroupOpened } from '@/components/record';
+import { useAuthStore } from '@/stores/auth';
 import { get } from '@/api/client';
 import { ticketsApi, itemsOf } from '../api';
 import { EntityPicker, type PickerItem } from '../EntityPicker';
@@ -12,11 +14,15 @@ import type { TicketDetail } from '../types';
 
 /**
  * Affected CIs and assets as chips; edit mode replaces the full set. As a card, or `compact` for a rail group: no
- * chrome, the chips alone with the pickers behind an "Edit" ghost link.
+ * chrome, the chips alone with the pickers behind an "Edit" ghost link. The banner's *Link asset…* remedy (the CI rule,
+ * `enforcement.ci_before_resolve`) opens the group in edit mode, so the pickers are one click away; *Create CI…* beside
+ * them opens the CMDB's new-CI dialog for this customer.
  */
 export function CisAssetsPanel({ ticket, canEdit, compact }: { ticket: TicketDetail; canEdit: boolean; compact?: boolean }) {
   const qc = useQueryClient();
+  const can = useAuthStore((s) => s.can);
   const [editing, setEditing] = useState(false);
+  useRailGroupOpened(useCallback((mode: string | undefined) => { if (mode === 'edit' && canEdit) setEditing(true); }, [canEdit]));
   const [cis, setCis] = useState<PickerItem[]>([]);
   const [assets, setAssets] = useState<PickerItem[]>([]);
   useEffect(() => {
@@ -40,9 +46,14 @@ export function CisAssetsPanel({ ticket, canEdit, compact }: { ticket: TicketDet
     <div className={compact ? 'flex flex-col gap-2' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'} data-testid="cis-assets-editor">
       <EntityPicker multiple queryKey={`cis-${ticket.customerId}`} placeholder="Add CI…" value={cis} onChange={setCis} search={async (q) => itemsOf<{ id: string; name: string; hostname?: string | null; ipAddress?: string | null }>(await get<unknown>('/cmdb/cis', { customerId: ticket.customerId, q, pageSize: 20 })).map((c) => ({ id: c.id, label: c.name, sublabel: [c.hostname, c.ipAddress].filter(Boolean).join(' · ') || null }))} />
       <EntityPicker multiple queryKey={`assets-${ticket.customerId}`} placeholder="Add asset…" value={assets} onChange={setAssets} search={async (q) => itemsOf<{ id: string; tag: string; name: string; serialNumber?: string | null }>(await get<unknown>('/assets', { customerId: ticket.customerId, q, pageSize: 20 })).map((a) => ({ id: a.id, label: `${a.tag} · ${a.name}`, sublabel: a.serialNumber ?? null }))} />
+      {can('cmdb:manage') && (
+        <Link to={`/cmdb/cis?new=1&customerId=${ticket.customerId}`} className="inline-flex items-center gap-1 text-[12.5px] text-brand-700 hover:underline" data-testid="cis-assets-create-ci">
+          <Plus className="h-3 w-3" /> Create CI…
+        </Link>
+      )}
       {compact && (
         <div className="flex items-center gap-2">
-          <Button size="sm" icon={<Check className="h-3.5 w-3.5" />} onClick={() => save.mutate()} loading={save.isPending}>Save</Button>
+          <Button size="sm" icon={<Check className="h-3.5 w-3.5" />} onClick={() => save.mutate()} loading={save.isPending} data-testid="cis-assets-save">Save</Button>
           <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
         </div>
       )}

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { nextAction, nextActionSettingsOf, autoCloseAt, stateRequirements, waitChoicesFor, currentApproval, approverLabel, statusChoicesFor, needsTriage, type NextActionSettings } from './nextAction';
+import { STATE_RULES as SHARED_STATE_RULES, type Enforcement } from '@itsm/shared';
+import { nextAction, nextActionSettingsOf, autoCloseAt, stateRequirements, blockerLine, stateViewOf, waitChoicesFor, currentApproval, approverLabel, statusChoicesFor, needsTriage, STATE_RULES, type NextActionSettings } from './nextAction';
 import type { Approval, OptionLabel, SlaMetricSummary, TicketDetail, TicketPermissions, TicketType } from '../types';
 
 /**
@@ -24,6 +25,10 @@ const STATUSES: OptionLabel[] = [
   { id: 's-oh', key: 'on_hold', label: 'On Hold', color: 'slate', category: 'pending', pausesSla: true, wait: true },
   { id: 's-aa', key: 'awaiting_approval', label: 'Awaiting Approval', color: 'purple', category: 'pending', pausesSla: true, wait: true },
   { id: 's-if', key: 'in_fulfilment', label: 'In Fulfilment', color: 'indigo', category: 'open', pausesSla: false, wait: false },
+  { id: 's-ful', key: 'fulfilled', label: 'Fulfilled', color: 'green', category: 'resolved', pausesSla: false, wait: false },
+  { id: 's-ui', key: 'under_investigation', label: 'Under Investigation', color: 'indigo', category: 'open', pausesSla: false, wait: false },
+  { id: 's-done', key: 'implemented', label: 'Implemented', color: 'green', category: 'resolved', pausesSla: false, wait: false },
+  { id: 's-fail', key: 'failed', label: 'Failed / Backed Out', color: 'red', category: 'resolved', pausesSla: false, wait: false },
   { id: 's-res', key: 'resolved', label: 'Resolved', color: 'green', category: 'resolved', pausesSla: false, wait: false },
   { id: 's-cl', key: 'closed', label: 'Closed', color: 'gray', category: 'closed', pausesSla: false, wait: false },
   { id: 's-ca', key: 'cancelled', label: 'Cancelled', color: 'gray', category: 'cancelled', pausesSla: false, wait: false },
@@ -51,7 +56,7 @@ function ticket(over: Partial<TicketDetail> = {}, type: TicketType = 'incident')
     scopeStatus: 'in_scope', scopeContractId: 'k1', scopeNote: null, scopeClassifiedBy: null, scopeClassifiedAt: null, slaPolicyId: 'pol', catalogItemId: null, formData: {}, parentTicketId: null, securitySeverityId: null,
     resolutionNotes: null, approvalStatus: null, firstResponseAt: hoursAgo(40), acknowledgedAt: hoursAgo(40), restoredAt: null, resolvedAt: null, closedAt: null, dueAt: hoursAgo(-6), reopenCount: 0, escalationLevel: 1, isMajor: false, tags: [],
     createdAt: hoursAgo(48), updatedAt: hoursAgo(7), lastActivityAt: hoursAgo(7),
-    status: status('in_progress'), priority: { id: 'p2', key: 'p2', label: 'P2 - High', color: 'orange', level: 2 }, impact: null, urgency: null, category: { id: 'cat', key: 'cat', label: 'Server Incident', color: null }, subcategory: null, root: { id: 'root', label: 'Managed Hosting' }, pathLabel: 'Managed Hosting › Server Incident › 503', source: null, securitySeverity: null, resolutionCode: null, closureCode: null,
+    status: status('in_progress'), priority: { id: 'p2', key: 'p2', label: 'P2 - High', color: 'orange', level: 2 }, impact: null, urgency: null, category: { id: 'cat', key: 'cat', label: 'Server Incident', color: null }, subcategory: null, root: { id: 'root', label: 'Managed Hosting' }, categoryIsArea: false, pathLabel: 'Managed Hosting › Server Incident › 503', source: null, securitySeverity: null, resolutionCode: null, closureCode: null,
     customer: { id: 'c1', name: 'Quantum IT', code: 'QIT' }, site: { id: 'site1', name: 'Office Bengaluru', code: 'BLR' }, service: { id: 'svc1', name: 'Managed Hosting', key: 'hosting' }, contract: null, scopeContract: null, scopeClassifiedByUser: null,
     assignee: DEEPAK, team: { id: 'team1', name: 'Server & Virtualization', key: 'server', managerUserId: null }, requester: null, requesterContact: { id: 'ct1', name: 'Asha Rao', email: 'asha@quantum.example', phone: '+91 98765 43210' }, createdByUser: null, catalogItem: null, parent: null,
     slaPolicy: { id: 'pol', name: 'Gold 9x5' }, slas: [sla('response', 'Response', { state: 'met', completedAt: hoursAgo(40) }), sla('resolution', 'Resolution')], sla: null, fulfilment: null, breachRisk: null, lastSentiment: null,
@@ -341,12 +346,191 @@ describe('nextAction: ended tickets', () => {
 });
 
 describe('handlers and the blocker slot', () => {
-  it('a handler keyed to the action is attached to the button; the blockers are empty in round 1', () => {
+  it('a handler keyed to the action is attached to the button; a complete ticket has no blockers', () => {
     const resolve = () => {};
     const a = nextAction(ticket({ assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }), ME, SETTINGS, NOW, { resolve });
     expect(a.primary?.onClick).toBe(resolve);
     expect(a.primary?.disabled).toBeUndefined();
     expect(a.blockers).toEqual([]);
+    expect(a.remedies).toEqual([]);
+  });
+});
+
+/**
+ * The mandatory fields per state (plan §3.1, the matrix): one case per row, on the shipped defaults. Blocking rules grey the
+ * move and disable the primary with "Missing: …" in the rules' order and the API's words; the dialog rules (a code, the
+ * notes, a closure code) are not blocking, the dialog marks them.
+ */
+describe('stateRequirements: the mandatory fields per state', () => {
+  const relaxed = (over: Partial<Enforcement>): NextActionSettings => ({ ...SETTINGS, enforcement: { ...SETTINGS.enforcement, ...over } });
+  const keysOf = (reqs: ReturnType<typeof stateRequirements>) => reqs.map((r) => r.key);
+  const blockingOf = (reqs: ReturnType<typeof stateRequirements>) => reqs.filter((r) => r.blocking).map((r) => r.label);
+  /** A new ticket of the type, mine, with neither team nor engineer. */
+  const bare = (type: TicketType, over: Partial<TicketDetail> = {}) => ticket({ type, status: status('new'), statusId: 's-new', assignedTeamId: null, team: null, assigneeId: null, assignee: null, ...over }, type);
+  const openTask = { id: 'k1', title: 'Swap the disk', description: null, status: 'open' as const, assigneeId: null, teamId: null, dueAt: null, completedAt: null, sortOrder: 0 };
+  const doneTask = { ...openTask, id: 'k2', status: 'done' as const };
+
+  it('the web names the nine rules of the shared table, in its order (the marks test reads this list)', () => {
+    expect([...STATE_RULES]).toEqual(SHARED_STATE_RULES.map((r) => r.key));
+    expect(SETTINGS.enforcement['enforcement.team_before_work']).toBe(true);
+  });
+  it('stateViewOf reads the detail payload as the API reads the row: an area alone is not classified, the open tasks are counted, a payload silent on the register reads as one', () => {
+    const v = stateViewOf(ticket({ tasks: [openTask, doneTask], customerHasRegister: undefined }));
+    expect(v).toMatchObject({ type: 'incident', assignedTeamId: 'team1', assigneeId: 'deepak', categoryIsRoot: false, priorityLevel: 2, ciCount: 1, assetCount: 0, customerHasRegister: true, openTaskCount: 1, changeType: null, implementationNotes: null });
+    expect(stateViewOf(ticket({ categoryId: 'root', root: { id: 'root', label: 'Managed Hosting' }, categoryIsArea: true })).categoryIsRoot).toBe(true);
+    expect(stateViewOf(ticket({ customerHasRegister: false })).customerHasRegister).toBe(false);
+    // A parentless category (the root is the category itself) is classified: the API's predicate, the option's type, decides.
+    expect(stateViewOf(ticket({ categoryId: 'uncat', root: { id: 'uncat', label: 'Uncategorised' }, categoryIsArea: false })).categoryIsRoot).toBe(false);
+  });
+
+  // ---- into work: a team or an engineer (6), every type
+  it('into work: a team (or an engineer) before In Progress, In Fulfilment, Under Investigation and Implementing; the banner disables Start work with the reason and offers Assign…', () => {
+    for (const [type, key] of [['incident', 'in_progress'], ['request', 'in_fulfilment'], ['problem', 'under_investigation'], ['change', 'implementing']] as const) {
+      const reqs = stateRequirements(bare(type), status(key), SETTINGS);
+      expect(blockingOf(reqs), `${type} → ${key}`).toContain('a team');
+      expect(reqs.find((r) => r.rule === 'enforcement.team_before_work')).toMatchObject({ label: 'a team', blocking: true });
+    }
+    // An engineer satisfies it too; so does a team without an engineer; relaxed, nothing.
+    expect(stateRequirements(bare('incident', { assigneeId: ME.id }), status('in_progress'), SETTINGS)).toEqual([]);
+    expect(stateRequirements(bare('incident', { assignedTeamId: 'team1' }), status('in_progress'), SETTINGS)).toEqual([]);
+    expect(stateRequirements(bare('incident'), status('in_progress'), relaxed({ 'enforcement.team_before_work': false }))).toEqual([]);
+    // The banner on a ticket with neither: Nobody owns this yet, Assign to me (the remedy is the next action itself); Start work only ever shows on a ticket that has an engineer, who satisfies the rule.
+    const a = nextAction(bare('incident'), ME, SETTINGS, NOW);
+    expect(a.state).toBe('new-unassigned');
+    expect(a.primary).toMatchObject({ key: 'assign-me' });
+    expect(a.primary?.disabled).toBeUndefined();
+    expect(nextAction(bare('incident', { assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }), ME, SETTINGS, NOW).primary).toMatchObject({ key: 'start' });
+    // Resume from a wait is the same move: held with the reason, on the banner's secondary and on the internal hold's primary, with Assign… as the remedy.
+    const waiting = nextAction(pendingCustomer({ assignedTeamId: null, team: null, assigneeId: null, assignee: null }), ME, SETTINGS, NOW);
+    expect(waiting.secondary.find((s) => s.key === 'resume')).toMatchObject({ disabled: true, reason: 'Missing: a team' });
+    const hold = nextAction(pendingCustomer({ status: status('on_hold'), statusId: 's-oh', assignedTeamId: null, team: null, assigneeId: null, assignee: null, pending: { reason: 'Waiting for the storage team', waitingOn: 'internal', waitingOnLabel: 'On hold (internal)', expectedAt: null, reference: null, reasonVisible: false, setBy: DEEPAK, setAt: hoursAgo(2), slaPausedSince: null } }), ME, SETTINGS, NOW, { assign: () => {} });
+    expect(hold.primary).toMatchObject({ key: 'resume', disabled: true, reason: 'Missing: a team' });
+    expect(hold.blockers).toEqual(['a team']);
+    expect(hold.remedies.map((r) => r.key)).toEqual(['assign']);
+  });
+
+  // ---- Scheduled and Implementing on a change: approval (17)
+  it('a change needs approval before Scheduled and Implementing under normal; an emergency change passes (flagged "Approval after the fact"); all holds it too; approved and not_required pass', () => {
+    const draft = (over: Partial<TicketDetail> = {}) => ticket({ type: 'change', status: status('draft'), statusId: 's-draft', approvalStatus: null, change: { changeType: 'normal', riskId: null, riskAssessment: null, impactAssessment: null, justification: null, implementationPlan: null, testPlan: null, backoutPlan: null, communicationPlan: null, scheduledStart: null, scheduledEnd: null, actualStart: null, actualEnd: null, downtimeExpectedMinutes: null, cabNotes: null, implementationNotes: null, pirNotes: null, pirOutcome: null, reviewedAt: null }, ...over }, 'change');
+    expect(blockingOf(stateRequirements(draft(), status('scheduled'), SETTINGS))).toEqual(['approval']);
+    expect(blockerLine(stateRequirements(draft(), status('scheduled'), SETTINGS))).toBe('Missing: approval');
+    expect(blockingOf(stateRequirements(draft(), status('implementing'), SETTINGS))).toEqual(['approval']);
+    expect(stateRequirements(draft({ approvalStatus: 'approved' }), status('scheduled'), SETTINGS)).toEqual([]);
+    expect(stateRequirements(draft({ approvalStatus: 'not_required' }), status('scheduled'), SETTINGS)).toEqual([]);
+    const emergency = draft({ change: { ...draft().change!, changeType: 'emergency' } });
+    expect(stateRequirements(emergency, status('scheduled'), SETTINGS)).toEqual([]);
+    expect(blockingOf(stateRequirements(emergency, status('scheduled'), relaxed({ 'enforcement.change_approval_before_scheduled': 'all' })))).toEqual(['approval']);
+    expect(stateRequirements(draft(), status('scheduled'), relaxed({ 'enforcement.change_approval_before_scheduled': 'none' }))).toEqual([]);
+    // The chip on an emergency change that reached Scheduled without approval; never on a normal change or once approved.
+    const scheduledEmergency = nextAction({ ...emergency, status: status('scheduled'), statusId: 's-sch', assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }, ME, SETTINGS, NOW, { 'request-approval': () => {} });
+    expect(scheduledEmergency.chips.find((c) => c.key === 'approval-after-the-fact')).toMatchObject({ tone: 'warn', text: 'Approval after the fact' });
+    expect(scheduledEmergency.chips.find((c) => c.key === 'approval-after-the-fact')?.action?.label).toBe('Request approval…');
+    expect(nextAction({ ...emergency, status: status('scheduled'), statusId: 's-sch', approvalStatus: 'approved' }, ME, SETTINGS, NOW).chips.map((c) => c.key)).not.toContain('approval-after-the-fact');
+    expect(nextAction({ ...draft(), status: status('scheduled'), statusId: 's-sch' }, ME, SETTINGS, NOW).chips.map((c) => c.key)).not.toContain('approval-after-the-fact');
+    // The banner on an approved change in Draft is Request approval…; on Scheduled without a team, Start implementing is held by the team rule.
+    const sched = nextAction({ ...draft({ approvalStatus: 'approved' }), status: status('scheduled'), statusId: 's-sch', assignedTeamId: null, team: null, assigneeId: null, assignee: null }, ME, SETTINGS, NOW);
+    expect(sched.primary).toMatchObject({ key: 'start-implementing', disabled: true, reason: 'Missing: a team' });
+  });
+
+  // ---- the resolved category, by type
+  it('an incident resolves with a code and notes (asked by the dialog), classified below the area, with the affected CI or asset on a P1/P2, an engineer and no open tasks, in that order', () => {
+    const t = ticket({ assigneeId: null, assignee: null, categoryId: 'root', root: { id: 'root', label: 'Managed Hosting' }, categoryIsArea: true, cis: [], primaryCiId: null, tasks: [openTask, openTask, doneTask] });
+    const reqs = stateRequirements(t, status('resolved'), SETTINGS);
+    expect(keysOf(reqs)).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.classification_before_resolve', 'enforcement.ci_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve']);
+    expect(reqs.slice(0, 2).every((r) => !r.blocking)).toBe(true);
+    // The viewer may assign, so the engineer rule is met by the dialog (Assign to me and resolve), not greyed.
+    expect(reqs.find((r) => r.rule === 'enforcement.assignee_before_resolve')).toMatchObject({ blocking: false, selfAssign: true, label: 'an engineer' });
+    expect(blockerLine(reqs)).toBe('Missing: classification, the affected configuration item, 2 open tasks');
+    // A viewer who may not assign is held by the engineer rule.
+    const noAssign = stateRequirements({ ...t, permissions: { ...ALL, assign: false } }, status('resolved'), SETTINGS);
+    expect(noAssign.find((r) => r.rule === 'enforcement.assignee_before_resolve')).toMatchObject({ blocking: true, label: 'an engineer' });
+    expect(blockerLine(noAssign)).toBe('Missing: classification, the affected configuration item, an engineer, 2 open tasks');
+    // One open task reads in the singular.
+    expect(blockerLine(stateRequirements(ticket({ tasks: [openTask] }), status('resolved'), SETTINGS))).toBe('Missing: 1 open task');
+    // Done and cancelled tasks never count.
+    expect(blockerLine(stateRequirements(ticket({ tasks: [doneTask, { ...openTask, id: 'k3', status: 'cancelled' }] }), status('resolved'), SETTINGS))).toBeNull();
+  });
+  it('the classification rule: an area alone ("Not sure") never counts, a category below it does; leaf asks the type on an incident alone', () => {
+    const area = ticket({ categoryId: 'root', root: { id: 'root', label: 'Managed Hosting' }, categoryIsArea: true });
+    expect(blockingOf(stateRequirements(area, status('resolved'), SETTINGS))).toEqual(['classification']);
+    expect(blockingOf(stateRequirements(ticket({ categoryId: null, root: null }), status('resolved'), SETTINGS))).toEqual(['classification']);
+    expect(blockingOf(stateRequirements(ticket(), status('resolved'), SETTINGS))).toEqual([]);
+    expect(blockingOf(stateRequirements(ticket({ subcategoryId: null }), status('resolved'), relaxed({ 'enforcement.classification_before_resolve': 'leaf' })))).toEqual(['the type or activity']);
+    expect(blockingOf(stateRequirements(ticket({ type: 'request', subcategoryId: null, status: status('in_fulfilment'), statusId: 's-if' }, 'request'), status('resolved'), relaxed({ 'enforcement.classification_before_resolve': 'leaf' })))).toEqual([]);
+    expect(blockingOf(stateRequirements(area, status('resolved'), relaxed({ 'enforcement.classification_before_resolve': 'none' })))).toEqual([]);
+    // A problem or a change is never asked for its classification before resolving.
+    expect(blockingOf(stateRequirements(ticket({ type: 'problem', categoryId: null, root: null }, 'problem'), status('resolved'), SETTINGS))).toEqual([]);
+  });
+  it('the CI rule: a P1 or P2 incident needs a CI or an asset (a primary asset counts) unless the customer has no register at all; p1 drops the P2; all holds every incident; a request never', () => {
+    const noCi = (over: Partial<TicketDetail> = {}) => ticket({ cis: [], primaryCiId: null, ...over });
+    expect(blockingOf(stateRequirements(noCi(), status('resolved'), SETTINGS))).toEqual(['the affected configuration item']);
+    expect(blockingOf(stateRequirements(noCi({ priority: { id: 'p1', key: 'p1', label: 'P1 - Critical', color: 'red', level: 1 } }), status('resolved'), SETTINGS))).toEqual(['the affected configuration item']);
+    expect(blockingOf(stateRequirements(noCi({ priority: { id: 'p3', key: 'p3', label: 'P3 - Medium', color: 'amber', level: 3 } }), status('resolved'), SETTINGS))).toEqual([]);
+    expect(blockingOf(stateRequirements(noCi({ customerHasRegister: false }), status('resolved'), SETTINGS))).toEqual([]);
+    expect(blockingOf(stateRequirements(noCi({ primaryAssetId: 'asset1' }), status('resolved'), SETTINGS))).toEqual([]);
+    expect(blockingOf(stateRequirements(noCi({ assets: [{ id: 'a1', tag: 'LT-1', name: 'Laptop', serialNumber: null }] }), status('resolved'), SETTINGS))).toEqual([]);
+    expect(blockingOf(stateRequirements(noCi(), status('resolved'), relaxed({ 'enforcement.ci_before_resolve': 'p1' })))).toEqual([]);
+    expect(blockingOf(stateRequirements(noCi({ priority: { id: 'p3', key: 'p3', label: 'P3 - Medium', color: 'amber', level: 3 } }), status('resolved'), relaxed({ 'enforcement.ci_before_resolve': 'all' })))).toEqual(['the affected configuration item']);
+    expect(blockingOf(stateRequirements(ticket({ type: 'request', status: status('in_fulfilment'), statusId: 's-if', cis: [], primaryCiId: null }, 'request'), status('fulfilled'), SETTINGS))).toEqual([]);
+    // The banner's remedies: Link asset… and Create CI… (the latter only when the page can open the CMDB).
+    const a = nextAction(noCi({ assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }), ME, SETTINGS, NOW, { 'link-items': () => {}, 'create-ci': () => {} });
+    expect(a.primary).toMatchObject({ key: 'resolve', disabled: true, reason: 'Missing: the affected configuration item' });
+    expect(a.remedies.map((r) => [r.key, r.label])).toEqual([['link-items', 'Link asset…'], ['create-ci', 'Create CI…']]);
+    expect(nextAction(noCi({ assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }), ME, SETTINGS, NOW).remedies.map((r) => r.key)).toEqual(['link-items']);
+  });
+  it('a request fulfils with a code, notes, a classification, an engineer and no open tasks; a problem resolves with a code, notes, an engineer and no open tasks (no classification, no CI)', () => {
+    const req = ticket({ status: status('in_fulfilment'), statusId: 's-if', assigneeId: null, assignee: null, categoryId: null, root: null, cis: [], primaryCiId: null, tasks: [openTask], permissions: { ...ALL, assign: false } }, 'request');
+    expect(keysOf(stateRequirements(req, status('fulfilled'), SETTINGS))).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.classification_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve']);
+    expect(blockerLine(stateRequirements(req, status('fulfilled'), SETTINGS))).toBe('Missing: classification, an engineer, 1 open task');
+    const prb = ticket({ assigneeId: null, assignee: null, categoryId: null, root: null, cis: [], primaryCiId: null, tasks: [openTask], permissions: { ...ALL, assign: false } }, 'problem');
+    expect(keysOf(stateRequirements(prb, status('resolved'), SETTINGS))).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve']);
+    expect(blockerLine(stateRequirements(prb, status('resolved'), SETTINGS))).toBe('Missing: an engineer, 1 open task');
+  });
+  it('a change is implemented with its implementation notes standing in for the resolution notes and no open tasks; no code, no classification, no CI, no engineer rule', () => {
+    const chg = (over: Partial<TicketDetail> = {}) => ticket({ type: 'change', status: status('implementing'), statusId: 's-impl', approvalStatus: 'approved', assigneeId: null, assignee: null, categoryId: null, root: null, cis: [], primaryCiId: null, tasks: [openTask], change: { changeType: 'normal', riskId: null, riskAssessment: null, impactAssessment: null, justification: null, implementationPlan: null, testPlan: null, backoutPlan: null, communicationPlan: null, scheduledStart: null, scheduledEnd: null, actualStart: null, actualEnd: null, downtimeExpectedMinutes: null, cabNotes: null, implementationNotes: null, pirNotes: null, pirOutcome: null, reviewedAt: null }, ...over }, 'change');
+    const reqs = stateRequirements(chg(), status('implemented'), SETTINGS);
+    expect(keysOf(reqs)).toEqual(['enforcement.resolution_notes_required', 'enforcement.open_tasks_block_resolve']);
+    expect(blockerLine(reqs)).toBe('Missing: 1 open task');
+    expect(stateRequirements(chg({ tasks: [], change: { ...chg().change!, implementationNotes: 'Patched the cluster' } }), status('implemented'), SETTINGS)).toEqual([]);
+    // Failed is a resolved-category status too: the same rows.
+    expect(keysOf(stateRequirements(chg(), status('resolved'), SETTINGS))).toEqual(['enforcement.resolution_notes_required', 'enforcement.open_tasks_block_resolve']);
+    // The banner: Implemented disabled with the task count and the Tasks remedy.
+    const a = nextAction(chg({ assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' } }), ME, SETTINGS, NOW, { 'open-tasks': () => {} });
+    expect(a.primary).toMatchObject({ key: 'implemented', disabled: true, reason: 'Missing: 1 open task' });
+    expect(a.remedies.map((r) => r.label)).toEqual(['Tasks']);
+  });
+  it('the dialog rules relax: no code row under resolution_code_required = false, no notes row under resolution_notes_required = false (existing notes satisfy it too)', () => {
+    expect(keysOf(stateRequirements(ticket(), status('resolved'), relaxed({ 'enforcement.resolution_code_required': false })))).toEqual(['enforcement.resolution_notes_required']);
+    expect(keysOf(stateRequirements(ticket(), status('resolved'), relaxed({ 'enforcement.resolution_notes_required': false })))).toEqual(['enforcement.resolution_code_required']);
+    expect(keysOf(stateRequirements(ticket({ resolutionNotes: 'Done' }), status('resolved'), SETTINGS))).toEqual(['enforcement.resolution_code_required']);
+  });
+
+  // ---- closed and cancelled (staff): a closure code (9, the dialog) and no open tasks (13)
+  it('closing asks for a closure code and needs no open tasks; cancelling asks for the code and, under its setting, a reason; the banner holds Close on a resolved ticket with open tasks', () => {
+    const res = resolved({ tasks: [openTask] });
+    const toClosed = stateRequirements(res, status('closed'), SETTINGS);
+    expect(keysOf(toClosed)).toEqual(['enforcement.close_code_required', 'enforcement.open_tasks_block_resolve']);
+    expect(toClosed[0]).toMatchObject({ blocking: false, label: 'a closure code' });
+    expect(blockerLine(toClosed)).toBe('Missing: 1 open task');
+    expect(keysOf(stateRequirements(res, status('cancelled'), SETTINGS))).toEqual(['enforcement.close_code_required']);
+    expect(keysOf(stateRequirements(resolved(), status('closed'), relaxed({ 'enforcement.close_code_required': false })))).toEqual([]);
+    // Closing an In Progress ticket that was never resolved needs what resolving needs: the code and the notes are the ticket's to carry, so Closed is greyed.
+    const working = stateRequirements(ticket({ assigneeId: null, assignee: null, permissions: { ...ALL, assign: false } }), status('closed'), SETTINGS);
+    expect(keysOf(working)).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.close_code_required', 'enforcement.assignee_before_resolve']);
+    expect(blockerLine(working)).toBe('Missing: a resolution code, resolution notes, an engineer');
+    const a = nextAction(res, ME, SETTINGS, NOW, { 'open-tasks': () => {} });
+    expect(a.primary).toMatchObject({ key: 'close', disabled: true, reason: 'Missing: 1 open task' });
+    expect(a.remedies.map((r) => r.key)).toEqual(['open-tasks']);
+    expect(nextAction(resolved(), ME, SETTINGS, NOW).primary?.disabled).toBeUndefined();
+  });
+
+  // ---- the exempt viewer
+  it('a customer user is exempt from every per-state rule (the portal keeps its own): Confirm and close on a resolved ticket with open tasks, a reopen with no team', () => {
+    const res = resolved({ tasks: [openTask], assignedTeamId: null, team: null, assigneeId: null, assignee: null, permissions: { ...NONE, close: true, reopen: true, comment: true } });
+    expect(stateRequirements(res, status('closed'), SETTINGS, CUSTOMER_VIEWER)).toEqual([]);
+    expect(stateRequirements(res, status('in_progress'), SETTINGS, CUSTOMER_VIEWER)).toEqual([]);
+    expect(nextAction(res, CUSTOMER_VIEWER, SETTINGS, NOW).primary).toMatchObject({ key: 'confirm-close' });
+    expect(nextAction(res, CUSTOMER_VIEWER, SETTINGS, NOW).primary?.disabled).toBeUndefined();
   });
 });
 
@@ -374,11 +558,11 @@ describe('stateRequirements (round 1: the rules the lifecycle settings already c
     const never = { ...SETTINGS, lifecycle: { ...SETTINGS.lifecycle, pendingReasonRequired: 'never' as const } };
     expect(stateRequirements(ticket(), status('pending_customer'), never)).toEqual([]);
   });
-  it('resolving asks for notes; cancelling and reopening ask for a reason only under their settings; a stage that is not a wait asks nothing', () => {
-    expect(stateRequirements(ticket(), status('resolved'), SETTINGS).map((r) => r.key)).toEqual(['resolution-notes']);
-    expect(stateRequirements(ticket(), status('cancelled'), SETTINGS)).toEqual([]);
+  it('resolving asks for the code and the notes (the dialog rules); cancelling asks for the closure code, and a reason only under its setting; reopening asks for a reason under its setting; a stage that is not a wait asks nothing', () => {
+    expect(stateRequirements(ticket(), status('resolved'), SETTINGS).map((r) => r.key)).toEqual(['enforcement.resolution_code_required', 'enforcement.resolution_notes_required']);
+    expect(stateRequirements(ticket(), status('cancelled'), SETTINGS).map((r) => r.key)).toEqual(['enforcement.close_code_required']);
     const strict = { ...SETTINGS, lifecycle: { ...SETTINGS.lifecycle, cancelCommentRequired: true, reopenCommentRequired: true } };
-    expect(stateRequirements(ticket(), status('cancelled'), strict).map((r) => r.key)).toEqual(['cancel-comment']);
+    expect(stateRequirements(ticket(), status('cancelled'), strict).map((r) => r.key)).toEqual(['enforcement.close_code_required', 'cancel-comment']);
     expect(stateRequirements(resolved(), status('in_progress'), strict).map((r) => r.key)).toEqual(['reopen-comment']);
     expect(stateRequirements(resolved(), status('in_progress'), SETTINGS)).toEqual([]);
     expect(stateRequirements(ticket({}, 'change'), status('review'), strict)).toEqual([]);
@@ -430,6 +614,6 @@ describe('the Details group (needsTriage)', () => {
     expect(needsTriage(ticket({ statusId: 's-new', status: status('new') }))).toBe(true);
     expect(needsTriage(ticket({ categoryId: null, subcategoryId: null, category: null, root: null, pathLabel: null }))).toBe(true);
     // The portal's "Not sure" stores the area id: the API's root is then the category itself.
-    expect(needsTriage(ticket({ categoryId: 'root', subcategoryId: null, category: { id: 'root', key: 'root', label: 'Managed Hosting', color: null }, root: { id: 'root', label: 'Managed Hosting' }, pathLabel: 'Managed Hosting' }))).toBe(true);
+    expect(needsTriage(ticket({ categoryId: 'root', subcategoryId: null, category: { id: 'root', key: 'root', label: 'Managed Hosting', color: null }, root: { id: 'root', label: 'Managed Hosting' }, categoryIsArea: false, pathLabel: 'Managed Hosting' }))).toBe(true);
   });
 });

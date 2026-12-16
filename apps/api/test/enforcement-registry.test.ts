@@ -10,6 +10,7 @@ import {
   ENFORCEMENT_RULES,
   ENFORCEMENT_RULE_LIST,
   ENFORCEMENT_SHIPPED_THROUGH,
+  STATE_RULES,
   enforcementDefaults,
   enforcementExample,
   enforcementInvalid,
@@ -47,6 +48,7 @@ const shipped = shippedEnforcementRules();
 const later = ENFORCEMENT_RULE_LIST.filter((r) => r.enforcedIn > ENFORCEMENT_SHIPPED_THROUGH);
 const shippedFlips = ENFORCEMENT_FLIPPED_DEFAULTS.filter((f) => f.enforcedIn <= ENFORCEMENT_SHIPPED_THROUGH);
 const creationKeys: EnforcementKey[] = ['enforcement.ticket_classification_required', 'enforcement.ticket_impact_urgency_required', 'enforcement.ticket_requester_required', 'enforcement.ticket_description_required', 'enforcement.security_severity_required'];
+const stateKeys: EnforcementKey[] = ['enforcement.team_before_work', 'enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.close_code_required', 'enforcement.classification_before_resolve', 'enforcement.ci_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve', 'enforcement.change_approval_before_scheduled'];
 
 let fx: PairFixture;
 let portal: Principal;
@@ -91,7 +93,12 @@ describe('enforcement registry: invariants', () => {
       expect(r.description.length, r.key).toBeGreaterThan(20);
     }
     expect(ENFORCEMENT_RULE_LIST.length).toBe(52);
-    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars'].sort());
+    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys].sort());
+    for (const key of stateKeys) {
+      expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(4);
+      expect(STATE_RULES.some((r) => r.key === key), `${key} in STATE_RULES`).toBe(true);
+    }
+    expect(STATE_RULES.map((r) => r.key)).toEqual(stateKeys);
   });
 
   it('the default is enforced and differs from the relaxed value; enum and list defaults sit in their values; a number default sits in its range', () => {
@@ -251,7 +258,7 @@ describe('enforcement registry: a refusal and a relaxed pass per shipped key', (
         expect(details.missing).toEqual(pair.expectMissing);
         expect(details.fields.length).toBeGreaterThan(0);
         // The message is the rule's template filled with this case's words (the form prints the same line).
-        expect(err.message.startsWith(enforcementMessage(expectedRule, { what: 'this incident', fields: pair.expectMissing.join(', ') })), err.message).toBe(true);
+        expect(err.message.startsWith(enforcementMessage(expectedRule, { what: 'this incident', fields: pair.expectMissing.join(', '), ...(pair.messageVars?.() ?? {}) })), err.message).toBe(true);
       };
       if (pair.under !== undefined) await withSetting(rule.key, pair.under, run);
       else await run();
@@ -271,7 +278,7 @@ describe('enforcement registry: a refusal and a relaxed pass per shipped key', (
 
 // ---------------------------------------------------------------- 5. later commits
 
-for (const n of [4, 5, 6, 7] as const) {
+for (const n of ([4, 5, 6, 7] as const).filter((c) => c > ENFORCEMENT_SHIPPED_THROUGH)) {
   const reserved = later.filter((r) => r.enforcedIn === n);
   describe.skip(`reserved for commit ${n}: ${reserved.map((r) => r.key.replace('enforcement.', '')).join(', ')}`, () => {
     for (const r of reserved) it(`${r.key} (${r.apiPoint})`, () => undefined);

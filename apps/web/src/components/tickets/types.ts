@@ -554,6 +554,8 @@ export interface TicketDetail {
   subcategory: OptionLabel | null;
   /** The service area the category sits under (null for a parentless category). */
   root: { id: string; label: string } | null;
+  /** The category is a service area (the classification stopped at the root): the resolve rule's "unclassified", decided by the API. */
+  categoryIsArea: boolean;
   /** "Root › Category › Leaf". */
   pathLabel: string | null;
   source: OptionLabel | null;
@@ -603,6 +605,8 @@ export interface TicketDetail {
   survey?: SurveyEmbed | null;
   /** Staff only: how many on-call pages the ticket has (any status), so the On-call group mounts only when there is something to show. */
   pageCount?: number;
+  /** Staff only: the customer has at least one configuration item or asset; the CI rule (`enforcement.ci_before_resolve`) passes a customer with no register at all. */
+  customerHasRegister?: boolean;
 }
 
 export interface TimelineEntry {

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { ChevronDown, ChevronRight, Flame, AlertTriangle, Ban, Eye, EyeOff, UserPlus, Pencil, Lock, ArrowUpRight, Sparkles, Undo2, BellRing, Bug, Send, ClipboardCheck, Timer } from 'lucide-react';
 import { Button, Badge, LoadingBlock, ErrorBlock, Textarea, Select, Dialog, Field } from '@/components/ui';
 import { Menu, type MenuItem } from '@/components/Menu';
-import { RecordLayout, RecordHeader, ActivityStream, ProseText, fromTimeline } from '@/components/record';
+import { RecordLayout, RecordHeader, ActivityStream, ProseText, fromTimeline, openRailGroup } from '@/components/record';
 import { useUiStore } from '@/stores/ui';
 import { useAuthStore } from '@/stores/auth';
 import { useLookups, useEngineers, useLifecycleSettings } from '@/hooks/useLookups';
@@ -20,13 +20,13 @@ import { CatalogFormValues } from '@/components/tickets/CatalogForm';
 import { AttachmentsSection } from '@/components/tickets/AttachmentsSection';
 import { attachmentsQueryKey, commentWithAttachments } from '@/components/attachments/upload';
 import type { ComposerHandle, ComposerInput } from '@/components/tickets/Composer';
-import { ResolveDialog, CommentDialog, ScopeDialog } from '@/components/tickets/detail/ActionDialogs';
+import { ResolveDialog, CommentDialog, ScopeDialog, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
 import { PendingDialog, type PendingTarget } from '@/components/tickets/detail/PendingDialog';
 import { TicketStateBanner, headerActions } from '@/components/tickets/detail/TicketStateBanner';
 import { StatusMenu, type StatusPick } from '@/components/tickets/detail/StatusMenu';
 import { RequestApprovalDialog } from '@/components/tickets/detail/RequestApprovalDialog';
 import { TicketPropertyGroups } from '@/components/tickets/detail/TicketRail';
-import { nextAction, nextActionSettingsOf, waitChoicesFor, currentApproval, WORKING_KEY, type ActionKey, type NextActionHandlers } from '@/components/tickets/detail/nextAction';
+import { nextAction, nextActionSettingsOf, waitChoicesFor, currentApproval, stateRequirements, statusFor, WORKING_KEY, type ActionKey, type NextActionHandlers } from '@/components/tickets/detail/nextAction';
 import { fulfilmentWords } from '@/components/tickets/FulfilmentLine';
 import { TriageChips } from '@/components/ai/TriageChips';
 import { aiApi, aiQk } from '@/components/ai/api';
@@ -181,7 +181,11 @@ export default function TicketDetailPage() {
   const status = act((body: StatusBody) => ticketsApi.status(id, body));
   const update = act((body: Record<string, unknown>) => ticketsApi.update(id, body));
   const assign = act((body: Record<string, unknown>) => ticketsApi.assign(id, body));
-  const resolve = act((v: { resolutionCodeId: string | null; resolutionNotes: string }) => ticketsApi.resolve(id, v), 'Resolved');
+  // Assign to me and resolve (the resolve dialog on an unassigned ticket the viewer may assign): the assignment first, without auto-progress, then the move.
+  const resolve = act(async (v: ResolveInput) => {
+    if (v.assignToMe) await ticketsApi.assign(id, { assigneeId: user.id, autoProgress: false });
+    return ticketsApi.resolve(id, { resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes });
+  }, 'Resolved');
   const close = act((v: { comment: string; codeId: string | null }) => ticketsApi.close(id, { closureCodeId: v.codeId, comment: v.comment || null }), 'Closed');
   const reopen = act((v: { comment: string }) => ticketsApi.reopen(id, { comment: v.comment || null }), 'Reopened');
   const cancel = act((v: { comment: string; codeId: string | null }) => ticketsApi.cancel(id, { closureCodeId: v.codeId, comment: v.comment || null }), 'Cancelled');
@@ -322,6 +326,11 @@ export default function TicketDetailPage() {
     escalate: () => setDialog('escalate'),
     scope: () => setDialog('scope'),
     'declare-major': () => setDialog('major-declare'),
+    // The remedies of a blocked move: the group that holds the field, opened and scrolled to (the Affected items group in edit mode).
+    classify: () => openRailGroup('details'),
+    'link-items': () => openRailGroup('items', 'edit'),
+    ...(can('cmdb:manage') ? { 'create-ci': () => navigate(`/cmdb/cis?new=1&customerId=${ticket.customerId}`) } : {}),
+    'open-tasks': () => openRailGroup('tasks'),
   };
   const action = nextAction(ticket, { id: user.id, isCustomer }, settings, now, handlers);
   const anyBusy = status.isPending || assignMe.isPending || remind.isPending || decide.isPending || close.isPending;
@@ -480,6 +489,13 @@ export default function TicketDetailPage() {
   );
 
   const noteRequiredToReject = settings.rejectionNoteRequired === 'all' || (settings.rejectionNoteRequired === 'portal' && isCustomer);
+  // What the ticket itself must carry before it closes or a change is recorded as failed (open tasks): the dialogs name it and hold their submit, as the menu greys the move.
+  const blockersTo = (key: string, category: 'closed' | 'resolved') => {
+    const target = statusFor(ticket.statuses, key, category);
+    return target ? stateRequirements(ticket, target, settings, { isCustomer }).filter((r) => r.blocking).map((r) => r.label) : [];
+  };
+  const closeBlockers = blockersTo('closed', 'closed');
+  const failedBlockers = blockersTo('failed', 'resolved');
   const currentWait: PendingTarget | null = ticket.status ? { id: ticket.statusId, key: ticket.status.key, label: ticket.status.label, pausesSla: ticket.status.pausesSla } : null;
 
   return (
@@ -541,14 +557,15 @@ export default function TicketDetailPage() {
         aside={<TicketPropertyGroups ticket={ticket} settings={settings} isCustomer={isCustomer} aiOn={aiOn} routedBy={routedBy} onUpdate={(body) => update.mutate(body)} onAssign={(body) => assign.mutate(body)} onScope={() => setDialog('scope')} onRequestApproval={canAskApproval ? () => setDialog('request-approval') : undefined} />}
       />
 
-      <ResolveDialog open={dialog === 'resolve'} onClose={() => setDialog(null)} ticket={ticket} busy={resolve.isPending} onSubmit={(v) => resolve.mutateAsync(v).then(() => setDialog(null))} onDraftNotes={aiFeature('draft') ? () => aiApi.draftResolution(id) : undefined} />
+      <ResolveDialog open={dialog === 'resolve'} onClose={() => setDialog(null)} ticket={ticket} settings={settings} busy={resolve.isPending} onSubmit={(v) => resolve.mutateAsync(v).then(() => setDialog(null))} onDraftNotes={aiFeature('draft') ? () => aiApi.draftResolution(id) : undefined} />
       {aiOn && dialog === 'handover' && <Suspense fallback={null}><HandoverSummaryDialog open onClose={() => setDialog(null)} ticketId={ticket.id} ticketNumber={ticket.number} /></Suspense>}
-      <CommentDialog open={dialog === 'close'} onClose={() => setDialog(null)} title={`Close ${ticket.number}`} confirmLabel="Close ticket" busy={close.isPending} codes={closureCodes} label="Closing comment" onSubmit={(v) => close.mutateAsync(v).then(() => setDialog(null))} />
+      <CommentDialog open={dialog === 'close'} onClose={() => setDialog(null)} title={`Close ${ticket.number}`} confirmLabel="Close ticket" busy={close.isPending} codes={closureCodes} label="Closing comment" blockers={closeBlockers} onSubmit={(v) => close.mutateAsync(v).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'reopen'} onClose={() => { setDialog(null); setReopenTo(null); }} title={`Reopen ${ticket.number}`} confirmLabel="Reopen" busy={reopen.isPending || status.isPending} label="Why is this being reopened?" required={isCustomer || lifecycle.reopenCommentRequired} onSubmit={(v) => (reopenTo ? status.mutateAsync({ statusId: reopenTo, comment: v.comment }) : reopen.mutateAsync({ comment: v.comment })).then(() => { setDialog(null); setReopenTo(null); })} />
       <PendingDialog open={dialog === 'pending'} onClose={() => { setDialog(null); setPendingNote(null); }} ticketNumber={ticket.number} status={pendingTarget} pauseRule={ticket.pauseRule} note={pendingNote} busy={status.isPending} onSubmit={(body) => status.mutateAsync(body).then(() => { setDialog(null); setPendingNote(null); })} />
       <PendingDialog open={dialog === 'edit-wait'} onClose={() => setDialog(null)} ticketNumber={ticket.number} status={currentWait} initial={ticket.pending} pauseRule={ticket.pauseRule} busy={status.isPending} onSubmit={(body) => status.mutateAsync(body).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'cancel'} onClose={() => setDialog(null)} title={`Cancel ${ticket.number}`} confirmLabel="Cancel ticket" danger busy={cancel.isPending} codes={isCustomer ? undefined : closureCodes} label="Reason" required={isCustomer || lifecycle.cancelCommentRequired} onSubmit={(v) => cancel.mutateAsync(v).then(() => setDialog(null))} />
-      <CommentDialog open={dialog === 'failed'} onClose={() => setDialog(null)} title={`${ticket.number} failed or was backed out`} confirmLabel="Record the failure" danger busy={status.isPending} label="What happened" required onSubmit={(v) => status.mutateAsync({ statusId: byKey('failed')!.id, comment: v.comment }).then(() => setDialog(null))} />
+      {/* A failed or backed-out change ends in a resolved-category status: what happened is its resolution notes (the notes rule reads them), posted as the work note too. */}
+      <CommentDialog open={dialog === 'failed'} onClose={() => setDialog(null)} title={`${ticket.number} failed or was backed out`} confirmLabel="Record the failure" danger busy={status.isPending} label="What happened" required requiredLabel="what happened" blockers={failedBlockers} onSubmit={(v) => status.mutateAsync({ statusId: byKey('failed')!.id, comment: v.comment, resolutionNotes: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'escalate'} onClose={() => setDialog(null)} title={`Escalate ${ticket.number} to level ${ticket.escalationLevel + 1}`} confirmLabel="Escalate" busy={escalate.isPending} label="Reason" required onSubmit={(v) => escalate.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'major-declare'} onClose={() => setDialog(null)} title={`Declare ${ticket.number} a major incident`} confirmLabel="Declare major incident" danger busy={declareMajor.isPending} label="Why is this a major incident? (sent to the response team)" onSubmit={(v) => declareMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'major-demote'} onClose={() => setDialog(null)} title={`${ticket.number} is not a major incident`} confirmLabel="Demote" busy={demoteMajor.isPending} label="Reason" required onSubmit={(v) => demoteMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />

@@ -58,18 +58,30 @@ export function refuseMissing(key: EnforcementKey, fields: string[], vars: Recor
   return refuse(key, vars, enforcementFieldLabels(fields), fields);
 }
 
+/** The refusal of several rules at once: `rule`, `missing` and `fields` are the first rule's (the toast), `rules` carries every failing rule, `allMissing` the whole missing line. */
+export interface EnforcementRulesRefusalDetails extends EnforcementRefusalDetails {
+  rules: EnforcementRefusalDetails[];
+  allMissing: string[];
+}
+
 /**
- * Refuses the first failing creation rule with the registry's words and every
- * missing field of every failing rule in `details.rules`, so the form can print
- * the whole missing line from one refusal. Returns when the list is empty.
+ * Refuses the first failing rule with the registry's words and every missing
+ * field of every failing rule in `details.rules`, so the form can print the whole
+ * missing line from one refusal (the message gains ". Missing: …" when several
+ * rules fail). A rule that counts something passes its `count` for `{count}`.
+ * Returns when the list is empty.
  */
-export function refuseCreation(missing: { rule: EnforcementKey; fields: string[]; labels: string[] }[], vars: Record<string, string | number>): void {
+export function refuseRules(missing: { rule: EnforcementKey; fields: string[]; labels: string[]; count?: number }[], vars: Record<string, string | number>): void {
   const first = missing[0];
   if (!first) return;
   const allLabels = [...new Set(missing.flatMap((m) => m.labels))];
-  const message = missing.length === 1 ? enforcementMessage(first.rule, { ...vars, fields: first.labels.join(', ') }) : `${enforcementMessage(first.rule, { ...vars, fields: first.labels.join(', ') })}. ${missingLine(allLabels)}`;
-  throw new ValidationError(message, { rule: first.rule, missing: first.labels, fields: first.fields, rules: missing.map((m) => ({ rule: m.rule, missing: m.labels, fields: m.fields })), allMissing: allLabels } satisfies EnforcementRefusalDetails & { rules: EnforcementRefusalDetails[]; allMissing: string[] });
+  const firstVars = { ...vars, ...(first.count !== undefined ? { count: first.count } : {}), fields: first.labels.join(', ') };
+  const message = missing.length === 1 ? enforcementMessage(first.rule, firstVars) : `${enforcementMessage(first.rule, firstVars)}. ${missingLine(allLabels)}`;
+  throw new ValidationError(message, { rule: first.rule, missing: first.labels, fields: first.fields, rules: missing.map((m) => ({ rule: m.rule, missing: m.labels, fields: m.fields })), allMissing: allLabels } satisfies EnforcementRulesRefusalDetails);
 }
+
+/** The creation rules' refusal (`createTicket`): `refuseRules` under its older name. */
+export const refuseCreation = refuseRules;
 
 /**
  * Refuses a written setting value outside its kind: every registry key (a number as

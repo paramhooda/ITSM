@@ -301,6 +301,23 @@ describe('demo dataset', () => {
     expect(await count('tickets', "where type in ('problem', 'change') and (category_id is null or coalesce(length(trim(description)), 0) < 10)")).toBe(0);
   });
 
+  it('satisfies the per-state rules: resolved and closed tickets carry a code, notes, a classification below the area, an engineer and no open tasks; staff closes carry a closure code; working tickets have a team; scheduled changes are approved', async () => {
+    const ended = "t join config_options s on s.id = t.status_id where s.status_category in ('resolved', 'closed')";
+    expect(await count('tickets', `${ended} and t.type <> 'change' and t.resolution_code_id is null`)).toBe(0);
+    expect(await count('tickets', `${ended} and coalesce(length(trim(t.resolution_notes)), 0) = 0 and (t.type <> 'change' or coalesce((select length(trim(cd.implementation_notes)) from change_details cd where cd.ticket_id = t.id), 0) = 0)`)).toBe(0);
+    expect(await count('tickets', `${ended} and t.type in ('incident', 'request') and (t.category_id is null or t.category_id in (select id from config_options where type = 'ticket_service_area'))`)).toBe(0);
+    expect(await count('tickets', `${ended} and t.type <> 'change' and t.assignee_id is null`)).toBe(0);
+    expect(await count('tickets', `${ended} and exists (select 1 from ticket_tasks k where k.ticket_id = t.id and k.status in ('open', 'in_progress'))`)).toBe(0);
+    // A P1/P2 incident resolved where the customer has a register links a configuration item or an asset.
+    expect(await count('tickets', `${ended} and t.type = 'incident' and (select level from config_options p where p.id = t.priority_id) <= 2 and t.primary_ci_id is null and t.primary_asset_id is null and not exists (select 1 from ticket_cis c where c.ticket_id = t.id) and not exists (select 1 from ticket_assets a where a.ticket_id = t.id) and (exists (select 1 from cis c where c.customer_id = t.customer_id) or exists (select 1 from assets a where a.customer_id = t.customer_id))`)).toBe(0);
+    // Closed or cancelled by a person or the auto-close job carries a closure code; only the approvals service's own rejections (flow-set) end without one.
+    expect(await count('tickets', "t join config_options s on s.id = t.status_id where s.status_category in ('closed', 'cancelled') and t.closure_code_id is null and coalesce((select a.data->>'action' from ticket_activities a where a.ticket_id = t.id and a.activity_type = 'status' order by a.created_at desc limit 1), '') <> 'approval'")).toBe(0);
+    expect(await count('tickets', "t join config_options s on s.id = t.status_id where s.key in ('in_progress', 'in_fulfilment', 'under_investigation', 'implementing') and t.assigned_team_id is null and t.assignee_id is null")).toBe(0);
+    expect(await count('tickets', "t join config_options s on s.id = t.status_id join change_details cd on cd.ticket_id = t.id where t.type = 'change' and s.key in ('scheduled', 'implementing') and coalesce(t.approval_status, '') not in ('approved', 'not_required') and cd.change_type <> 'emergency'")).toBe(0);
+    // Every demo customer has a register, so the CI rule's exemption counts nobody.
+    expect(await count('customers', 'c where c.is_active and not exists (select 1 from cis x where x.customer_id = c.id) and not exists (select 1 from assets a where a.customer_id = c.id)')).toBe(0);
+  });
+
   it('keeps its dates current', async () => {
     // Every assertion is relative to the load date and scoped to the demo rows (CTR- numbers, the demo customer codes, the demo
     // licence names): the database is shared with other test files that create their own contracts and licences.

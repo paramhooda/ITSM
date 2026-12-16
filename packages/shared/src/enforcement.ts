@@ -1,4 +1,4 @@
-import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TRANSITION_PROFILE_KEYS, type PendingReasonMode, type RejectedChangeMode, type RejectionNoteMode, type TicketType, type TransitionProfile } from './constants.js';
+import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TRANSITION_PROFILE_KEYS, type PendingReasonMode, type RejectedChangeMode, type RejectionNoteMode, type StatusCategory, type TicketType, type TransitionProfile } from './constants.js';
 
 /**
  * The enforcement registry: every business rule the platform holds people to is
@@ -35,7 +35,7 @@ export const ENFORCEMENT_GROUPS: { key: EnforcementGroup; label: string }[] = [
 ];
 
 /** The last commit of the batch whose rules the API and the UI enforce; bumped by each commit's gate. */
-export const ENFORCEMENT_SHIPPED_THROUGH = 3;
+export const ENFORCEMENT_SHIPPED_THROUGH = 4;
 
 /** The variables a message template may use (`{what}` on a creation rule, which has no number yet). */
 export const ENFORCEMENT_MESSAGE_VARS = ['what', 'number', 'name', 'count', 'fields', 'customer'] as const;
@@ -180,7 +180,7 @@ const RULES = {
     label: 'A team before work starts',
     description: 'A ticket cannot move into work (In progress, In fulfilment, Under investigation, Implementing) until a team or an engineer owns it',
     message: 'Assign {number} to a team before starting work',
-    fields: ['assignedTeamId', 'assigneeId'],
+    fields: ['assignedTeamId'],
     apiPoint: 'assertStateRequirements on a move into a working status; creation with a working status checks it',
     uiPoint: 'StatusMenu blocking; banner Start work disabled with the reason',
   },
@@ -195,7 +195,7 @@ const RULES = {
     description: 'Resolving an incident, request or problem needs a resolution code chosen by the engineer (none is preselected). A change\'s outcome is its status, Implemented or Failed',
     message: 'Pick a resolution code to resolve {number}',
     fields: ['resolutionCodeId'],
-    apiPoint: 'changeStatusCore into the resolved category; resolveTicket stops defaulting the code',
+    apiPoint: 'changeStatusCore into the resolved category; resolveTicket stops defaulting the code; into closed without resolving too',
     uiPoint: 'ActionDialogs Resolution code marked and not preselected; boards TerminalDropDialog the same',
   },
   'enforcement.resolution_notes_required': {
@@ -209,7 +209,7 @@ const RULES = {
     description: 'Resolving a ticket needs written resolution notes (a comment stands in only when this is relaxed); on a change the implementation notes are the notes',
     message: 'Write the resolution notes of {number}',
     fields: ['resolutionNotes'],
-    apiPoint: 'changeStatusCore for every path into the resolved category',
+    apiPoint: 'changeStatusCore for every path into the resolved category; into closed without resolving too',
     uiPoint: 'ActionDialogs notes marked; Assign to me and resolve on an unassigned ticket',
   },
   'enforcement.close_code_required': {
@@ -239,7 +239,7 @@ const RULES = {
     description: 'An incident or request must be classified below its area (category) or to the type (leaf) before it can be resolved; a ticket the portal left at the area alone ("Not sure") never counts',
     message: 'Classify {number} before resolving it',
     fields: ['categoryId', 'subcategoryId'],
-    apiPoint: 'changeStatusCore into the resolved category for incident and request',
+    apiPoint: 'changeStatusCore into the resolved category for incident and request; into closed without resolving too',
     uiPoint: 'StatusMenu blocking; banner; ResolveDialog header line',
   },
   'enforcement.ci_before_resolve': {
@@ -253,8 +253,8 @@ const RULES = {
     label: 'A configuration item on high-priority incidents',
     description: 'An incident of the named priorities must link the affected configuration item or asset before it is resolved; a customer with no configuration items and no assets passes and is counted on Customers → Overview',
     message: 'Link the affected configuration item (or asset) to {number} before resolving it',
-    fields: ['primaryCiId', 'primaryAssetId', 'ciIds'],
-    apiPoint: 'changeStatusCore into the resolved category for incidents by priority level',
+    fields: ['primaryCiId'],
+    apiPoint: 'changeStatusCore into the resolved category for incidents by priority level; into closed without resolving too',
     uiPoint: 'StatusMenu blocking; the reason offers Link asset and Create CI',
     exemptions: ['a customer with no configuration items and no assets (counted)'],
   },
@@ -262,14 +262,14 @@ const RULES = {
     kind: 'boolean',
     default: true,
     relaxed: false,
-    appliesTo: CREATION_TYPES,
+    appliesTo: ['incident', 'request', 'problem'],
     group: 'tickets',
     enforcedIn: 4,
     label: 'An engineer before resolving',
-    description: 'A ticket needs a named engineer before it is resolved, so first-contact resolution is one step with Assign to me and resolve',
+    description: 'An incident, request or problem needs a named engineer before it is resolved, so first-contact resolution is one step with Assign to me and resolve; a change\'s implementer is named in its plan',
     message: 'Assign an engineer to {number} before resolving it',
     fields: ['assigneeId'],
-    apiPoint: 'changeStatusCore into the resolved category',
+    apiPoint: 'changeStatusCore into the resolved category; into closed without resolving too',
     uiPoint: 'StatusMenu blocking; Assign to me in the reason',
   },
   'enforcement.open_tasks_block_resolve': {
@@ -1208,6 +1208,219 @@ export function ticketCreationMissing(enf: Enforcement, draft: TicketCreationDra
 export function ticketCreationRequiredFields(enf: Enforcement, ctx: TicketCreationContext): { rule: EnforcementKey; fields: string[] }[] {
   return ticketCreationMissing(enf, {}, ctx).map(({ rule, fields }) => ({ rule, fields }));
 }
+
+// ---------------------------------------------------------------- mandatory fields per state (pure)
+
+/** The status keys that mean work has started (the API's `REOPEN_KEY` values, the web's `WORKING_KEY`). */
+export const WORKING_STATUS_KEYS: readonly string[] = ['in_progress', 'in_fulfilment', 'under_investigation', 'implementing'];
+/** The change statuses that need approval first under `enforcement.change_approval_before_scheduled`. */
+export const CHANGE_APPROVAL_GATED_KEYS: readonly string[] = ['scheduled', 'implementing'];
+/** The approval states that satisfy the change approval gate (a pre-approved standard change is `not_required`). */
+export const APPROVAL_SATISFIED: readonly string[] = ['approved', 'not_required'];
+
+/** What the per-state rules read of a ticket; the API loads it from the row and its children, the web from the detail payload. */
+export interface TicketStateView {
+  type: TicketType;
+  assignedTeamId: string | null;
+  assigneeId: string | null;
+  categoryId: string | null;
+  /** The classification stopped at an area (the portal's "Not sure"), which never counts as classified. */
+  categoryIsRoot: boolean;
+  subcategoryId: string | null;
+  /** The priority's level (1 = P1); null when the ticket has none. */
+  priorityLevel: number | null;
+  primaryCiId: string | null;
+  primaryAssetId: string | null;
+  /** Linked configuration items and assets beyond the primary ones. */
+  ciCount: number;
+  assetCount: number;
+  /** The customer has at least one configuration item or asset: the CI rule bites only where a register exists. */
+  customerHasRegister: boolean;
+  /** Tasks still open or in progress. */
+  openTaskCount: number;
+  approvalStatus: string | null;
+  /** A change's type (standard, normal, emergency); null on the other types. */
+  changeType: string | null;
+  resolutionCodeId: string | null;
+  resolutionNotes: string | null;
+  /** A change's implementation notes stand in for the resolution notes. */
+  implementationNotes: string | null;
+  closureCodeId: string | null;
+}
+
+/** The move the rules are checked for: the categories on both sides and the target's key. */
+export interface StateMove {
+  fromCategory: StatusCategory | null;
+  toCategory: StatusCategory | null;
+  toKey: string;
+}
+
+/** What the dialog gives with the move (the rules that ask the dialog read these before the ticket). */
+export interface StateMoveInput {
+  resolutionCodeId?: string | null;
+  resolutionNotes?: string | null;
+  closureCodeId?: string | null;
+}
+
+/** The paths exempt from the per-state rules: a customer user (the portal keeps its own rules) and a flow-set move; auto-close from the closure code rule alone. */
+export interface StateMoveContext {
+  isCustomer?: boolean;
+  flowSet?: boolean;
+  autoClose?: boolean;
+}
+
+export interface StateRule {
+  key: EnforcementKey;
+  /** Whether the rule reads this move (the target's category and key, the ticket's type). */
+  applies(move: StateMove, ticket: Pick<TicketStateView, 'type'>): boolean;
+  /** The fields the move still lacks under the registry value (empty when satisfied). */
+  check(enf: Enforcement, ticket: TicketStateView, given: StateMoveInput): string[];
+  /** The dialog asks for these fields with the move (a code, the notes): the web marks them required rather than greying the move. */
+  dialog?: boolean;
+  /** A rule whose message counts something ({count}). */
+  count?(ticket: TicketStateView): number;
+  /** Auto-close is exempt from this rule (the closure code: the job carries its own). */
+  autoCloseExempt?: boolean;
+}
+
+export interface StateMissing extends EnforcementMissing {
+  /** The number the message prints ({count}), when the rule counts. */
+  count?: number;
+  /** The dialog collects these fields with the move; the ticket itself must carry the others first. */
+  dialog: boolean;
+}
+
+const typeApplies = (key: EnforcementKey, type: TicketType) => (ENFORCEMENT_RULES[key].appliesTo ?? []).includes(type);
+const given = (v: string | null | undefined, stored: string | null) => (v !== undefined ? v : stored);
+const text = (v: string | null | undefined) => (typeof v === 'string' && v.trim().length > 0 ? v : null);
+const RESOLVED_TARGETS: readonly (StatusCategory | null)[] = ['resolved'];
+/**
+ * A move the resolve rules read: into a resolved status, or into Closed from anywhere but a resolved status (closing
+ * without resolving needs what resolving needs, so Close is no door around the code, the notes, the classification,
+ * the configuration item and the engineer).
+ */
+const closesUnresolved = (move: StateMove) => move.toCategory === 'closed' && move.fromCategory !== 'resolved';
+const resolvesOrClosesUnresolved = (move: StateMove) => RESOLVED_TARGETS.includes(move.toCategory) || closesUnresolved(move);
+const ENDED_TARGETS: readonly (StatusCategory | null)[] = ['closed', 'cancelled'];
+
+/**
+ * The mandatory fields per state, one row per rule, keyed by the move's target
+ * and the ticket's type; read by the API (`assertStateRequirements`, the
+ * auto-close job) and by the web (`stateRequirements`), so the greyed item, the
+ * disabled button and the refusal agree word for word. Commits 5 and 6 grow the
+ * table with the change, problem and major-incident rows.
+ */
+export const STATE_RULES: readonly StateRule[] = [
+  // 6. A team (or an engineer) before work starts.
+  {
+    key: 'enforcement.team_before_work',
+    applies: (move, t) => WORKING_STATUS_KEYS.includes(move.toKey) && typeApplies('enforcement.team_before_work', t.type),
+    check: (enf, t) => (enf['enforcement.team_before_work'] && !t.assignedTeamId && !t.assigneeId ? ['assignedTeamId'] : []),
+  },
+  // 7. A resolution code, chosen with the move (an incident, request or problem; a change's outcome is its status).
+  {
+    key: 'enforcement.resolution_code_required',
+    dialog: true,
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.resolution_code_required', t.type),
+    check: (enf, t, g) => (enf['enforcement.resolution_code_required'] && !given(g.resolutionCodeId, t.resolutionCodeId) ? ['resolutionCodeId'] : []),
+  },
+  // 8. Resolution notes, written with the move (a change's implementation notes stand in).
+  {
+    key: 'enforcement.resolution_notes_required',
+    dialog: true,
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.resolution_notes_required', t.type),
+    check: (enf, t, g) => (enf['enforcement.resolution_notes_required'] && !text(g.resolutionNotes) && !text(t.resolutionNotes) && !(t.type === 'change' && text(t.implementationNotes)) ? ['resolutionNotes'] : []),
+  },
+  // 9. A closure code to close or cancel (staff; the customer paths and auto-close carry their own).
+  {
+    key: 'enforcement.close_code_required',
+    dialog: true,
+    autoCloseExempt: true,
+    applies: (move, t) => ENDED_TARGETS.includes(move.toCategory) && typeApplies('enforcement.close_code_required', t.type),
+    check: (enf, t, g) => (enf['enforcement.close_code_required'] && !given(g.closureCodeId, t.closureCodeId) ? ['closureCodeId'] : []),
+  },
+  // 10. Classified below the area before resolving (an incident or request; the area alone never counts).
+  {
+    key: 'enforcement.classification_before_resolve',
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.classification_before_resolve', t.type),
+    check: (enf, t) => {
+      const v = enf['enforcement.classification_before_resolve'];
+      if (v === 'none') return [];
+      const missing: string[] = [];
+      if (!t.categoryId || t.categoryIsRoot) missing.push('categoryId');
+      // A request's leaf is its catalog item, so `leaf` reads the incident alone.
+      if (v === 'leaf' && t.type !== 'request' && !t.subcategoryId) missing.push('subcategoryId');
+      return missing;
+    },
+  },
+  // 11. A configuration item or asset on high-priority incidents; a customer with no register passes (and is counted).
+  {
+    key: 'enforcement.ci_before_resolve',
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.ci_before_resolve', t.type),
+    check: (enf, t) => {
+      const v = enf['enforcement.ci_before_resolve'];
+      if (v === 'none' || !t.customerHasRegister) return [];
+      const level = t.priorityLevel ?? Number.MAX_SAFE_INTEGER;
+      const bites = v === 'all' || (v === 'p1' && level <= 1) || (v === 'p1_p2' && level <= 2);
+      if (!bites) return [];
+      return t.primaryCiId || t.primaryAssetId || t.ciCount > 0 || t.assetCount > 0 ? [] : ['primaryCiId'];
+    },
+  },
+  // 12. An engineer before resolving (an incident, request or problem).
+  {
+    key: 'enforcement.assignee_before_resolve',
+    applies: (move, t) => resolvesOrClosesUnresolved(move) && typeApplies('enforcement.assignee_before_resolve', t.type),
+    check: (enf, t) => (enf['enforcement.assignee_before_resolve'] && !t.assigneeId ? ['assigneeId'] : []),
+  },
+  // 13. No open tasks before resolving or closing.
+  {
+    key: 'enforcement.open_tasks_block_resolve',
+    applies: (move, t) => (RESOLVED_TARGETS.includes(move.toCategory) || move.toCategory === 'closed') && typeApplies('enforcement.open_tasks_block_resolve', t.type),
+    check: (enf, t) => (enf['enforcement.open_tasks_block_resolve'] && t.openTaskCount > 0 ? ['tasks'] : []),
+    count: (t) => t.openTaskCount,
+  },
+  // 17. Approval before a change is scheduled or started; an emergency change passes under `normal` (flagged "Approval after the fact").
+  {
+    key: 'enforcement.change_approval_before_scheduled',
+    applies: (move, t) => t.type === 'change' && CHANGE_APPROVAL_GATED_KEYS.includes(move.toKey),
+    check: (enf, t) => {
+      const v = enf['enforcement.change_approval_before_scheduled'];
+      if (v === 'none') return [];
+      if (v === 'normal' && t.changeType === 'emergency') return [];
+      return APPROVAL_SATISFIED.includes(t.approvalStatus ?? '') ? [] : ['approvalStatus'];
+    },
+  },
+];
+
+/** The state rules that read a move at all (before the values are applied): what the menu may have to grey. */
+export const stateRulesFor = (move: StateMove, ticket: Pick<TicketStateView, 'type'>): StateRule[] => STATE_RULES.filter((r) => r.applies(move, ticket));
+
+/**
+ * Which per-state rules a move still fails, in table order, under the registry
+ * values. Exemptions live here, once, for both sides: a customer user (the
+ * portal's reopen, cancel and confirm-close keep the portal's own rules) and a
+ * flow-set move (the approvals service, the customer's reply) pass everything;
+ * auto-close passes the closure code rule alone and still meets the rest, so the
+ * job skips what a person could not close. A move to the status the ticket is
+ * already in (a wait rewritten, notes amended) fails nothing.
+ */
+export function stateMissing(enf: Enforcement, ticket: TicketStateView, move: StateMove, givenInput: StateMoveInput = {}, ctx: StateMoveContext = {}): StateMissing[] {
+  if (ctx.isCustomer || ctx.flowSet) return [];
+  const out: StateMissing[] = [];
+  for (const rule of STATE_RULES) {
+    if (!rule.applies(move, ticket)) continue;
+    if (ctx.autoClose && rule.autoCloseExempt) continue;
+    const fields = rule.check(enf, ticket, givenInput);
+    if (!fields.length) continue;
+    // The close dialog collects the closure code alone: a resolution code or notes asked by a close without a resolve must be on the ticket first (resolve it).
+    const dialog = !!rule.dialog && !(closesUnresolved(move) && rule.key !== 'enforcement.close_code_required');
+    out.push({ rule: rule.key, fields, labels: enforcementFieldLabels(fields), dialog, ...(rule.count ? { count: rule.count(ticket) } : {}) });
+  }
+  return out;
+}
+
+/** Whether an emergency change reaches Scheduled or Implementing on the emergency pass (the "Approval after the fact" chip). */
+export const changeApprovalAfterTheFact = (enf: Enforcement, ticket: Pick<TicketStateView, 'type' | 'changeType' | 'approvalStatus'>) => ticket.type === 'change' && ticket.changeType === 'emergency' && enf['enforcement.change_approval_before_scheduled'] === 'normal' && !APPROVAL_SATISFIED.includes(ticket.approvalStatus ?? '');
 
 // ---------------------------------------------------------------- lifecycle settings (shared types)
 

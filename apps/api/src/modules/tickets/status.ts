@@ -1,12 +1,13 @@
 import { syncMajorOnStatus } from './major';
 import { cancelPages } from '@/modules/oncall/paging';
-import { eq, and, inArray } from 'drizzle-orm';
-import { WAITING_ON, transitionsFor, waitingOnLabels, type StatusCategory, type TicketType, type WaitingOn } from '@itsm/shared';
-import { schema } from '@/db/client';
+import { eq, and, inArray, sql } from 'drizzle-orm';
+import { WAITING_ON, WORKING_STATUS_KEYS, CHANGE_APPROVAL_GATED_KEYS, stateMissing, transitionsFor, waitingOnLabels, type Enforcement, type StatusCategory, type TicketStateView, type TicketType, type WaitingOn } from '@itsm/shared';
+import { schema, type Tx } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ValidationError } from '@/core/errors';
+import { loadEnforcement, refuseRules } from '@/modules/config/enforcement';
 import { onStatusChange } from '@/modules/sla/engine';
-import { type TicketRow, type OptionRow, actorOf, addActivity, isWait, optionById, optionByKey, optionsOfType, reloadTicket, requireOption, statusApplies, userIdOf } from './common';
+import { type TicketRow, type OptionRow, actorOf, addActivity, defaultStatusFor, isCustomerUser, isWait, optionById, optionByKey, optionsOfType, reloadTicket, requireOption, statusApplies, userIdOf } from './common';
 import { notifyTicketEvent } from './notify';
 import { loadLifecycleSettings, reasonRequired, type LifecycleSettings } from './settings';
 import { onTicketEnded, onTicketReopened } from '@/modules/surveys/service';
@@ -40,14 +41,17 @@ export interface StatusChangeOptions {
   /** Leaving a wait: why (the "Resumed · …" line). */
   trigger?: ResumeTrigger;
   /**
-   * The move is the approvals service's own (into the approval wait, a step re-pointed, the outcome of a decision, a
-   * return to Draft, the resubmission reopen) or the CAB's no-step rejection: exempt from the transition profile. An
-   * explicit flag, passed by those callers only; never inferred from the action or the status keys. The Awaiting
-   * Approval guard still holds (`action === 'approval'`).
+   * The move is the system's own, not a person's: the approvals service's (into the approval wait, a step re-pointed,
+   * the outcome of a decision, a return to Draft, the resubmission reopen), the CAB's no-step rejection, the customer's
+   * reply resuming a wait, or the integration pipeline's recovery auto-resolve. Exempt from the transition profile and
+   * from the per-state rules (`assertStateRequirements`). An explicit flag, passed by those callers only; never
+   * inferred from the action or the status keys. The Awaiting Approval guard still holds (`action === 'approval'`).
    */
   flowSet?: boolean;
   /** The lifecycle settings, when the caller already loaded them (one select per request). */
   settings?: LifecycleSettings;
+  /** The enforcement registry's values, when the caller already loaded them (one select per request). */
+  enforcement?: Enforcement;
 }
 
 const WAIT_BY_KEY: Record<string, WaitingOn> = { pending_customer: 'customer', pending_vendor: 'vendor', pending_change: 'change' };
@@ -134,6 +138,74 @@ export function assertWaitEntry(ticket: Pick<TicketRow, 'number' | 'pendingReaso
   return { toWait, waitingOn, reason };
 }
 
+/** Whether the customer has any configuration item or asset: the CI rule bites only where a register exists (a customer without one is counted on Administration → Overview). */
+export async function customerHasRegister(tx: Tx, customerId: string): Promise<boolean> {
+  const res = await tx.execute(sql`select (exists (select 1 from ${schema.cis} where ${schema.cis.customerId} = ${customerId}) or exists (select 1 from ${schema.assets} where ${schema.assets.customerId} = ${customerId})) as has`);
+  return !!(res.rows[0] as { has?: boolean } | undefined)?.has;
+}
+
+/** Whether a move's target is one the per-state rules read at all (the view is loaded only then). */
+export const stateRulesMayApply = (to: Pick<OptionRow, 'statusCategory' | 'key'>) => to.statusCategory === 'resolved' || to.statusCategory === 'closed' || to.statusCategory === 'cancelled' || WORKING_STATUS_KEYS.includes(to.key) || CHANGE_APPROVAL_GATED_KEYS.includes(to.key);
+
+/**
+ * What the per-state rules read of a ticket, from the row and its children (the
+ * classification's level, the priority's level, the linked configuration items
+ * and assets, whether the customer has a register at all, the open tasks, the
+ * change's type and implementation notes): one view for `assertStateRequirements`,
+ * the auto-close job and the assistant's preview.
+ */
+export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<TicketStateView> {
+  // One client per transaction: the reads run in turn, not in parallel.
+  const n = sql<number>`count(*)::int`;
+  const category = await optionById(tx, ticket.categoryId);
+  const priority = await optionById(tx, ticket.priorityId);
+  const [cis] = await tx.select({ n }).from(schema.ticketCis).where(eq(schema.ticketCis.ticketId, ticket.id));
+  const [assets] = await tx.select({ n }).from(schema.ticketAssets).where(eq(schema.ticketAssets.ticketId, ticket.id));
+  const [tasks] = await tx.select({ n }).from(schema.ticketTasks).where(and(eq(schema.ticketTasks.ticketId, ticket.id), inArray(schema.ticketTasks.status, ['open', 'in_progress'])));
+  const register = { has: await customerHasRegister(tx, ticket.customerId) };
+  const [change] = ticket.type === 'change' ? await tx.select({ changeType: schema.changeDetails.changeType, implementationNotes: schema.changeDetails.implementationNotes }).from(schema.changeDetails).where(eq(schema.changeDetails.ticketId, ticket.id)).limit(1) : [undefined];
+  return {
+    type: ticket.type,
+    assignedTeamId: ticket.assignedTeamId,
+    assigneeId: ticket.assigneeId,
+    categoryId: ticket.categoryId,
+    categoryIsRoot: category?.type === 'ticket_service_area',
+    subcategoryId: ticket.subcategoryId,
+    priorityLevel: priority?.level ?? null,
+    primaryCiId: ticket.primaryCiId,
+    primaryAssetId: ticket.primaryAssetId,
+    ciCount: Number(cis?.n ?? 0),
+    assetCount: Number(assets?.n ?? 0),
+    customerHasRegister: !!register?.has,
+    openTaskCount: Number(tasks?.n ?? 0),
+    approvalStatus: ticket.approvalStatus,
+    changeType: change?.changeType ?? null,
+    resolutionCodeId: ticket.resolutionCodeId,
+    resolutionNotes: ticket.resolutionNotes,
+    implementationNotes: change?.implementationNotes ?? null,
+    closureCodeId: ticket.closureCodeId,
+  };
+}
+
+/** The paths exempt from the per-state rules: a customer user (the portal keeps its own rules) and a flow-set move; auto-close from the closure code rule alone. */
+export const stateMoveContext = (ctx: Ctx, opts: Pick<StatusChangeOptions, 'flowSet' | 'action'>) => ({ isCustomer: isCustomerUser(ctx), flowSet: !!opts.flowSet, autoClose: opts.action === 'auto_close' });
+
+/**
+ * The mandatory fields per state (Administration → Settings → Enforcement, keys 6–13 and 17), checked once here for every
+ * path (the status endpoint, resolve, close, cancel, bulk, the boards, the portal, the assistant, the jobs) through the
+ * shared `stateMissing` the web greys its menu with. Throws once with every missing field of every failing rule
+ * (`details.rules`, `details.rule` the first) and nothing on a move to the status the ticket already has.
+ */
+export async function assertStateRequirements(ctx: Ctx, ticket: TicketRow, from: OptionRow | null, to: OptionRow, opts: StatusChangeOptions, enf: Enforcement, view?: TicketStateView): Promise<void> {
+  if (from && from.id === to.id) return;
+  if (!stateRulesMayApply(to)) return;
+  const moveCtx = stateMoveContext(ctx, opts);
+  if (moveCtx.isCustomer || moveCtx.flowSet) return;
+  const v = view ?? (await loadTicketStateView(ctx.tx, ticket));
+  const missing = stateMissing(enf, v, { fromCategory: (from?.statusCategory ?? null) as StatusCategory | null, toCategory: to.statusCategory as StatusCategory | null, toKey: to.key }, { resolutionCodeId: opts.resolutionCodeId, resolutionNotes: opts.resolutionNotes, closureCodeId: opts.closureCodeId }, moveCtx);
+  refuseRules(missing, { number: ticket.number });
+}
+
 const fmtDay = (d: Date | null | undefined) => (d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : null);
 
 const resumeWords = (ctx: Ctx, trigger: ResumeTrigger | undefined, comment: string | null | undefined): string => {
@@ -169,6 +241,9 @@ export async function changeStatusCore(ctx: Ctx, ticket: TicketRow, to: OptionRo
   const from = await optionById(ctx.tx, ticket.statusId);
   const settings = opts.settings ?? (await loadLifecycleSettings(ctx.tx));
   const { toWait, waitingOn, reason } = assertWaitEntry(ticket, from, to, opts, settings);
+  // The mandatory fields per state, after the transition and the wait rules, so a refused move names the status matrix first and the fields second.
+  const enf = stateRulesMayApply(to) ? (opts.enforcement ?? (await loadEnforcement(ctx.tx))) : null;
+  if (enf) await assertStateRequirements(ctx, ticket, from, to, opts, enf);
   const fromWait = isWait(from) && !!ticket.pendingWaitingOn;
   const fromWaitingOn = (fromWait ? ticket.pendingWaitingOn : null) as WaitingOn | null;
   const now = new Date();
@@ -196,7 +271,10 @@ export async function changeStatusCore(ctx: Ctx, ticket: TicketRow, to: OptionRo
     patch.closedAt = now;
     if (!ticket.resolvedAt) patch.resolvedAt = now;
     if (!ticket.restoredAt) patch.restoredAt = now;
-    if (!ticket.closureCodeId && opts.closureCodeId === undefined) {
+    // The default closure code is written only where nobody could choose one: the customer's paths, a flow-set move and auto-close (which
+    // carries its own code) while the closure code rule is on; relaxed, it stands in for staff too.
+    const codeExempt = isCustomerUser(ctx) || !!opts.flowSet || opts.action === 'auto_close' || !(enf?.['enforcement.close_code_required'] ?? true);
+    if (!ticket.closureCodeId && opts.closureCodeId === undefined && codeExempt) {
       const def = (await optionsOfType(ctx.tx, 'closure_code')).find((o) => o.isDefault && o.isActive);
       if (def) patch.closureCodeId = def.id;
     }
@@ -369,6 +447,26 @@ export async function cancelPendingApprovals(ctx: Ctx, ticket: TicketRow, why: s
 }
 
 /**
+ * What holds the landing of a move the system makes when an approval wait ends (a decision, a withdrawal, the expiry):
+ * the labels of the per-state rules a person would meet moving `ticket` to `to` (a team before work, approval before a
+ * change is implemented; the dialog rules never apply, nothing is being typed). The system never lands a ticket where a
+ * person could not take it: when something holds it, the caller lands the ticket on the type's first status, "waiting
+ * for" what the labels name, and the record's next action is the remedy. Empty when nothing holds it.
+ */
+export async function landingHeldBy(ctx: Ctx, ticket: TicketRow, to: OptionRow, enf?: Enforcement): Promise<string[]> {
+  if (!stateRulesMayApply(to)) return [];
+  const e = enf ?? (await loadEnforcement(ctx.tx));
+  const from = await optionById(ctx.tx, ticket.statusId);
+  const view = await loadTicketStateView(ctx.tx, ticket);
+  return stateMissing(e, view, { fromCategory: (from?.statusCategory ?? null) as StatusCategory | null, toCategory: to.statusCategory as StatusCategory | null, toKey: to.key })
+    .filter((m) => !m.dialog)
+    .flatMap((m) => m.labels);
+}
+
+/** "a team", "approval", "a team and approval": the words after "waiting for" on the landing's timeline line. */
+export const waitingForWords = (labels: string[]) => (labels.length <= 1 ? labels.join('') : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`);
+
+/**
  * Ends a wait: the ticket returns to the type's working status (after an
  * approval, a change goes to Approved), the clocks resume through the SLA
  * engine and the timeline says why. Returns null when the ticket is not in a
@@ -382,20 +480,27 @@ export async function resumeFromPending(ctx: Ctx, ticket: TicketRow, opts: { tri
   if (opts.trigger === 'customer_reply' && (ticket.pendingWaitingOn !== 'customer' || ticket.approvalStatus === 'pending')) return null;
   // `to` overrides the working status for one case: a rejected change returning to Draft to be revised (REJECTED_RETURN_KEY).
   const key = opts.to ?? (opts.trigger === 'approval' ? AFTER_APPROVAL_KEY[ticket.type] : REOPEN_KEY[ticket.type]);
-  const to = await statusByKey(ctx, key, ticket.type);
+  let to = await statusByKey(ctx, key, ticket.type);
+  // The approvals service's landings (a decision, a withdrawal, the expiry) go to the working status only where a person
+  // could take the ticket (a team or an engineer under enforcement.team_before_work; approval before a change is
+  // implemented under enforcement.change_approval_before_scheduled); otherwise to the type's first status, waiting for
+  // what the rules name. A person's own resume meets the rules in changeStatusCore; a customer's reply resumes as before.
+  const held = !opts.to && (opts.trigger === 'approval' || opts.trigger === 'rejection' || opts.trigger === 'withdrawal' || opts.trigger === 'expiry') ? await landingHeldBy(ctx, ticket, to) : [];
+  if (held.length) to = await defaultStatusFor(ctx.tx, ticket.type);
+  const waiting = held.length ? `; waiting for ${waitingForWords(held)} · ${to.label}` : null;
   // With `to` the ticket is not back with the desk but back at the start (a change returning to Draft), whatever ended the wait.
   const back = opts.to ? `back to ${to.label} to be revised` : `back with the service desk as ${to.label}`;
   const summary =
     opts.trigger === 'customer_reply'
       ? `Customer replied · ${back}`
       : opts.trigger === 'approval'
-        ? `Approved by ${ctx.user.name} · ${back}`
+        ? `Approved by ${ctx.user.name}${waiting ?? ` · ${back}`}`
         : opts.trigger === 'rejection'
-          ? `Rejected by ${ctx.user.name}${opts.note ? `: ${opts.note}` : ''} · ${back}`
+          ? `Rejected by ${ctx.user.name}${opts.note ? `: ${opts.note}` : ''}${waiting ?? ` · ${back}`}`
           : opts.trigger === 'withdrawal'
-            ? `Approval request withdrawn by ${ctx.user.name}${opts.note ? `: ${opts.note}` : ''} · ${back}`
+            ? `Approval request withdrawn by ${ctx.user.name}${opts.note ? `: ${opts.note}` : ''}${waiting ?? ` · ${back}`}`
             : opts.trigger === 'expiry'
-              ? `Approval expired without a decision · ${back}`
+              ? `Approval expired without a decision${waiting ?? ` · ${back}`}`
               : `Resumed by ${ctx.user.name}${opts.note ? `: ${opts.note}` : ''} · ${back}`;
   const action = opts.trigger === 'customer_reply' ? 'customer_reply' : opts.trigger === 'manual' ? 'status' : 'approval';
   // A rejection (by a person or by expiry under the reject policy) posts its note as the reply the requester reads and a

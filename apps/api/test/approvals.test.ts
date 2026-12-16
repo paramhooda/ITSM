@@ -20,13 +20,17 @@ import { addComment } from '../src/modules/tickets/activity';
 import * as approvals from '../src/modules/tickets/approvals';
 import { loadTicket } from '../src/modules/tickets/common';
 import * as portal from '../src/modules/portal/service';
-import { withSetting, relaxCreationRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxStateRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
+let restoreStateRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  // The expiry sweep of this file reaches every overdue approval in the database, the demo's changes included: the change approval gate stays on so those land on Draft, waiting for approval, as the rules say.
+  restoreStateRules = await relaxStateRules({ except: ['enforcement.change_approval_before_scheduled'] });
 });
 
 
@@ -951,4 +955,7 @@ describe('the customer-approver fallback (approvals.customer_fallback_workflow_k
   });
 });
 
-afterAll(() => restoreCreationRules());
+afterAll(async () => {
+  await restoreStateRules();
+  await restoreCreationRules();
+});

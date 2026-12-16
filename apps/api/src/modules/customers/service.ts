@@ -68,6 +68,10 @@ function listWhere(q: CustomerSummaryQuery): SQL | undefined {
   if (q.industryId) conds.push(eq(cu.industryId, q.industryId));
   if (q.accountManagerId) conds.push(eq(cu.accountManagerId, q.accountManagerId));
   if (q.tag) conds.push(arrayContains(cu.tags, [q.tag]));
+  if (q.cmdb) {
+    const register = sql`(exists (select 1 from ${schema.cis} c where c.customer_id = ${cu.id}) or exists (select 1 from ${schema.assets} a where a.customer_id = ${cu.id}))`;
+    conds.push(q.cmdb === 'none' ? sql`not ${register}` : register);
+  }
   const search = searchFts(q.q, cu.searchVector, cu.name, cu.code);
   if (search) conds.push(search);
   return conds.length ? and(...conds) : undefined;

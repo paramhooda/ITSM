@@ -930,13 +930,16 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
     tl.lastActivityAt = reqAt;
     return r.result(ticket, tl);
   }
-  const pending = await tx.select().from(schema.approvals).where(and(eq(schema.approvals.ticketId, ticket.id), eq(schema.approvals.status, 'pending'))).orderBy(schema.approvals.step);
+  // Every step of the workflow is decided in turn (the CAB workflow has two: the board, then service management), so a change
+  // reaches Scheduled approved, as enforcement.change_approval_before_scheduled requires; a rejected change is rejected at the first step.
   let decidedAt = reqAt;
-  for (const [i, a] of pending.entries()) {
+  for (let i = 0; ; i++) {
+    const [a] = await tx.select().from(schema.approvals).where(and(eq(schema.approvals.ticketId, ticket.id), eq(schema.approvals.status, 'pending'))).orderBy(schema.approvals.step).limit(1);
+    if (!a) break;
     decidedAt = addMinutes(decidedAt, rng.int(30, 12 * 60));
     if (decidedAt.getTime() > scheduledStart.getTime() - HOUR) decidedAt = addMinutes(scheduledStart, -rng.int(60, 180));
     const approver = a.approverRoleKey === 'service_manager' ? 'ananya' : 'rajesh';
-    const decision = stage === 'rejected' && i === pending.length - 1 ? 'rejected' : 'approved';
+    const decision = stage === 'rejected' && i === 0 ? 'rejected' : 'approved';
     times.push(decidedAt);
     r.mark(decidedAt);
     await decide(r.ctx(approver), ticket.id, a.id, decision, decision === 'approved' ? (t.changeType === 'emergency' ? 'Approved under the emergency change procedure.' : 'CAB approved for the proposed window.') : 'Rejected: insufficient test evidence; please resubmit with the DR validation results.');
@@ -957,7 +960,7 @@ async function runChange(state: DemoState, tx: Tx, plan: Plan): Promise<TicketRu
         const withdrawnAt = addMinutes(decidedAt, rng.int(10, 120));
         times.push(withdrawnAt);
         r.mark(withdrawnAt);
-        await changeStatus(r.ctx('rajesh'), ticket.id, { statusId: refs.option('ticket_status', 'rejected'), comment: "Withdrawn after the board's decision; to be resubmitted with the DR validation results." });
+        await changeStatus(r.ctx('rajesh'), ticket.id, { statusId: refs.option('ticket_status', 'rejected'), closureCodeId: refs.option('closure_code', 'rejected'), comment: "Withdrawn after the board's decision; to be resubmitted with the DR validation results." });
         r.actorAudit('rajesh', 'ticket.cancel', withdrawnAt);
         tl.cancelledAt = withdrawnAt;
         tl.lastActivityAt = withdrawnAt;

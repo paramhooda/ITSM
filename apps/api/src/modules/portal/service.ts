@@ -241,6 +241,7 @@ export async function portalListParams(ctx: Ctx, q: PortalTicketStatsQuery): Pro
     isMajor: undefined,
     open: undefined,
     knownError: undefined,
+    openTasks: undefined,
     other: undefined,
   };
 }
@@ -293,6 +294,7 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     isMajor: undefined,
     open: undefined,
     knownError: undefined,
+    openTasks: undefined,
     other: undefined,
     areaOnly: undefined,
   });

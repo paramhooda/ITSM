@@ -69,8 +69,13 @@ const keysOf = (group: EnforcementGroup, filter: (enforcedIn: number) => boolean
 
 /** The ticket creation rules (commit 3): classification, impact and urgency, requester, description, security severity, the minimum length. */
 export const relaxCreationRules = () => relaxRules(keysOf('tickets', (c) => c === 3));
-/** The per-state rules of the ticket lifecycle (commit 4) and the change approval gate. */
-export const relaxStateRules = () => relaxRules([...keysOf('tickets', (c) => c === 4), 'enforcement.change_approval_before_scheduled']);
+/**
+ * The per-state rules of the ticket lifecycle (commit 4) and the change approval gate. `except` keeps named rules on: a
+ * file whose fixtures run a global sweep (the approvals' reminder and expiry job) keeps the change approval gate, so the
+ * sweep's landings on the demo's own changes stay the ones the rules allow (Draft, waiting for approval) for the files
+ * that run after it.
+ */
+export const relaxStateRules = (opts: { except?: EnforcementKey[] } = {}) => relaxRules([...keysOf('tickets', (c) => c === 4), 'enforcement.change_approval_before_scheduled' as EnforcementKey].filter((k) => !opts.except?.includes(k)));
 /** The change, problem and approval rules (commit 5). */
 export const relaxChangeRules = () => relaxRules([...keysOf('changes', (c) => c === 5), ...keysOf('problems'), ...keysOf('approvals')]);
 /** The configuration completeness rules (commit 6). */

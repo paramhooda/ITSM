@@ -1,6 +1,6 @@
 import { resetWhatsAppSettingsCache, assertWebhookUrl } from '@/modules/notifications/channels';
 import { resetNotificationCategoryCache } from '@/modules/notifications/preferences';
-import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ilike, getTableName } from 'drizzle-orm';
+import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ne, ilike, getTableName } from 'drizzle-orm';
 import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
 import { workingDayMinutes } from '@/lib/calendar';
 import type { Ctx } from '@/core/context';
@@ -10,7 +10,7 @@ import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
 import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
-import { enforcementResetValues, validateEnforcementSetting } from '@/modules/config/enforcement';
+import { enforcementResetValues, loadEnforcement, validateEnforcementSetting } from '@/modules/config/enforcement';
 import { ENFORCEMENT_FLIPPED_DEFAULTS, ENFORCEMENT_SHIPPED_THROUGH, enforcementIsDefault, shippedEnforcementRules } from '@itsm/shared';
 
 /**
@@ -500,6 +500,35 @@ export async function unusedSlaPolicyCount(tx: Ctx['tx']): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
+/**
+ * Resolved tickets the auto-close job skips because a person could not close them either: open or in-progress tasks
+ * while `enforcement.open_tasks_block_resolve` is on (the review rules of later commits join here). Zero while the rule
+ * is relaxed: the job then closes them.
+ */
+export async function resolvedNotClosableCount(ctx: Ctx): Promise<number> {
+  const tx = ctx.tx;
+  const enf = await loadEnforcement(tx);
+  if (!enf['enforcement.open_tasks_block_resolve']) return 0;
+  // The list's SOC fence (`visibilityConds`): the count reproduces on the door's list and never reveals SOC tickets to a viewer without soc:read.
+  const fence = ctx.can('soc:read') ? [] : [ne(schema.tickets.domain, 'soc')];
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.tickets)
+    .where(and(...fence, sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} = 'resolved')`, sql`exists (select 1 from ${schema.ticketTasks} k where k.ticket_id = ${schema.tickets.id} and k.status in ('open', 'in_progress'))`));
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Active customers with no configuration item and no asset: `enforcement.ci_before_resolve` passes their incidents, so the gap is shown here rather than hidden. Zero while the rule is relaxed. */
+export async function customersWithoutCmdbCount(tx: Ctx['tx']): Promise<number> {
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.ci_before_resolve'] === 'none') return 0;
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.customers)
+    .where(and(eq(schema.customers.isActive, true), sql`not exists (select 1 from ${schema.cis} c where c.customer_id = ${schema.customers.id})`, sql`not exists (select 1 from ${schema.assets} a where a.customer_id = ${schema.customers.id})`));
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   if (!ctx.can('admin:config') && !ctx.can('admin:system')) throw new ForbiddenError('Missing permission: admin:config or admin:system');
   const now = Date.now();
@@ -507,7 +536,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   const in14Days = new Date(now + 14 * 86_400_000);
   const n = sql<number>`count(*)::int`;
   const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
-  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed] = await Promise.all([
+  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, customersWithoutCmdb] = await Promise.all([
     count(ctx.tx.select({ n }).from(schema.notificationOutbox).where(and(eq(schema.notificationOutbox.status, 'failed'), gte(schema.notificationOutbox.createdAt, dayAgo)))),
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
@@ -518,9 +547,13 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     count(ctx.tx.select({ n }).from(schema.assignmentRules).where(eq(schema.assignmentRules.isActive, false))),
     count(ctx.tx.select({ n }).from(schema.escalationRules).where(eq(schema.escalationRules.isActive, false))),
     enforcementRelaxedCount(ctx.tx),
+    resolvedNotClosableCount(ctx),
+    customersWithoutCmdbCount(ctx.tx),
   ]);
   const all: AttentionItem[] = [
     { key: 'enforcement_relaxed', label: 'Enforcement rules relaxed from the shipped defaults', count: enforcementRelaxed, tone: 'warn', to: '/admin/settings?group=enforcement&view=changed' },
+    { key: 'resolved_not_closable', label: 'Resolved tickets automatic closure cannot close (open tasks)', count: resolvedNotClosable, tone: 'warn', to: '/tickets?statusCategory=resolved&openTasks=true' },
+    { key: 'customers_without_cmdb', label: 'Customers with no configuration items and no assets (the CI rule passes them)', count: customersWithoutCmdb, tone: 'info', to: '/customers/accounts?cmdb=none' },
     { key: 'outbox_failed', label: 'Notification deliveries failed in the last 24 hours', count: outboxFailed, tone: 'bad', to: '/admin/outbox' },
     { key: 'integrations_silent', label: 'Active integrations with no events in the last 24 hours', count: integrationsSilent, tone: 'warn', to: '/admin/integrations?tab=integrations' },
     { key: 'api_keys_expiring', label: 'API keys expired or expiring within 14 days', count: keysExpiring, tone: 'warn', to: '/admin/api-keys' },

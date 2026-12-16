@@ -4,8 +4,10 @@ import { toast } from 'sonner';
 import { Check } from 'lucide-react';
 import { Avatar, Dialog } from '@/components/ui';
 import { useLookups, useLifecycleSettings } from '@/hooks/useLookups';
+import { useAuthStore } from '@/stores/auth';
 import { ticketsApi, qk } from '@/components/tickets/api';
-import { ResolveDialog, CommentDialog } from '@/components/tickets/detail/ActionDialogs';
+import { ResolveDialog, CommentDialog, type ResolveInput } from '@/components/tickets/detail/ActionDialogs';
+import { nextActionSettingsOf } from '@/components/tickets/detail/nextAction';
 import { cn } from '@/lib/utils';
 import { laneDot } from './BoardLane';
 import type { Refusals } from './useDragDrop';
@@ -66,13 +68,18 @@ export const terminalKindOf = (category: string | null | undefined, fromCategory
 
 /**
  * The dialogs a terminal move opens before anything changes: Resolve asks for the
- * resolution notes (the record's own `ResolveDialog`, which needs the full ticket, so
- * it is fetched first), Close and Cancel ask for a closure code and a comment, Reopen
- * asks why. Cancelling the dialog leaves the card where it was.
+ * resolution code and notes (the record's own `ResolveDialog`, which needs the full
+ * ticket, so it is fetched first; the same marks, no preselected code, *Assign to me
+ * and resolve* on an unassigned card), Close and Cancel ask for a closure code (marked
+ * under `enforcement.close_code_required`) and a comment, Reopen asks why. Cancelling
+ * the dialog leaves the card where it was; a refusal snaps it back with the server's
+ * message.
  */
 export function TerminalDropDialog({ pending, onClose, onDone }: { pending: PendingTerminal | null; onClose: () => void; onDone: (message: string) => void }) {
-  const { options } = useLookups();
+  const { options, lookups } = useLookups();
   const lifecycle = useLifecycleSettings();
+  const user = useAuthStore((s) => s.user);
+  const settings = nextActionSettingsOf(lookups?.settings, lifecycle);
   const closureCodes = options('closure_code').map((c) => ({ id: c.id, label: c.label }));
   const needsTicket = pending?.kind === 'resolve';
   const detail = useQuery({ queryKey: qk.detail(pending?.ticketId ?? ''), queryFn: () => ticketsApi.get(pending!.ticketId), enabled: !!pending && needsTicket, staleTime: 15_000 });
@@ -86,6 +93,10 @@ export function TerminalDropDialog({ pending, onClose, onDone }: { pending: Pend
   const run = useMutation({
     mutationFn: async (body: Record<string, unknown>) => {
       const p = pending!;
+      // Assign to me and resolve: the assignment first (no auto-progress: the move follows), then the move.
+      if (body.assignToMe && user) await ticketsApi.assign(p.ticketId, { assigneeId: user.id, autoProgress: false });
+      const { assignToMe: _assignToMe, ...rest } = body;
+      body = rest;
       if (p.statusId) return ticketsApi.status(p.ticketId, { statusId: p.statusId, ...body } as Parameters<typeof ticketsApi.status>[1]);
       if (p.kind === 'resolve') return ticketsApi.resolve(p.ticketId, body);
       if (p.kind === 'close') return ticketsApi.close(p.ticketId, body);
@@ -100,7 +111,7 @@ export function TerminalDropDialog({ pending, onClose, onDone }: { pending: Pend
   if (!pending) return null;
   if (pending.kind === 'resolve') {
     if (!detail.data) return null;
-    return <ResolveDialog open ticket={detail.data} busy={run.isPending} onClose={onClose} onSubmit={(v) => run.mutate({ resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes })} />;
+    return <ResolveDialog open ticket={detail.data} settings={settings} busy={run.isPending} onClose={onClose} onSubmit={(v: ResolveInput) => run.mutate({ resolutionCodeId: v.resolutionCodeId, resolutionNotes: v.resolutionNotes, ...(v.assignToMe ? { assignToMe: true } : {}) })} />;
   }
   if (pending.kind === 'reopen') {
     return <CommentDialog open title={`Reopen ${pending.number}`} confirmLabel="Reopen" label="Why is this being reopened?" required={lifecycle.reopenCommentRequired} busy={run.isPending} onClose={onClose} onSubmit={(v) => run.mutate({ comment: v.comment })} />;

@@ -20,13 +20,16 @@ import { lexiconSentiment, analyseComment, sweepUnlabelled } from '../src/module
 import { runTicketQuery } from '../src/modules/ai/query';
 import * as ai from '../src/modules/ai/service';
 import type { AiProvider, ChatResponse } from '../src/lib/ai';
-import { relaxCreationRules } from './_settings';
+import { relaxCreationRules, relaxStateRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
+let restoreStateRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreStateRules = await relaxStateRules();
 });
 
 
@@ -360,4 +363,7 @@ describe('analyseComment (job)', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+afterAll(async () => {
+  await restoreStateRules();
+  await restoreCreationRules();
+});

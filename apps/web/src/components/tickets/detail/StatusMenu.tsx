@@ -3,7 +3,7 @@ import { ChevronDown, ClipboardCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { TicketStatusBadge } from '../TicketStatusBadge';
 import type { OptionLabel, TicketDetail } from '../types';
-import { stateRequirements, statusChoicesFor, type NextActionSettings, type StateRequirement } from './nextAction';
+import { blockerLine, stateRequirements, statusChoicesFor, type NextActionSettings, type StateRequirement } from './nextAction';
 
 export { statusChoicesFor };
 
@@ -22,8 +22,9 @@ export interface StatusPick {
  * The grouped status menu of the ticket header: the current status as the trigger, the moves in three labelled groups,
  * Work / Wait or ask / End, every wait with an ellipsis because the PendingDialog follows, and *Request approval…* as
  * the last item of Wait or ask (the only door to Awaiting Approval; the header overflow carries it too). A move the
- * state requirements block is greyed with the reason as its tooltip, never hidden; an item the dialog will ask
- * something for says so quietly.
+ * per-state rules block (`stateRequirements`, the same words the API refuses with) is greyed, never hidden, with the
+ * reason printed under the item (always visible, so a phone shows it too) and repeated as the tooltip; an item the
+ * dialog will ask something for says so quietly.
  */
 export function StatusMenu({ ticket, settings, viewer, onPick, onRequestApproval, disabled, className }: { ticket: TicketDetail; /** The banner's settings (`nextActionSettingsOf`): the lifecycle profile filters the moves, the rest feeds the requirements. */ settings: NextActionSettings; viewer: { isCustomer: boolean }; onPick: (pick: StatusPick) => void; /** Shown as the last item of Wait or ask when given (the viewer may ask and the ticket is open). */ onRequestApproval?: () => void; disabled?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
@@ -55,32 +56,34 @@ export function StatusMenu({ ticket, settings, viewer, onPick, onRequestApproval
         <ChevronDown className="h-3 w-3 text-subtle" />
       </button>
       {open && (
-        <div role="menu" className="absolute left-0 z-40 mt-1 min-w-[220px] card shadow-lg py-1 fade-in" data-testid="status-menu-list">
+        <div role="menu" className="absolute left-0 z-40 mt-1 min-w-[220px] max-w-[min(320px,calc(100vw-32px))] card shadow-lg py-1 fade-in" data-testid="status-menu-list">
           {groups.map((g, gi) => (
             <div key={g.key} role="group" aria-label={g.label} className={cn(gi > 0 && 'border-t border-default mt-1 pt-1')} data-group={g.key}>
               <div className="px-3 pt-1 pb-0.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-subtle">{g.label}</div>
               {g.items.map((s) => {
-                const requirements = stateRequirements(ticket, s, settings);
-                const blocked = requirements.filter((r) => r.blocking);
+                const requirements = stateRequirements(ticket, s, settings, viewer);
+                const reason = blockerLine(requirements);
                 const asks = requirements.filter((r) => !r.blocking);
                 const isWait = s.category === 'pending' && s.wait !== false;
-                const title = blocked.length ? `Missing: ${blocked.map((r) => r.label).join(', ')}` : asks.length ? `Asks for ${asks.map((r) => r.label).join(' and ')}` : undefined;
+                const title = reason ?? (asks.length ? `Asks for ${asks.map((r) => r.label).join(' and ')}` : undefined);
                 return (
                   <button
                     key={s.id}
                     type="button"
                     role="menuitem"
                     data-status={s.key}
-                    disabled={blocked.length > 0}
+                    data-blocked={reason ? 'true' : undefined}
+                    disabled={!!reason}
+                    aria-disabled={reason ? 'true' : undefined}
                     title={title}
                     onClick={() => {
                       setOpen(false);
                       onPick({ status: s, requirements });
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-[13px] text-left hover:bg-surface-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full flex flex-col items-start gap-0 px-3 py-1.5 text-[13px] text-left hover:bg-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                   >
-                    <span className="flex-1 min-w-0 truncate">{s.label}{isWait || s.category === 'resolved' || s.category === 'closed' || s.category === 'cancelled' || (asks.length > 0) ? '…' : ''}</span>
-                    {blocked.length > 0 && <span className="text-[11px] text-subtle shrink-0">blocked</span>}
+                    <span className={cn('block w-full min-w-0 truncate', reason && 'text-subtle')}>{s.label}{isWait || s.category === 'resolved' || s.category === 'closed' || s.category === 'cancelled' || (asks.length > 0) ? '…' : ''}</span>
+                    {reason && <span className="block w-full text-[11.5px] leading-snug text-muted whitespace-normal" data-testid="status-menu-reason">{reason}</span>}
                   </button>
                 );
               })}

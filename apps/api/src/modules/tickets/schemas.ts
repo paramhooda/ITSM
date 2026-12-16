@@ -328,6 +328,8 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   scheduledTo: dateParam.optional(),
   /** Problems flagged as known errors (true) or not (false). */
   knownError: boolQ,
+  /** Only tickets with open or in-progress tasks (the door of "Resolved tickets automatic closure cannot close" on Administration → Overview). */
+  openTasks: boolQ,
   /** Customer satisfaction: rated, low (at or below the low-rating threshold), pending (survey awaiting an answer), unrated (ended without a rating). */
   csat: z.enum(['rated', 'low', 'pending', 'unrated']).optional(),
   fields: z.enum(['min', 'full']).optional(),

@@ -1,8 +1,10 @@
 import { eq, and, lt, inArray } from 'drizzle-orm';
+import { stateMissing } from '@itsm/shared';
 import { withSystem, schema } from '@/db/client';
 import { logger } from '@/core/logger';
+import { loadEnforcement } from '@/modules/config/enforcement';
 import { systemCtx, optionByKey, reloadTicket } from '@/modules/tickets/common';
-import { changeStatusCore } from '@/modules/tickets/status';
+import { changeStatusCore, loadTicketStateView } from '@/modules/tickets/status';
 
 /**
  * Auto-closes tickets that have been in a `resolved` status for longer than
@@ -10,13 +12,19 @@ import { changeStatusCore } from '@/modules/tickets/status';
  * actor; each ticket gets its own transaction with activity, audit and the
  * ticket.closed notification. Scheduled from processors/sla.ts (single
  * dispatcher for the sla queue).
+ *
+ * The job is exempt from the closure code rule alone (it carries its own code)
+ * and meets the other per-state rules like a person would: a ticket a person
+ * could not close (open tasks today; the review rules of later commits) is
+ * skipped with one log line and counted (`resolved_not_closable` on
+ * Administration → Overview), never thrown at on every run.
  */
 export async function autoCloseResolved(now = new Date()) {
   const settings = await withSystem(async (tx) => {
     const [row] = await tx.select({ value: schema.systemSettings.value }).from(schema.systemSettings).where(eq(schema.systemSettings.key, 'tickets.auto_close_days')).limit(1);
-    return { days: Number(row?.value ?? 5) };
+    return { days: Number(row?.value ?? 5), enforcement: await loadEnforcement(tx) };
   });
-  if (!settings.days || settings.days <= 0) return { closed: 0 };
+  if (!settings.days || settings.days <= 0) return { closed: 0, skipped: 0 };
   const cutoff = new Date(now.getTime() - settings.days * 86_400_000);
   const candidates = await withSystem(async (tx) => {
     const resolvedStatuses = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_status'), eq(schema.configOptions.statusCategory, 'resolved')));
@@ -29,6 +37,7 @@ export async function autoCloseResolved(now = new Date()) {
       .limit(500);
   });
   let closed = 0;
+  let skipped = 0;
   for (const { id } of candidates) {
     try {
       await withSystem(async (tx) => {
@@ -39,14 +48,20 @@ export async function autoCloseResolved(now = new Date()) {
         const closedStatus = await optionByKey(tx, 'ticket_status', 'closed');
         if (!closedStatus) throw new Error('No "closed" status configured');
         const code = await optionByKey(tx, 'closure_code', 'resolved_auto');
-        await changeStatusCore(ctx, ticket, closedStatus, { closureCodeId: code?.id ?? null, action: 'auto_close' });
+        const view = await loadTicketStateView(tx, ticket);
+        const missing = stateMissing(settings.enforcement, view, { fromCategory: 'resolved', toCategory: 'closed', toKey: closedStatus.key }, { closureCodeId: code?.id ?? null }, { autoClose: true });
+        if (missing.length) {
+          logger.info({ ticketId: id, number: ticket.number, rules: missing.map((m) => m.rule), missing: missing.flatMap((m) => m.labels) }, 'auto-close skipped: a person could not close this ticket yet');
+          skipped++;
+          return;
+        }
+        await changeStatusCore(ctx, ticket, closedStatus, { closureCodeId: code?.id ?? null, action: 'auto_close', enforcement: settings.enforcement });
         closed++;
       });
     } catch (err) {
       logger.error({ err, ticketId: id }, 'auto-close failed');
     }
   }
-  if (closed) logger.info({ closed, days: settings.days }, 'auto-closed resolved tickets');
-  return { closed };
+  if (closed || skipped) logger.info({ closed, skipped, days: settings.days }, 'auto-closed resolved tickets');
+  return { closed, skipped };
 }
-
