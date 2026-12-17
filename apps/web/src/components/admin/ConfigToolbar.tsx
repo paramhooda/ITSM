@@ -46,7 +46,9 @@ export function ConfigToolbar({ search, selects = [], inactive, lead, extra, app
           <div className="flex flex-wrap items-center gap-1.5 min-w-0 basis-full sm:basis-0 sm:flex-1">
             {selects.map((s) => (
               <FilterGroup key={s.key} label={s.label}>
-                <FilterOptions options={s.options} value={s.value || undefined} onChange={(v) => s.onChange(Array.isArray(v) ? v[0] : v)} />
+                {/* A door may carry a comma list (`roleKey=engineer,service_desk`): the pill then reads the first label "+1"
+                    with every member marked; picking an option replaces the list. */}
+                <FilterOptions options={s.options} value={s.value ? (s.value.includes(',') ? s.value.split(',').filter(Boolean) : s.value) : undefined} onChange={(v) => s.onChange(Array.isArray(v) ? v[0] : v)} />
               </FilterGroup>
             ))}
             {extra}

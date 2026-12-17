@@ -1,4 +1,4 @@
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   ENFORCEMENT_COMPANION_SPECS,
   ENFORCEMENT_FLIPPED_DEFAULTS,
@@ -94,6 +94,17 @@ export function validateEnforcementSetting(key: string, value: unknown) {
   if (ISSUE_FORM_SETTINGS[key]) return validateIssueFormSetting(key, value);
   const err = enforcementValueError(key, value);
   if (err) throw new ValidationError(err);
+}
+
+/**
+ * An open list (`enforcement.msp_user_team_roles`) names the installation's own staff roles: each member must be a staff
+ * role in the roles table, so a role an administrator added can be chosen and a key that names nothing is refused.
+ */
+export async function validateOpenListSetting(tx: Tx, key: string, value: unknown) {
+  if (!isEnforcementKey(key) || !ENFORCEMENT_RULES[key].openList || !Array.isArray(value) || !value.length) return;
+  const known = await tx.select({ key: schema.roles.key }).from(schema.roles).where(and(eq(schema.roles.userType, 'msp'), inArray(schema.roles.key, value as string[])));
+  const unknown = (value as string[]).filter((k) => !known.some((r) => r.key === k));
+  if (unknown.length) throw new ValidationError(`${key} must be a list of staff roles; not a staff role: ${unknown.join(', ')}`);
 }
 
 /** Whether `updateSettings` validates this key (the registry, the flips, the lifecycle companion, the portal form). */

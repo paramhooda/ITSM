@@ -12,6 +12,7 @@ import { config } from '@/config';
 import { ValidationError } from '@/core/errors';
 import * as services from '@/modules/services/service';
 import * as options from '@/modules/config/service';
+import { relaxConfigRules, withSetting } from './_settings';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 let admin: Principal;
@@ -25,6 +26,13 @@ async function seededOption(type: string, key: string) {
   expect(row, `${type}:${key} must be seeded`).toBeTruthy();
   return row;
 }
+
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreConfigRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreConfigRules = await relaxConfigRules();
+});
 
 beforeAll(async () => {
   const [user] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
@@ -148,4 +156,36 @@ describe('service catalog taxonomy', () => {
     const moved = await as((ctx) => options.updateOption(ctx, ok.id, { parentId: opt.amcField }));
     expect(moved.parentId).toBe(opt.amcField);
   });
+
+  it('32. an active service is saved only with a default team; an inactive one may wait for it; clearing the team of an active service is refused; relaxed, the bare service is saved; the list filter finds the gaps', async () => {
+    const [desk] = await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1));
+    let waitingId = '';
+    await withSetting('enforcement.service_team_required', true, async () => {
+      const err = (await as((ctx) => services.createService(ctx, { name: `Bare service ${suffix}` })).catch((e: unknown) => e)) as ValidationError & { details?: Record<string, unknown> };
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err.message).toBe(`Give the service "Bare service ${suffix}" a default team`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.service_team_required', missing: ['a default team'], fields: ['defaultTeamId'] });
+      const waiting = await as((ctx) => services.createService(ctx, { name: `Waiting service ${suffix}`, isActive: false }));
+      createdServiceIds.push(waiting.id);
+      waitingId = waiting.id;
+      await expect(as((ctx) => services.updateService(ctx, waiting.id, { isActive: true }))).rejects.toThrow(/a default team/);
+      const live = await as((ctx) => services.updateService(ctx, waiting.id, { isActive: true, defaultTeamId: desk!.id }));
+      expect(live.defaultTeamId).toBe(desk!.id);
+      await expect(as((ctx) => services.updateService(ctx, waiting.id, { defaultTeamId: null }))).rejects.toThrow(/a default team/);
+      const parked = await as((ctx) => services.updateService(ctx, waiting.id, { isActive: false, defaultTeamId: null }));
+      expect(parked.defaultTeamId).toBeNull();
+      const gaps = await as((ctx) => services.listServices(ctx, { q: suffix, includeInactive: 'true', withoutTeam: 'true' }));
+      expect(gaps.items.map((x) => x.id)).toContain(waiting.id);
+    });
+    const relaxed = await withSetting('enforcement.service_team_required', false, () => as((ctx) => services.createService(ctx, { name: `Relaxed service ${suffix}` })));
+    createdServiceIds.push(relaxed.id);
+    expect(relaxed.isActive).toBe(true);
+    expect(relaxed.defaultTeamId).toBeNull();
+    // The door of Administration → Overview lists the active gaps: the relaxed service, not the parked one.
+    const gaps = await as((ctx) => services.listServices(ctx, { q: suffix, withoutTeam: 'true' }));
+    expect(gaps.items.map((x) => x.id)).toContain(relaxed.id);
+    expect(gaps.items.map((x) => x.id)).not.toContain(waitingId);
+  });
 });
+
+afterAll(() => restoreConfigRules());

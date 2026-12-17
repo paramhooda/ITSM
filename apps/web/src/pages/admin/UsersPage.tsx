@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { Plus, KeyRound, Copy, UserX, UserCheck, Unlink } from 'lucide-react';
 import { get, post, patch, put } from '@/api/client';
 import { Button, Badge, Avatar, Dialog, ConfirmDialog, type Column } from '@/components/ui';
-import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useCustomersLookup, useEnforcement } from '@/hooks/useLookups';
 import { useListState } from '@/hooks/useListState';
 import { serverToolbar } from '@/hooks/useConfigFilter';
 import { useAuthStore } from '@/stores/auth';
@@ -57,6 +57,7 @@ const STATUS_COLOR: Record<string, string> = { active: 'green', invited: 'blue',
 export default function UsersPage() {
   const { state, set, page, pageSize, setPage } = useListState({ pageSize: '25' });
   const lookups = useLookups();
+  const enf = useEnforcement();
   const roles = useRoles();
   const customers = useCustomersLookup();
   const qc = useQueryClient();
@@ -70,6 +71,11 @@ export default function UsersPage() {
       { key: 'status', label: 'Status', options: ['active', 'invited', 'disabled', 'locked'].map((v) => ({ value: v, label: titleCase(v) })) },
       { key: 'teamId', label: 'Team', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
       { key: 'roleKey', label: 'Role', options: (roles.data ?? []).map((r) => ({ value: r.key, label: r.name })) },
+    ],
+    // The Overview's doors ("Active users with no role", "Staff in a queue role who belong to no team") land here with these on; the server filters.
+    flags: [
+      { key: 'withoutRole', label: 'No role' },
+      { key: 'withoutTeam', label: 'No team' },
     ],
     searchPlaceholder: 'Name or email',
     noun: ['user', 'users'],
@@ -94,6 +100,9 @@ export default function UsersPage() {
     setSelectedId(null);
   };
 
+  // Whether the user's roles (as assigned in the form) include one the team rule reads: the list companion names role keys, the form holds role ids.
+  const teamRoleKeys = new Set<string>(enf['enforcement.msp_user_team_roles'] ?? []);
+  const inTeamRole = (v: Values) => v.userType === 'msp' && ((v.roles as RoleAssignment[]) ?? []).some((a) => teamRoleKeys.has(roles.data?.find((r) => r.id === a.roleId)?.key ?? ''));
   const fields: FieldSpec<Values>[] = [
     { key: 'name', label: 'Full name', type: 'text', required: true },
     { key: 'email', label: 'Email', type: 'email', required: true, disabled: (v) => !!v.id },
@@ -105,8 +114,10 @@ export default function UsersPage() {
     { key: 'timezone', label: 'Timezone', type: 'select', options: timezoneOptions() },
     { key: 'password', label: 'Password', type: 'password', visible: (v) => !v.id, hint: 'Leave empty to generate a temporary password' },
     { key: 'sendWelcome', label: 'Welcome email', type: 'boolean', visible: (v) => !v.id, placeholder: 'Send sign-in details by email' },
-    { key: 'roles', label: 'Roles', type: 'custom', section: 'Access', render: ({ value, onChange, values }) => <RoleAssignmentsEditor value={(value as RoleAssignment[]) ?? []} onChange={onChange} userType={(values.userType as 'msp' | 'customer') ?? 'msp'} /> },
-    { key: 'teamIds', label: 'Teams', type: 'multiselect', visible: (v) => v.userType === 'msp', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
+    // `enforcement.user_role_required`: an active account holds at least one role (a disabled one may be stripped; the Overview counts it). `isEmptyValue` reads an empty list as missing.
+    { key: 'roles', label: 'Roles', type: 'custom', section: 'Access', rule: 'enforcement.user_role_required', ruleApplies: (v) => !v.id || (u?.status ?? 'active') === 'active', missingLabel: 'a role', isEmpty: (v) => !((v as RoleAssignment[]) ?? []).some((a) => a.roleId), render: ({ value, onChange, values }) => <RoleAssignmentsEditor value={(value as RoleAssignment[]) ?? []} onChange={onChange} userType={(values.userType as 'msp' | 'customer') ?? 'msp'} /> },
+    // `enforcement.msp_user_team_required`: staff in a queue role (the roles of `enforcement.msp_user_team_roles`) belong to a team; an account manager or an administrator need not.
+    { key: 'teamIds', label: 'Teams', type: 'multiselect', visible: (v) => v.userType === 'msp', rule: 'enforcement.msp_user_team_required', ruleApplies: (v) => inTeamRole(v), missingLabel: 'a team', hint: 'Required for staff in a queue role (engineers, the service desk, the NOC and SOC)', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
     { key: 'customerAccess', label: 'Explicit customer access', type: 'multiselect', visible: (v) => v.userType === 'msp', options: (customers.data?.items ?? []).map((c) => ({ value: c.id, label: c.name, hint: c.code })), hint: 'Only needed for staff without MSP-wide visibility' },
   ];
 
@@ -118,12 +129,10 @@ export default function UsersPage() {
     const assignments = ((v.roles as RoleAssignment[]) ?? []).filter((a) => a.roleId).map((a) => ({ roleId: a.roleId, customerId: a.customerId }));
     const isMsp = v.userType === 'msp';
     if (u) {
+      // Roles and teams go in one request (one transaction, checked once), and first: a refusal leaves nothing half saved.
+      await put(`/iam/users/${u.id}/roles`, { assignments, ...(isMsp ? { teamIds: (v.teamIds as string[]) ?? [] } : {}) });
       await patch(`/iam/users/${u.id}`, { name: v.name, phone: v.phone || null, title: v.title || null, timezone: v.timezone || undefined, ...(!isMsp && v.customerId && v.customerId !== u.customerId ? { customerId: v.customerId } : {}) });
-      await put(`/iam/users/${u.id}/roles`, { assignments });
-      if (isMsp) {
-        await put(`/iam/users/${u.id}/teams`, { teamIds: (v.teamIds as string[]) ?? [] });
-        await put(`/iam/users/${u.id}/customers`, { customerIds: (v.customerAccess as string[]) ?? [] });
-      }
+      if (isMsp) await put(`/iam/users/${u.id}/customers`, { customerIds: (v.customerAccess as string[]) ?? [] });
       invalidateUsers();
       toast.success('User updated');
       return;

@@ -3,8 +3,9 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Flame, Megaphone, PhoneCall, Plus, Sparkles, Send, X, CheckCircle2, ClipboardList, GitBranch, Lock, ExternalLink, Users, AlertTriangle } from 'lucide-react';
-import { Button, Badge, Checkbox, Field, Input, Select, Textarea, Toggle, LoadingBlock, ErrorBlock, Avatar } from '@/components/ui';
-import { useEngineers } from '@/hooks/useLookups';
+import { enforcementIsRelaxed } from '@itsm/shared';
+import { Button, Badge, Checkbox, Dialog, Field, Input, MissingLine, Select, Textarea, Toggle, LoadingBlock, ErrorBlock, Avatar } from '@/components/ui';
+import { useEngineers, useEnforcement } from '@/hooks/useLookups';
 import { fmtDateTime, fmtDuration, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Panel } from '../Panel';
@@ -92,6 +93,9 @@ function DraftAnnouncementButton({ ticket }: { ticket: TicketDetail }) {
 
 function CommandCard({ ticket, record, canEdit, onDone }: { ticket: TicketDetail; record: MajorRecord; canEdit: boolean; onDone: () => void }) {
   const engineers = useEngineers();
+  const enf = useEnforcement();
+  // `enforcement.major_commander_required`: the API refuses to clear the commander while the rule is on, so the select offers no empty row then.
+  const commanderRequired = !enforcementIsRelaxed('enforcement.major_commander_required', enf['enforcement.major_commander_required']);
   const [bridge, setBridge] = useState(record.bridgeUrl ?? '');
   const [notes, setNotes] = useState(record.bridgeNotes ?? '');
   useEffect(() => {
@@ -168,8 +172,19 @@ function CommandCard({ ticket, record, canEdit, onDone }: { ticket: TicketDetail
         </div>
       </div>
       <div className="mt-4 pt-4 border-t border-default grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Field label="Incident commander">
-          {canEdit ? <Select value={record.commanderUserId ?? ''} onChange={(e) => save.mutate({ commanderUserId: e.target.value || null })} placeholder="Not set" options={people} className="h-8 py-0 text-[13px]" /> : <Person name={record.commanderName} />}
+        <Field label="Incident commander" rule="enforcement.major_commander_required" hint={record.commanderDefaulted ? 'In command by default (the assignee when the incident was created): confirm, or name someone else' : undefined} testId="field-commanderUserId">
+          {canEdit ? (
+            <div className="flex items-center gap-2">
+              <Select value={record.commanderUserId ?? ''} onChange={(e) => save.mutate({ commanderUserId: e.target.value || null })} placeholder={commanderRequired && record.commanderUserId ? undefined : 'Not set'} options={people} className="h-8 py-0 text-[13px]" data-testid="major-commander" />
+              {record.commanderDefaulted && record.commanderUserId && (
+                <Button size="sm" variant="outline" icon={<CheckCircle2 className="h-3.5 w-3.5" />} loading={save.isPending} onClick={() => save.mutate({ commanderUserId: record.commanderUserId })} title="Keep this commander: the record stops saying they are in command by default" data-testid="major-commander-confirm">
+                  Confirm
+                </Button>
+              )}
+            </div>
+          ) : (
+            <Person name={record.commanderName} />
+          )}
         </Field>
         <Field label="Communications lead" hint="Reminded when a stakeholder update is overdue">
           {canEdit ? <Select value={record.commsLeadUserId ?? ''} onChange={(e) => save.mutate({ commsLeadUserId: e.target.value || null })} placeholder="Not set" options={people} className="h-8 py-0 text-[13px]" /> : <Person name={record.commsLeadName} />}
@@ -219,6 +234,53 @@ function CommandCard({ ticket, record, canEdit, onDone }: { ticket: TicketDetail
         </div>
       )}
     </Panel>
+  );
+}
+
+/**
+ * Declare a major incident: the reason (sent to the response team) and the incident commander, which
+ * `enforcement.major_commander_required` asks for before the API accepts the declaration (the panel used to default the
+ * assignee; a commander is now named here). Declare is held with the missing line until both the rule and the words are met.
+ */
+export function DeclareMajorDialog({ open, onClose, ticket, busy, onSubmit }: { open: boolean; onClose: () => void; ticket: Pick<TicketDetail, 'number' | 'assigneeId' | 'assignee'>; busy: boolean; onSubmit: (v: { reason: string; commanderUserId: string | null }) => void }) {
+  const engineers = useEngineers();
+  const enf = useEnforcement();
+  const [reason, setReason] = useState('');
+  const [commander, setCommander] = useState('');
+  useEffect(() => {
+    if (open) {
+      setReason('');
+      setCommander('');
+    }
+  }, [open]);
+  const commanderRequired = !enforcementIsRelaxed('enforcement.major_commander_required', enf['enforcement.major_commander_required']);
+  const missing = commanderRequired && !commander ? ['an incident commander'] : [];
+  const people = (engineers.data ?? []).map((e) => ({ value: e.id, label: e.id === ticket.assigneeId ? `${e.name} (assignee)` : e.name }));
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={`Declare ${ticket.number} a major incident`}
+      width="max-w-md"
+      footer={
+        <>
+          <MissingLine items={missing} className="sm:flex-1 min-w-0" testId="declare-missing" />
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="danger" onClick={() => onSubmit({ reason: reason.trim(), commanderUserId: commander || null })} disabled={missing.length > 0} loading={busy} data-testid="declare-submit">
+            Declare major incident
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field label="Incident commander" rule="enforcement.major_commander_required" hint={commanderRequired ? (ticket.assignee ? `Runs the bridge and the updates; usually the assignee, ${ticket.assignee.name}` : 'Runs the bridge and the stakeholder updates') : 'Optional while the rule is relaxed; the assignee takes command by default'} testId="field-commanderUserId">
+          <Select autoFocus value={commander} onChange={(e) => setCommander(e.target.value)} placeholder={commanderRequired ? 'Select the commander…' : 'The assignee'} options={people} data-testid="declare-commander" />
+        </Field>
+        <Field label="Why is this a major incident?" hint="Sent to the response team">
+          <Textarea value={reason} onChange={(e) => setReason(e.target.value)} className="min-h-[90px]" data-testid="declare-reason" />
+        </Field>
+      </div>
+    </Dialog>
   );
 }
 

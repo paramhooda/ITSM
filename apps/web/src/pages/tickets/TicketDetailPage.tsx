@@ -36,6 +36,7 @@ import type { TicketDetail, CatalogField, RequestApprovalBody, SlaMetricSummary 
 
 // The type panels, the assistant's dialogs and the paging dialog are heavy and rarely opened: each is its own chunk.
 const MajorIncidentPanel = lazy(() => import('@/components/tickets/detail/MajorIncidentPanel').then((m) => ({ default: m.MajorIncidentPanel })));
+const DeclareMajorDialog = lazy(() => import('@/components/tickets/detail/MajorIncidentPanel').then((m) => ({ default: m.DeclareMajorDialog })));
 const ProblemForm = lazy(() => import('@/components/tickets/detail/ProblemForm').then((m) => ({ default: m.ProblemForm })));
 const ChangeForm = lazy(() => import('@/components/tickets/detail/ChangeForm').then((m) => ({ default: m.ChangeForm })));
 const ChangeRiskCard = lazy(() => import('@/components/changes/ChangeRiskCard').then((m) => ({ default: m.ChangeRiskCard })));
@@ -203,7 +204,9 @@ export default function TicketDetailPage() {
     await ticketsApi.assign(id, { assigneeId: user.id, autoProgress: true });
     await ticketsApi.comment(id, { kind: 'work_note', body: `Taken over by ${user.name}` });
   }, 'Taken over');
-  const declareMajor = act((v: { comment: string }) => ticketsApi.declareMajor(id, { reason: v.comment || null }), 'Declared a major incident');
+  const declareMajor = act((v: { reason: string; commanderUserId: string | null }) => ticketsApi.declareMajor(id, { reason: v.reason || null, commanderUserId: v.commanderUserId }), 'Declared a major incident');
+  // Confirm the commander the API put in command by default: the same id sent back clears the record's "by default" flag.
+  const confirmCommander = act(() => ticketsApi.updateMajor(id, { commanderUserId: ticket?.major?.commanderUserId ?? null }), 'Incident commander confirmed');
   const demoteMajor = act((v: { comment: string }) => ticketsApi.demoteMajor(id, { reason: v.comment || null }), 'No longer a major incident');
   const watch = act((remove: boolean) => (remove ? ticketsApi.unwatch(id) : ticketsApi.watch(id)));
   const sendSurvey = act(() => surveysApi.send(id), 'Survey sent');
@@ -332,6 +335,9 @@ export default function TicketDetailPage() {
     escalate: () => setDialog('escalate'),
     scope: () => setDialog('scope'),
     'declare-major': () => setDialog('major-declare'),
+    ...(ticket.major?.commanderDefaulted && ticket.permissions.major ? { 'confirm-commander': () => { setBusyKey('confirm-commander'); confirmCommander.mutate(undefined); } } : {}),
+    // The post-incident review and the commander live on the Incident command section.
+    'open-major': () => openFold('major'),
     // The remedies of a blocked move: the group that holds the field, opened and scrolled to (the Affected items group in edit mode).
     classify: () => openRailGroup('details'),
     'link-items': () => openRailGroup('items', 'edit'),
@@ -341,7 +347,7 @@ export default function TicketDetailPage() {
     'open-plan': () => openFold('plan'),
   };
   const action = nextAction(ticket, { id: user.id, isCustomer }, settings, now, handlers);
-  const anyBusy = status.isPending || assignMe.isPending || remind.isPending || decide.isPending || close.isPending;
+  const anyBusy = status.isPending || assignMe.isPending || remind.isPending || decide.isPending || close.isPending || confirmCommander.isPending;
   const busy = anyBusy ? busyKey : null;
 
   // ---- the status menu's dispatch: the end states and reopens go through their dialogs, the waits through the pending dialog
@@ -575,7 +581,7 @@ export default function TicketDetailPage() {
       {/* A failed or backed-out change ends in a resolved-category status: the same implementation record as Mark implemented (what happened is its notes), on the status path. */}
       <ResolveDialog open={dialog === 'failed'} outcome="failed" onClose={() => setDialog(null)} ticket={ticket} settings={settings} busy={resolve.isPending} onSubmit={(v) => resolve.mutateAsync({ ...v, outcome: 'failed' }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'escalate'} onClose={() => setDialog(null)} title={`Escalate ${ticket.number} to level ${ticket.escalationLevel + 1}`} confirmLabel="Escalate" busy={escalate.isPending} label="Reason" required onSubmit={(v) => escalate.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
-      <CommentDialog open={dialog === 'major-declare'} onClose={() => setDialog(null)} title={`Declare ${ticket.number} a major incident`} confirmLabel="Declare major incident" danger busy={declareMajor.isPending} label="Why is this a major incident? (sent to the response team)" onSubmit={(v) => declareMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
+      {dialog === 'major-declare' && <Suspense fallback={null}><DeclareMajorDialog open onClose={() => setDialog(null)} ticket={ticket} busy={declareMajor.isPending} onSubmit={(v) => declareMajor.mutateAsync(v).then(() => setDialog(null))} /></Suspense>}
       <CommentDialog open={dialog === 'major-demote'} onClose={() => setDialog(null)} title={`${ticket.number} is not a major incident`} confirmLabel="Demote" busy={demoteMajor.isPending} label="Reason" required onSubmit={(v) => demoteMajor.mutateAsync({ comment: v.comment }).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'withdraw'} onClose={() => setDialog(null)} title={`Withdraw the approval request on ${ticket.number}`} confirmLabel="Withdraw" busy={withdraw.isPending} label="Reason (told to the approvers and posted as a work note)" onSubmit={(v) => withdraw.mutateAsync(v).then(() => setDialog(null))} />
       <CommentDialog open={dialog === 'reject'} onClose={() => setDialog(null)} title={`Reject the approval on ${ticket.number}`} confirmLabel="Reject" danger busy={decide.isPending} label="Note to the requester" required={noteRequiredToReject} onSubmit={(v) => (pendingStep ? decide.mutateAsync({ approvalId: pendingStep.id, decision: 'rejected', comment: v.comment || null }).then(() => setDialog(null)) : Promise.resolve(setDialog(null)))} />

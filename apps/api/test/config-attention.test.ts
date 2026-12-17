@@ -4,6 +4,11 @@ import { schema, withSystem, closeDb } from '../src/db/client';
 import { runAs, buildCtx, type Ctx } from '../src/core/context';
 import { loadPrincipal, type Principal } from '../src/core/principal';
 import * as config from '../src/modules/config/service';
+import * as iam from '../src/modules/iam/service';
+import { listItems } from '../src/modules/catalog/service';
+import { listTickets } from '../src/modules/tickets/list';
+import { listPrograms } from '../src/modules/pm/service';
+import { withSetting } from './_settings';
 
 /**
  * DB-backed test for the admin "needs attention" feed behind GET /admin/attention.
@@ -114,6 +119,66 @@ describe.skipIf(!hasDb)('admin attention feed (database)', () => {
         if (itemId) await tx.delete(schema.catalogItems).where(eq(schema.catalogItems.id, itemId));
         await tx.delete(schema.slaPolicies).where(eq(schema.slaPolicies.id, policy!.id));
       });
+    }
+  });
+
+  it('commit 6: the configuration completeness counters are doors: a team without a manager and a catalog item without a team appear with their links and their list filters find them; relaxed, the counter is silent', async () => {
+    const [team] = await withSystem((tx) => tx.insert(schema.teams).values({ key: `attn_team_${suffix}`, name: `Attention team ${suffix}`, teamType: 'general' }).returning({ id: schema.teams.id }));
+    const [item] = await withSystem((tx) => tx.insert(schema.catalogItems).values({ key: `attn_noteam_${suffix}`, name: `Attention item ${suffix}`, formSchema: [], portalVisible: false, isActive: false }).returning({ id: schema.catalogItems.id }));
+    const doors = ['catalog_items_without_team', 'catalog_items_without_category', 'services_without_team', 'cis_without_owner', 'cis_discovered_unowned', 'users_without_role', 'staff_without_team', 'teams_without_manager', 'assignment_rules_without_team', 'sla_policies_without_targets', 'programs_without_site_or_checklist', 'escalation_rules_without_action', 'articles_published_uncategorised', 'alert_tickets_without_classification'];
+    try {
+      await withSetting('enforcement.team_manager_required', true, () => withSetting('enforcement.catalog_item_team_required', true, async () => {
+        const res = await as((ctx) => config.attention(ctx));
+        const teams = res.items.find((i) => i.key === 'teams_without_manager');
+        expect(teams).toMatchObject({ tone: 'warn', to: '/admin/teams?withoutManager=true' });
+        expect(teams!.count).toBeGreaterThanOrEqual(1);
+        expect((await as((ctx) => iam.listTeams(ctx, { withoutManager: true }))).map((t) => t.id)).toContain(team!.id);
+        const items = res.items.find((i) => i.key === 'catalog_items_without_team');
+        expect(items).toMatchObject({ tone: 'warn', to: '/admin/catalog?withoutTeam=true&inactive=true' });
+        expect(items!.count).toBeGreaterThanOrEqual(1);
+        expect((await as((ctx) => listItems(ctx, { withoutTeam: true }))).items.map((i) => i.id)).toContain(item!.id);
+        // Every configuration counter that shows opens a filtered list.
+        for (const key of doors) {
+          const shown = res.items.find((i) => i.key === key);
+          if (shown) expect(shown.to, key).toMatch(/^\/[a-z/-]+\?[a-zA-Z]+=/);
+        }
+        const counts = await as((ctx) => config.configurationCounts(ctx));
+        expect(counts.teamsWithoutManager).toBe(teams!.count);
+        expect(counts.catalogItemsWithoutTeam).toBe(items!.count);
+      }));
+      const relaxed = await withSetting('enforcement.team_manager_required', false, () => as((ctx) => config.attention(ctx)));
+      expect(relaxed.items.find((i) => i.key === 'teams_without_manager')).toBeUndefined();
+    } finally {
+      await withSystem(async (tx) => {
+        await tx.delete(schema.catalogItems).where(eq(schema.catalogItems.id, item!.id));
+        await tx.delete(schema.teams).where(eq(schema.teams.id, team!.id));
+      });
+    }
+  });
+
+  it('commit 6: the alert and programme counters reproduce on their doors: SOC alerts stay behind the SOC fence, and an inactive programme is counted by neither', async () => {
+    const rollback = new Error('rollback');
+    // A viewer of the Overview without soc:read (the list applies the SOC fence; the count must too).
+    const fenced = { ...admin, globalPermissions: new Set([...admin.globalPermissions].filter((p) => p !== 'soc:read')) } as Principal;
+    const params = (to: string) => Object.fromEntries(new URL(to, 'http://x').searchParams);
+    for (const viewer of [admin, fenced]) {
+      await runAs(viewer, { requestId: `test-${suffix}`, source: 'api' }, async (ctx) => {
+        // One open SIEM alert loses its classification, one programme is incomplete and inactive, one incomplete and active.
+        await ctx.tx.execute(sql`update tickets set category_id = null where id = (select t.id from tickets t join config_options s on s.id = t.source_id and s.key = 'siem' join config_options st on st.id = t.status_id and st.status_category in ('new', 'open', 'pending') where t.domain = 'soc' limit 1)`);
+        await ctx.tx.execute(sql`update pm_programs set checklist = '[]'::jsonb, is_active = false where id = (select id from pm_programs order by name limit 1)`);
+        await ctx.tx.execute(sql`update pm_programs set checklist = '[]'::jsonb, is_active = true where id = (select id from pm_programs order by name offset 1 limit 1)`);
+        const res = await config.attention(ctx);
+        const alerts = res.items.find((i) => i.key === 'alert_tickets_without_classification');
+        const alertTotal = (await listTickets(ctx, { page: 1, pageSize: 5, ...params(alerts?.to ?? '/tickets?statusCategory=new,open,pending&unclassified=true&sourceId=') } as never)).total;
+        expect(alerts?.count ?? 0).toBe(alertTotal);
+        if (viewer === admin) expect(alertTotal).toBeGreaterThanOrEqual(1);
+        const programs = res.items.find((i) => i.key === 'programs_without_site_or_checklist');
+        expect(programs?.to).toBe('/maintenance?tab=programs&isActive=true&incomplete=true');
+        const programTotal = (await listPrograms(ctx, { page: 1, pageSize: 5, isActive: true, incomplete: true } as never)).total;
+        expect(programs!.count).toBe(programTotal);
+        expect((await listPrograms(ctx, { page: 1, pageSize: 5, incomplete: true } as never)).total).toBeGreaterThan(programTotal);
+        throw rollback;
+      }).catch((e: unknown) => { if (e !== rollback) throw e; });
     }
   });
 });

@@ -2,9 +2,10 @@ import { sql, type AnyColumn } from 'drizzle-orm';
 import type { Enforcement } from '@itsm/shared';
 
 /**
- * The SQL twins of the two rules that hold a resolved ticket out of Closed for everyone, automatic closure included
- * (`enforcement.open_tasks_block_resolve`, `enforcement.change_pir_required`): the job leaves such tickets out of its
- * batch, Administration → Overview counts them and the ticket list filters on the same conditions (`openTasks`, `pirMissing`).
+ * The SQL twins of the three rules that hold a resolved ticket out of Closed for everyone, automatic closure included
+ * (`enforcement.open_tasks_block_resolve`, `enforcement.change_pir_required`, `enforcement.major_review_before_close`): the
+ * job leaves such tickets out of its batch, Administration → Overview counts them and the ticket list filters on the same
+ * conditions (`openTasks`, `pirMissing`, `majorReviewMissing`).
  */
 export const openTasksSql = (ticketId: AnyColumn) => sql`EXISTS (SELECT 1 FROM ticket_tasks k WHERE k.ticket_id = ${ticketId} AND k.status IN ('open', 'in_progress'))`;
 /** A change (not standard, not from a template) whose post-implementation review lacks its outcome or its notes. */
@@ -17,3 +18,9 @@ export function pirHeldSql(enf: Enforcement, ticketId: AnyColumn, type: AnyColum
   const base = pirMissingSql(ticketId, type);
   return v === 'high_risk' ? sql`(${base} AND EXISTS (SELECT 1 FROM change_details cr WHERE cr.ticket_id = ${ticketId} AND cr.risk_level = 'high'))` : base;
 }
+
+/** A major incident (the flag is on) whose post-incident review is not complete (`major_incidents.status <> 'review_done'`). */
+export const majorReviewMissingSql = (ticketId: AnyColumn, isMajor: AnyColumn) =>
+  sql`(${isMajor} = true AND NOT EXISTS (SELECT 1 FROM major_incidents mi WHERE mi.ticket_id = ${ticketId} AND mi.status = 'review_done'))`;
+/** The review rule as SQL; null while it is relaxed. */
+export const majorReviewHeldSql = (enf: Enforcement, ticketId: AnyColumn, isMajor: AnyColumn) => (enf['enforcement.major_review_before_close'] ? majorReviewMissingSql(ticketId, isMajor) : null);

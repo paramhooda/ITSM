@@ -68,6 +68,8 @@ export default function EscalationRulesPage() {
   const f = useConfigFilter(rows, {
     search: [(r) => r.name, (r) => describeTrigger(r), (r) => describeActions(r)],
     selects: [{ key: 'trigger', label: 'Trigger', options: [{ value: 'breach', label: 'Breach' }, { value: 'warning', label: 'Warning' }], predicate: (r, v) => (r.conditions.onBreach ? 'breach' : 'warning') === v }],
+    // The Overview's "Active escalation rules that do nothing" door lands here with this on (the API's reading: no action value that is not false, null, empty text, an empty list or an empty object).
+    flags: [{ key: 'withoutAction', label: 'Without an action', predicate: (r) => !Object.values(r.actions ?? {}).some((v) => v !== false && v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0) && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0)) }],
     active: (r) => r.isActive,
     noun: ['rule', 'rules'],
     searchPlaceholder: 'Search rules, triggers, actions',

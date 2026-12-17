@@ -35,7 +35,7 @@ export const ENFORCEMENT_GROUPS: { key: EnforcementGroup; label: string }[] = [
 ];
 
 /** The last commit of the batch whose rules the API and the UI enforce; bumped by each commit's gate. */
-export const ENFORCEMENT_SHIPPED_THROUGH = 5;
+export const ENFORCEMENT_SHIPPED_THROUGH = 6;
 
 /** The variables a message template may use (`{what}` on a creation rule, which has no number yet). */
 export const ENFORCEMENT_MESSAGE_VARS = ['what', 'number', 'name', 'count', 'fields', 'customer'] as const;
@@ -69,6 +69,11 @@ interface RuleDef {
   exemptions?: readonly string[];
   /** A companion carries a threshold or a vocabulary for another rule and has no refusal of its own. */
   companionOf?: string;
+  /**
+   * A list over the installation's own keys (the staff role keys of `msp_user_team_roles`): `values` are the built-in ones,
+   * any key-shaped member is kept, and the API checks each against the roles table when the setting is written.
+   */
+  openList?: boolean;
 }
 
 const CREATION_TYPES: readonly TicketType[] = ['incident', 'request', 'problem', 'change'];
@@ -634,7 +639,7 @@ const RULES = {
     enforcedIn: 6,
     label: 'A team on active rules',
     description: 'An active assignment rule needs a team (or an engineer under the user strategy); a disabled rule may be saved without one',
-    message: 'The rule needs a team',
+    message: 'Name where the rule "{name}" sends its tickets',
     fields: ['teamId', 'userId'],
     apiPoint: 'validateConfigInput(assignment-rules)',
     uiPoint: 'AssignmentRulesPage (already marked); attention assignment_rules_without_team',
@@ -654,7 +659,8 @@ const RULES = {
   },
   'enforcement.msp_user_team_roles': {
     kind: 'list',
-    values: ['itsm_admin', 'service_manager', 'engineer', 'service_desk', 'noc_engineer', 'noc_manager', 'soc_analyst', 'soc_manager', 'cmdb_admin', 'contract_admin'],
+    values: ['itsm_admin', 'service_manager', 'engineer', 'service_desk', 'noc_engineer', 'noc_manager', 'soc_analyst', 'soc_manager', 'cmdb_admin', 'contract_admin'] as readonly string[],
+    openList: true,
     default: ['engineer', 'service_desk', 'noc_engineer', 'noc_manager', 'soc_analyst', 'soc_manager'],
     relaxed: [],
     group: 'configuration',
@@ -664,7 +670,7 @@ const RULES = {
     message: '',
     fields: [],
     apiPoint: 'read by msp_user_team_required',
-    uiPoint: 'Settings MultiSelect over the staff roles',
+    uiPoint: 'Settings MultiSelect over the staff roles of /iam/roles (roles an administrator adds included)',
     companionOf: 'enforcement.msp_user_team_required',
   },
 
@@ -1011,6 +1017,9 @@ export const creationWhat = (type: TicketType) => exampleWhat(type);
 
 // ---------------------------------------------------------------- values: defaults, parsing, validation
 
+/** A member of an open list: a key as the roles table spells one. */
+const OPEN_LIST_MEMBER = /^[a-z0-9_]{1,64}$/;
+
 const asBool = (v: unknown): boolean | null => (v === true || v === 'true' ? true : v === false || v === 'false' ? false : null);
 
 /** Why a written value does not fit the key's kind, or null when it does ("true or false", "Allowed values: …", "a whole number between 0 and 1000"). */
@@ -1024,6 +1033,7 @@ export function enforcementValueError(key: string, value: unknown): string | nul
     case 'enum':
       return typeof value === 'string' && spec.values!.includes(value) ? null : `${key}: Allowed values: ${spec.values!.join(', ')}`;
     case 'list':
+      if (rule?.openList) return Array.isArray(value) && value.every((v) => typeof v === 'string' && OPEN_LIST_MEMBER.test(v)) ? null : `${key} must be a list of role keys`;
       return Array.isArray(value) && value.every((v) => typeof v === 'string' && spec.values!.includes(v)) ? null : `${key} must be a list of: ${spec.values!.join(', ')}`;
     case 'number':
       return typeof value === 'number' && Number.isInteger(value) && value >= (spec.min ?? 0) && value <= (spec.max ?? Number.MAX_SAFE_INTEGER) ? null : `${key} must be a whole number between ${spec.min ?? 0} and ${spec.max ?? 'any'}`;
@@ -1043,7 +1053,7 @@ function enforcementParse(rule: EnforcementRule, raw: unknown): EnforcementValue
     case 'enum':
       return typeof raw === 'string' && rule.values!.includes(raw) ? raw : null;
     case 'list':
-      return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && rule.values!.includes(v)) : null;
+      return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && (rule.openList ? OPEN_LIST_MEMBER.test(v) : rule.values!.includes(v))) : null;
     case 'number': {
       const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
       return Number.isFinite(n) ? Math.min(rule.max ?? n, Math.max(rule.min ?? n, Math.round(n))) : null;
@@ -1273,6 +1283,11 @@ export interface TicketStateView {
   workaround: string | null;
   permanentFix: string | null;
   fixChangeId: string | null;
+  // --- a major incident's record (the row of commit 6; false on every other ticket)
+  /** The ticket is flagged a major incident now (a demoted one is not). */
+  isMajor: boolean;
+  /** The post-incident review is complete (`major_incidents.status = 'review_done'`). */
+  majorReviewDone: boolean;
 }
 
 /** The move the rules are checked for: the categories on both sides and the target's key. */
@@ -1343,8 +1358,8 @@ const ENDED_TARGETS: readonly (StatusCategory | null)[] = ['closed', 'cancelled'
  * The mandatory fields per state, one row per rule, keyed by the move's target
  * and the ticket's type; read by the API (`assertStateRequirements`, the
  * auto-close job) and by the web (`stateRequirements`), so the greyed item, the
- * disabled button and the refusal agree word for word. Commit 5 added the change and problem rows; commit 6 adds the
- * major-incident rows.
+ * disabled button and the refusal agree word for word. Commit 5 added the change and problem rows, commit 6 the
+ * major-incident row (40).
  */
 export const STATE_RULES: readonly StateRule[] = [
   // 6. A team (or an engineer) before work starts.
@@ -1493,6 +1508,12 @@ export const STATE_RULES: readonly StateRule[] = [
     key: 'enforcement.problem_workaround_required',
     applies: (move, t) => move.toKey === KNOWN_ERROR_STATUS_KEY && typeApplies('enforcement.problem_workaround_required', t.type),
     check: (enf, t) => (enf['enforcement.problem_workaround_required'] && !text(t.workaround) ? ['workaround'] : []),
+  },
+  // 40. The post-incident review before a major incident is closed; auto-close meets it like a person (the job leaves such tickets out of its batch and counts them).
+  {
+    key: 'enforcement.major_review_before_close',
+    applies: (move, t) => move.toCategory === 'closed' && typeApplies('enforcement.major_review_before_close', t.type),
+    check: (enf, t) => (enf['enforcement.major_review_before_close'] && t.isMajor && !t.majorReviewDone ? ['majorReview'] : []),
   },
 ];
 

@@ -59,7 +59,7 @@ export default async function routes(app: FastifyInstance) {
 
   r.post('/assets/:id/link-ci', { preHandler: manage, schema: { tags: ['assets'], params: idParam, body: z.object({ ciId: z.string().uuid() }) } }, h((ctx, req) => svc.linkCi(ctx, (req.params as { id: string }).id, (req.body as { ciId: string }).ciId)));
   r.post('/assets/:id/unlink-ci', { preHandler: manage, schema: { tags: ['assets'], params: idParam } }, h((ctx, req) => svc.unlinkCi(ctx, (req.params as { id: string }).id)));
-  r.post('/assets/:id/create-ci', { preHandler: manage, schema: { tags: ['assets'], params: idParam, body: z.object({ typeId: z.string().uuid() }) } }, h((ctx, req) => svc.createCiFromAsset(ctx, (req.params as { id: string }).id, (req.body as { typeId: string }).typeId)));
+  r.post('/assets/:id/create-ci', { preHandler: manage, schema: { tags: ['assets'], params: idParam, body: z.object({ typeId: z.string().uuid(), ownerTeamId: z.string().uuid().nullish() }) } }, h((ctx, req) => { const b = req.body as { typeId: string; ownerTeamId?: string | null }; return svc.createCiFromAsset(ctx, (req.params as { id: string }).id, b.typeId, { ownerTeamId: b.ownerTeamId }); }));
   r.post('/assets/:id/lifecycle', { preHandler: manage, schema: { tags: ['assets'], params: idParam, body: lifecycleBody } }, h((ctx, req) => {
     const b = req.body as z.infer<typeof lifecycleBody>;
     return svc.changeLifecycle(ctx, (req.params as { id: string }).id, b.stage, b.notes);

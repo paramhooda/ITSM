@@ -10,9 +10,10 @@ import { diffChanges } from '@/core/audit';
 import { encryptSecret, isEncrypted } from '@/lib/crypto';
 import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } from '@/modules/tickets/classification';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
-import { enforcementResetValues, loadEnforcement, refuse, validateEnforcementSetting } from '@/modules/config/enforcement';
+import { enforcementResetValues, loadEnforcement, refuse, refuseMissing, validateEnforcementSetting, validateOpenListSetting } from '@/modules/config/enforcement';
 import { customerHasApproverSql } from '@/modules/customers/approvers';
-import { openTasksSql, pirHeldSql } from '@/modules/tickets/closable';
+import { openTasksSql, pirHeldSql, majorReviewHeldSql } from '@/modules/tickets/closable';
+import { programIncompleteSql } from '@/modules/pm/service';
 import { ENFORCEMENT_FLIPPED_DEFAULTS, ENFORCEMENT_SHIPPED_THROUGH, enforcementIsDefault, shippedEnforcementRules } from '@itsm/shared';
 
 /**
@@ -319,6 +320,22 @@ function validateConfigInput(kind: string, input: Record<string, unknown>, merge
   }
 }
 
+/** The SQL of an assignment rule without its target: no team under the team strategies, no engineer under `user` (the counter and the door agree with `assertAssignmentRuleComplete`). */
+const assignmentRuleIncompleteSql = sql`((${schema.assignmentRules.strategy} <> 'user' AND ${schema.assignmentRules.teamId} IS NULL) OR (${schema.assignmentRules.strategy} = 'user' AND ${schema.assignmentRules.userId} IS NULL))`;
+
+/**
+ * An active assignment rule names where its tickets go (`enforcement.assignment_rule_team_required`): a team, or the
+ * engineer under the `user` strategy. A disabled rule may be saved without one (and is counted on Administration →
+ * Overview). `merged` is the row as it will stand (the input on create, before + patch on update).
+ */
+async function assertAssignmentRuleComplete(tx: Ctx['tx'], merged: Record<string, unknown>) {
+  if (merged.isActive === false) return;
+  const field = merged.strategy === 'user' ? 'userId' : 'teamId';
+  if (merged[field]) return;
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.assignment_rule_team_required']) refuseMissing('enforcement.assignment_rule_team_required', [field], { name: String(merged.name ?? 'The rule') });
+}
+
 /**
  * An active approval workflow has complete steps (`enforcement.workflow_steps_complete`): at least one, and every step
  * addressed to a user, a team or a role names it. An inactive workflow may be saved half-built. `merged` is the row as
@@ -348,6 +365,7 @@ export async function createConfig(ctx: Ctx, kind: string, input: Record<string,
   if (kind === 'notification-categories') throw new ValidationError('Categories cannot be added');
   validateConfigInput(kind, input);
   if (kind === 'approval-workflows') await assertWorkflowStepsComplete(ctx.tx, input);
+  if (kind === 'assignment-rules') await assertAssignmentRuleComplete(ctx.tx, input);
   const [row] = await ctx.tx.insert(def.table as typeof schema.businessCalendars).values(input as never).returning();
   const key = (row as { key?: unknown }).key;
   if (typeof key === 'string' && key) await clearTombstone(ctx.tx, getTableName(def.table), key);
@@ -363,6 +381,7 @@ export async function updateConfig(ctx: Ctx, kind: string, id: string, patch: Re
   const { id: _id, createdAt: _c, isSystem: _s, ...rest } = patch;
   validateConfigInput(kind, rest, { ...(before as Record<string, unknown>), ...rest });
   if (kind === 'approval-workflows') await assertWorkflowStepsComplete(ctx.tx, { ...(before as Record<string, unknown>), ...rest });
+  if (kind === 'assignment-rules') await assertAssignmentRuleComplete(ctx.tx, { ...(before as Record<string, unknown>), ...rest });
   if (kind === 'notification-categories') {
     const row = before as unknown as typeof schema.notificationCategories.$inferSelect;
     if (row.key === 'briefing') throw new ValidationError('The daily briefing is chosen by each person on their profile');
@@ -418,6 +437,7 @@ export async function updateSettings(ctx: Ctx, patch: Record<string, unknown>) {
     // The enforcement rules, the lifecycle keys and the portal issue form's rules are read at every creation and move: a value outside
     // its kind is refused ("Allowed values: …") rather than silently falling back to the default.
     validateEnforcementSetting(key, value);
+    await validateOpenListSetting(ctx.tx, key, value);
     const stored = key.endsWith('.password') || key.endsWith('.secret') || key.endsWith('.api_key') ? encryptSecret(String(value)) : value;
     await ctx.tx
       .insert(schema.systemSettings)
@@ -582,6 +602,71 @@ export async function customersWithoutApproverCount(tx: Ctx['tx']): Promise<numb
   return Number(rows[0]?.n ?? 0);
 }
 
+/**
+ * Resolved major incidents the auto-close job skips because the post-incident review is not complete
+ * (`enforcement.major_review_before_close`). Zero while the rule is relaxed.
+ */
+export async function resolvedMajorReviewMissingCount(ctx: Ctx): Promise<number> {
+  const tx = ctx.tx;
+  const enf = await loadEnforcement(tx);
+  const held = majorReviewHeldSql(enf, schema.tickets.id, schema.tickets.isMajor);
+  if (!held) return 0;
+  const fence = ctx.can('soc:read') ? [] : [ne(schema.tickets.domain, 'soc')];
+  const rows = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.tickets)
+    .where(and(...fence, sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} = 'resolved')`, held));
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** The ids of the ticket sources an integration writes (monitoring, the SIEM, the API): the alert tickets of the door below. */
+async function alertSourceIds(tx: Ctx['tx']): Promise<string[]> {
+  const rows = await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_source'), inArray(schema.configOptions.key, ['monitoring', 'siem', 'api'])));
+  return rows.map((r) => r.id);
+}
+
+/**
+ * The configuration completeness counters of commit 6 (Administration → Overview): what the configuration rules
+ * (`enforcement.catalog_item_team_required` … `enforcement.msp_user_team_required`) would refuse if the row were saved
+ * today, plus the gaps the rules exempt and leave to be seen here (discovered configuration items without an owner,
+ * seeded teams without a manager, alert tickets without a classification) and the deferred ones no rule guards yet (SLA
+ * policies without targets, programmes without a site or checklist, escalation rules without an action, published
+ * articles without a category). A counter guarded by a rule reads zero while that rule is relaxed, like the others;
+ * every number is a door whose list filter reproduces it.
+ */
+export async function configurationCounts(ctx: Ctx) {
+  const tx = ctx.tx;
+  const enf = await loadEnforcement(tx);
+  const n = sql<number>`count(*)::int`;
+  const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
+  const teamRoles = enf['enforcement.msp_user_team_roles'];
+  const sources = await alertSourceIds(tx);
+  // SIEM alerts are SOC tickets: the list's SOC fence applies, so the count reproduces on the door for a viewer without soc:read.
+  const socFence = ctx.can('soc:read') ? [] : [ne(schema.tickets.domain, 'soc')];
+  const [catalogItemsWithoutTeam, catalogItemsWithoutCategory, servicesWithoutTeam, cisWithoutOwner, cisDiscoveredUnowned, usersWithoutRole, staffWithoutTeam, teamsWithoutManager, assignmentRulesWithoutTeam, slaPoliciesWithoutTargets, programsIncomplete, escalationRulesWithoutAction, articlesUncategorised, alertTicketsUnclassified] = await Promise.all([
+    enf['enforcement.catalog_item_team_required'] ? count(tx.select({ n }).from(schema.catalogItems).where(isNull(schema.catalogItems.teamId))) : 0,
+    enf['enforcement.catalog_item_category_required'] ? count(tx.select({ n }).from(schema.catalogItems).where(isNull(schema.catalogItems.ticketCategoryId))) : 0,
+    enf['enforcement.service_team_required'] ? count(tx.select({ n }).from(schema.services).where(and(eq(schema.services.isActive, true), isNull(schema.services.defaultTeamId)))) : 0,
+    enf['enforcement.ci_owner_required'] ? count(tx.select({ n }).from(schema.cis).where(and(isNull(schema.cis.ownerTeamId), isNull(schema.cis.discoverySource), ne(schema.cis.status, 'retired')))) : 0,
+    enf['enforcement.ci_owner_required'] ? count(tx.select({ n }).from(schema.cis).where(and(isNull(schema.cis.ownerTeamId), isNotNull(schema.cis.discoverySource), ne(schema.cis.status, 'retired')))) : 0,
+    enf['enforcement.user_role_required'] ? count(tx.select({ n }).from(schema.users).where(and(eq(schema.users.status, 'active'), sql`not exists (select 1 from ${schema.userRoles} ur where ur.user_id = ${schema.users.id})`))) : 0,
+    enf['enforcement.msp_user_team_required'] && teamRoles.length
+      ? count(tx.select({ n }).from(schema.users).where(and(eq(schema.users.status, 'active'), eq(schema.users.userType, 'msp'), sql`exists (select 1 from ${schema.userRoles} ur join ${schema.roles} r on r.id = ur.role_id where ur.user_id = ${schema.users.id} and r.key in (${sql.join(teamRoles.map((k) => sql`${k}`), sql`, `)}))`, sql`not exists (select 1 from ${schema.teamMembers} tm where tm.user_id = ${schema.users.id})`)))
+      : 0,
+    enf['enforcement.team_manager_required'] ? count(tx.select({ n }).from(schema.teams).where(and(eq(schema.teams.isActive, true), isNull(schema.teams.managerUserId)))) : 0,
+    enf['enforcement.assignment_rule_team_required'] ? count(tx.select({ n }).from(schema.assignmentRules).where(and(eq(schema.assignmentRules.isActive, true), assignmentRuleIncompleteSql))) : 0,
+    count(tx.select({ n }).from(schema.slaPolicies).where(and(eq(schema.slaPolicies.isActive, true), sql`not exists (select 1 from ${schema.slaTargets} t where t.policy_id = ${schema.slaPolicies.id})`))),
+    count(tx.select({ n }).from(schema.pmPrograms).where(and(eq(schema.pmPrograms.isActive, true), programIncompleteSql))),
+    count(tx.select({ n }).from(schema.escalationRules).where(and(eq(schema.escalationRules.isActive, true), escalationRuleWithoutActionSql))),
+    count(tx.select({ n }).from(schema.kbArticles).where(and(eq(schema.kbArticles.status, 'published'), isNull(schema.kbArticles.categoryId)))),
+    sources.length ? count(tx.select({ n }).from(schema.tickets).where(and(...socFence, inArray(schema.tickets.sourceId, sources), sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} in ('new', 'open', 'pending'))`, or(isNull(schema.tickets.categoryId), sql`${schema.tickets.categoryId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_service_area')`)))) : 0,
+  ]);
+  return { catalogItemsWithoutTeam, catalogItemsWithoutCategory, servicesWithoutTeam, cisWithoutOwner, cisDiscoveredUnowned, usersWithoutRole, staffWithoutTeam, teamRoles, teamsWithoutManager, assignmentRulesWithoutTeam, slaPoliciesWithoutTargets, programsIncomplete, escalationRulesWithoutAction, articlesUncategorised, alertTicketsUnclassified, alertSourceIds: sources };
+}
+
+/** An escalation rule whose `actions` carry nothing that is on: every value false, null, empty text, an empty list or an empty object. */
+const escalationRuleWithoutActionSql = sql`not exists (select 1 from jsonb_each(coalesce(${schema.escalationRules.actions}, '{}'::jsonb)) e where e.value not in ('false'::jsonb, 'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb))`;
+
 export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   if (!ctx.can('admin:config') && !ctx.can('admin:system')) throw new ForbiddenError('Missing permission: admin:config or admin:system');
   const now = Date.now();
@@ -589,7 +674,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   const in14Days = new Date(now + 14 * 86_400_000);
   const n = sql<number>`count(*)::int`;
   const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
-  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, pirMissing, customersWithoutCmdb, customersWithoutApprover] = await Promise.all([
+  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, pirMissing, customersWithoutCmdb, customersWithoutApprover, majorReviewMissing, cfg] = await Promise.all([
     count(ctx.tx.select({ n }).from(schema.notificationOutbox).where(and(eq(schema.notificationOutbox.status, 'failed'), gte(schema.notificationOutbox.createdAt, dayAgo)))),
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
@@ -604,11 +689,14 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     resolvedPirMissingCount(ctx),
     customersWithoutCmdbCount(ctx.tx),
     customersWithoutApproverCount(ctx.tx),
+    resolvedMajorReviewMissingCount(ctx),
+    configurationCounts(ctx),
   ]);
   const all: AttentionItem[] = [
     { key: 'enforcement_relaxed', label: 'Enforcement rules relaxed from the shipped defaults', count: enforcementRelaxed, tone: 'warn', to: '/admin/settings?group=enforcement&view=changed' },
     { key: 'resolved_not_closable', label: 'Resolved tickets automatic closure cannot close (open tasks)', count: resolvedNotClosable, tone: 'warn', to: '/tickets?statusCategory=resolved&openTasks=true' },
     { key: 'resolved_pir_missing', label: 'Resolved changes automatic closure cannot close (no post-implementation review)', count: pirMissing.count, tone: 'warn', to: `/tickets?statusCategory=resolved&type=change&pirMissing=true${pirMissing.highRiskOnly ? '&riskLevel=high' : ''}` },
+    { key: 'resolved_major_review_missing', label: 'Resolved major incidents automatic closure cannot close (no post-incident review)', count: majorReviewMissing, tone: 'warn', to: '/tickets?statusCategory=resolved&type=incident&majorReviewMissing=true' },
     { key: 'customers_without_cmdb', label: 'Customers with no configuration items and no assets (the CI rule passes them)', count: customersWithoutCmdb, tone: 'info', to: '/customers/accounts?cmdb=none' },
     { key: 'customers_without_approver', label: 'Customers whose approvals fall back to staff (nobody there may approve)', count: customersWithoutApprover, tone: 'info', to: '/customers/accounts?approver=none' },
     { key: 'outbox_failed', label: 'Notification deliveries failed in the last 24 hours', count: outboxFailed, tone: 'bad', to: '/admin/outbox' },
@@ -620,6 +708,21 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     { key: 'users_locked', label: 'Locked user accounts', count: usersLocked, tone: 'warn', to: '/admin/users?status=locked' },
     { key: 'assignment_rules_disabled', label: 'Assignment rules disabled', count: assignmentOff, tone: 'info', to: '/admin/assignment-rules' },
     { key: 'escalation_rules_disabled', label: 'Escalation rules disabled', count: escalationOff, tone: 'info', to: '/admin/escalation-rules' },
+    // Configuration completeness (commit 6): what the configuration rules refuse on save, the gaps they exempt and the deferred ones.
+    { key: 'catalog_items_without_team', label: 'Catalog items without a fulfilment team', count: cfg.catalogItemsWithoutTeam, tone: 'warn', to: '/admin/catalog?withoutTeam=true&inactive=true' },
+    { key: 'catalog_items_without_category', label: 'Catalog items without a ticket category', count: cfg.catalogItemsWithoutCategory, tone: 'warn', to: '/admin/catalog?withoutCategory=true&inactive=true' },
+    { key: 'services_without_team', label: 'Active services without a default team', count: cfg.servicesWithoutTeam, tone: 'warn', to: '/admin/services?withoutTeam=true' },
+    { key: 'cis_without_owner', label: 'Configuration items made by hand without an owner team', count: cfg.cisWithoutOwner, tone: 'warn', to: '/cmdb/cis?unowned=true&discovered=false&live=true' },
+    { key: 'cis_discovered_unowned', label: 'Discovered configuration items without an owner team', count: cfg.cisDiscoveredUnowned, tone: 'info', to: '/cmdb/cis?unowned=true&discovered=true&live=true' },
+    { key: 'users_without_role', label: 'Active users with no role', count: cfg.usersWithoutRole, tone: 'warn', to: '/admin/users?status=active&withoutRole=true' },
+    { key: 'staff_without_team', label: 'Staff in a queue role who belong to no team', count: cfg.staffWithoutTeam, tone: 'warn', to: `/admin/users?userType=msp&status=active&withoutTeam=true&roleKey=${encodeURIComponent(cfg.teamRoles.join(','))}` },
+    { key: 'teams_without_manager', label: 'Active teams without a manager', count: cfg.teamsWithoutManager, tone: 'warn', to: '/admin/teams?withoutManager=true' },
+    { key: 'assignment_rules_without_team', label: 'Active assignment rules without a team or engineer', count: cfg.assignmentRulesWithoutTeam, tone: 'warn', to: '/admin/assignment-rules?withoutTeam=true' },
+    { key: 'sla_policies_without_targets', label: 'Active SLA policies with no targets', count: cfg.slaPoliciesWithoutTargets, tone: 'warn', to: '/admin/sla?withoutTargets=true' },
+    { key: 'programs_without_site_or_checklist', label: 'Maintenance programmes without a site or a checklist', count: cfg.programsIncomplete, tone: 'warn', to: '/maintenance?tab=programs&isActive=true&incomplete=true' },
+    { key: 'escalation_rules_without_action', label: 'Active escalation rules that do nothing', count: cfg.escalationRulesWithoutAction, tone: 'warn', to: '/admin/escalation-rules?withoutAction=true' },
+    { key: 'articles_published_uncategorised', label: 'Published articles without a category', count: cfg.articlesUncategorised, tone: 'info', to: '/knowledge/articles?status=published&withoutCategory=true' },
+    { key: 'alert_tickets_without_classification', label: 'Open alert tickets without a classification', count: cfg.alertTicketsUnclassified, tone: 'info', to: `/tickets?statusCategory=new,open,pending&unclassified=true&sourceId=${cfg.alertSourceIds.join(',')}` },
   ];
   return { items: all.filter((i) => i.count > 0) };
 }

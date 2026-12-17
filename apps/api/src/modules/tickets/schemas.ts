@@ -337,6 +337,12 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   openTasks: boolQ,
   /** Only changes (not standard) whose post-implementation review lacks its outcome or notes (the door of "Changes automatic closure cannot close" on Administration → Overview). */
   pirMissing: boolQ,
+  /** Only major incidents whose post-incident review is not complete (the door of "Major incidents automatic closure cannot close" on Administration → Overview). */
+  majorReviewMissing: boolQ,
+  /** Only tickets with no classification or an area alone (with `sourceId`, the door of "Alert tickets without a classification"). */
+  unclassified: boolQ,
+  /** The ticket source (a comma list of `ticket_source` option ids: monitoring, SIEM, the API). */
+  sourceId: csvOf(uuid).optional(),
   /** Customer satisfaction: rated, low (at or below the low-rating threshold), pending (survey awaiting an answer), unrated (ended without a rating). */
   csat: z.enum(['rated', 'low', 'pending', 'unrated']).optional(),
   fields: z.enum(['min', 'full']).optional(),

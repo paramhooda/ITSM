@@ -16,7 +16,7 @@ import { CUSTOMER_SEEDS } from '../src/seed/demo/customers';
 import { CAL_UK } from '../src/seed/demo/state';
 import { REQUEST_TEMPLATES, CHANGE_TEMPLATES } from '../src/seed/demo/ticket-templates';
 import { READY_TO_ACTIVATE_KEYS, DESTRUCTIVE_LOW_RISK_KEYS, CHANGE_TEMPLATE_KEYS } from '../src/seed/catalog';
-import { shippedEnforcementRules } from '@itsm/shared';
+import { shippedEnforcementRules, ENFORCEMENT_RULES } from '@itsm/shared';
 import { customersWithoutApproverCount } from '../src/modules/config/service';
 
 /**
@@ -342,6 +342,28 @@ describe('demo dataset', () => {
     expect(await count('approvals a join users u on u.id = a.decided_by', "where a.status in ('approved', 'rejected') and u.user_type <> 'customer' and coalesce(a.comment, '') = '' and (a.approver_user_id is null or a.approver_user_id <> u.id) and (a.approver_role_key is null or not exists (select 1 from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = u.id and r.key = a.approver_role_key)) and (a.approver_team_id is null or not exists (select 1 from team_members tm where tm.user_id = u.id and tm.team_id = a.approver_team_id))"), 'note on a decision on behalf').toBe(0);
     // The door behind the attention count: no demo customer lacks an approver, so the count is zero and the customer list filter finds nobody.
     expect(await withSystem((tx) => customersWithoutApproverCount(tx))).toBe(0);
+  });
+
+  it('satisfies the configuration completeness rules (commit 6): every catalog item has a team and a category, active services a default team, hand-made configuration items an owner, active users a role, queue staff a team, active teams a manager, active assignment rules a team or an engineer, active policies targets, programmes a site and a checklist, active escalation rules an action, published articles a category, open alert tickets a classification, major incidents a commander and a review before closing, completed visits their required checklist', async () => {
+    // Each count is the API's refusal, or the Overview counter, written as SQL over the seeded rows (zero offenders, so every door stays shut on day one).
+    expect(await count('catalog_items', 'where team_id is null'), 'catalog items without a team').toBe(0);
+    expect(await count('catalog_items', 'where ticket_category_id is null'), 'catalog items without a category').toBe(0);
+    expect(await count('services', 'where is_active and default_team_id is null'), 'active services without a team').toBe(0);
+    expect(await count('cis', "where owner_team_id is null and discovery_source is null and status <> 'retired'"), 'hand-made configuration items without an owner').toBe(0);
+    expect(await count('users u', "where u.status = 'active' and not exists (select 1 from user_roles ur where ur.user_id = u.id)"), 'active users without a role').toBe(0);
+    const queueRoles = (ENFORCEMENT_RULES['enforcement.msp_user_team_roles'].default as readonly string[]).map((k) => `'${k}'`).join(', ');
+    expect(await count('users u', `where u.status = 'active' and u.user_type = 'msp' and exists (select 1 from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = u.id and r.key in (${queueRoles})) and not exists (select 1 from team_members tm where tm.user_id = u.id)`), 'queue staff without a team').toBe(0);
+    expect(await count('teams', 'where is_active and manager_user_id is null'), 'active teams without a manager').toBe(0);
+    expect(await count('assignment_rules', "where is_active and ((strategy <> 'user' and team_id is null) or (strategy = 'user' and user_id is null))"), 'active assignment rules without a team or an engineer').toBe(0);
+    expect(await count('sla_policies p', 'where p.is_active and not exists (select 1 from sla_targets t where t.policy_id = p.id)'), 'active policies without targets').toBe(0);
+    expect(await count('pm_programs', "where is_active and ((requires_site_visit and site_id is null) or jsonb_array_length(coalesce(checklist, '[]'::jsonb)) = 0)"), 'programmes without a site or a checklist').toBe(0);
+    expect(await count('escalation_rules r', `where r.is_active and not exists (select 1 from jsonb_each(coalesce(r.actions, '{}'::jsonb)) e where e.value not in ('false'::jsonb, 'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb))`), 'active escalation rules without an action').toBe(0);
+    expect(await count('kb_articles', "where status = 'published' and category_id is null"), 'published articles without a category').toBe(0);
+    expect(await count('tickets t join config_options s on s.id = t.status_id join config_options src on src.id = t.source_id', "where src.type = 'ticket_source' and src.key in ('monitoring', 'siem', 'api') and s.status_category in ('new', 'open', 'pending') and (t.category_id is null or t.category_id in (select id from config_options where type = 'ticket_service_area'))"), 'open alert tickets without a classification').toBe(0);
+    expect(await count('major_incidents', "where status = 'active' and commander_user_id is null"), 'active major incidents without a commander').toBe(0);
+    expect(await count('major_incidents mi join tickets t on t.id = mi.ticket_id join config_options s on s.id = t.status_id', "where s.status_category = 'closed' and mi.status <> 'review_done'"), 'closed major incidents without a review').toBe(0);
+    expect(await count('field_visits', `where status = 'completed' and exists (select 1 from jsonb_array_elements(coalesce(checklist, '[]'::jsonb)) i where coalesce((i->>'required')::boolean, false) and not (coalesce((i->>'done')::boolean, false) or i->>'result' in ('ok', 'issue') or (i->>'result' = 'na' and coalesce(i->>'notes', '') <> '')))`), 'completed visits with untouched required items').toBe(0);
+    expect(await count('major_incidents', "where status = 'active'"), 'the demo keeps one live major incident for the panel').toBeGreaterThanOrEqual(1);
   });
 
   it('keeps its dates current', async () => {

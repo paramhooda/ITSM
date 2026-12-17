@@ -23,6 +23,8 @@ export const programListQuery = paginationSchema.merge(sortSchema).extend({
   isActive: boolQ,
   assignedTeamId: uuid.optional(),
   assignedEngineerId: uuid.optional(),
+  /** Programmes that visit without a site, or with an empty checklist (the door of Administration → Overview). */
+  incomplete: boolQ,
 });
 export type ProgramListQuery = z.infer<typeof programListQuery>;
 

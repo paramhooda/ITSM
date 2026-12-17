@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql, type SQL, ne } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { CI_STATUSES } from '@itsm/shared';
 import type { Ctx } from '@/core/context';
 import { schema, type Tx } from '@/db/client';
 import { ConflictError, NotFoundError, ValidationError } from '@/core/errors';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 import { diffChanges } from '@/core/audit';
 import { searchFts, orderBy, limitOffset } from '@/core/query';
 import { parseCsv, headerIndex, rowValue, CSV_LIMITS } from '@/modules/assets/csv';
@@ -66,6 +67,8 @@ function buildCiWhere(ctx: Ctx, q: CiListQuery) {
   if (q.typeId) conds.push(eq(cis.typeId, q.typeId));
   if (q.typeKey) conds.push(inArray(cis.typeId, ctx.tx.select({ id: ciTypes.id }).from(ciTypes).where(inArray(ciTypes.key, q.typeKey.split(',')))));
   if (q.status) conds.push(eq(cis.status, q.status));
+  if (q.live === true) conds.push(ne(cis.status, 'retired'));
+  if (q.live === false) conds.push(eq(cis.status, 'retired'));
   if (q.environment) conds.push(eq(cis.environment, q.environment));
   if (q.criticality) conds.push(eq(cis.criticality, q.criticality));
   if (q.ownerTeamId) conds.push(eq(cis.ownerTeamId, q.ownerTeamId));
@@ -262,6 +265,18 @@ async function validateRefs(ctx: Ctx, customerId: string, input: Partial<CiCreat
   }
 }
 
+/**
+ * A configuration item made by hand has an owner team (`enforcement.ci_owner_required`). A discovered item
+ * (`discoverySource` set: discovery writes the row itself, without an owner) is exempt and counted under
+ * `cis_discovered_unowned` on Administration → Overview; a retired item is past owning. `merged` is the row as it will
+ * stand: the input on create, before + patch on update.
+ */
+async function assertOwnerTeam(tx: Tx, merged: { name: string; ownerTeamId?: string | null; discoverySource?: string | null; status?: string | null }) {
+  if (merged.ownerTeamId || merged.discoverySource || merged.status === 'retired') return;
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.ci_owner_required']) refuseMissing('enforcement.ci_owner_required', ['ownerTeamId'], { name: merged.name });
+}
+
 const normaliseInput = <T extends Partial<CiCreateInput>>(input: T): T => ({
   ...input,
   ...(input.hostname !== undefined ? { hostname: input.hostname?.trim().toLowerCase() || null } : {}),
@@ -276,6 +291,7 @@ export async function createCi(ctx: Ctx, raw: CiCreateInput) {
   ctx.require('cmdb:manage', raw.customerId);
   const input = normaliseInput(raw);
   await validateRefs(ctx, input.customerId, input);
+  await assertOwnerTeam(ctx.tx, { name: input.name, ownerTeamId: input.ownerTeamId, status: input.status });
   const type = await typeById(ctx.tx, input.typeId);
   const attributes = validateAttributes(type.attributeSchema, input.attributes);
   const { serviceIds, ...rest } = input;
@@ -291,6 +307,7 @@ export async function updateCi(ctx: Ctx, id: string, raw: CiPatchInput) {
   ctx.require('cmdb:manage', before.customerId);
   const patch = normaliseInput(raw);
   await validateRefs(ctx, before.customerId, patch);
+  await assertOwnerTeam(ctx.tx, { name: patch.name ?? before.name, ownerTeamId: patch.ownerTeamId !== undefined ? patch.ownerTeamId : before.ownerTeamId, discoverySource: before.discoverySource, status: patch.status ?? before.status });
   const type = await typeById(ctx.tx, patch.typeId ?? before.typeId);
   const { serviceIds, attributes, ...rest } = patch;
   const set: Record<string, unknown> = { ...rest };
@@ -513,7 +530,11 @@ export async function importCis(ctx: Ctx, customerId: string, csv: Buffer): Prom
   if (!table.headers.length) throw new ValidationError('CSV file is empty');
   const idx = headerIndex(table.headers);
   if (!idx('name') && !idx('hostname')) throw new ValidationError(`CSV must contain a "name" or "hostname" column. Expected columns: ${CI_IMPORT_COLUMNS.join(', ')}`);
-  const [types, siteRows] = await Promise.all([ctx.tx.select().from(ciTypes), ctx.tx.select({ id: sites.id, code: sites.code, name: sites.name }).from(sites).where(eq(sites.customerId, customerId))]);
+  const [types, siteRows, teamRows] = await Promise.all([
+    ctx.tx.select().from(ciTypes),
+    ctx.tx.select({ id: sites.id, code: sites.code, name: sites.name }).from(sites).where(eq(sites.customerId, customerId)),
+    ctx.tx.select({ id: schema.teams.id, key: schema.teams.key, name: schema.teams.name }).from(schema.teams),
+  ]);
   const norm = (s: string) => s.toLowerCase().replace(/[\s_\-]/g, '');
   const other = types.find((t) => t.key === 'other');
   const result: ImportResult = { created: 0, updated: 0, skipped: 0, errors: [] };
@@ -542,9 +563,12 @@ export async function importCis(ctx: Ctx, customerId: string, csv: Buffer): Prom
       if (crit && !(CI_CRITICALITIES as readonly string[]).includes(crit)) throw new Error(`Invalid criticality "${crit}"`);
       const status = v('status')?.toLowerCase();
       if (status && !(CI_STATUSES as readonly string[]).includes(status)) throw new Error(`Invalid status "${status}"`);
+      const teamRaw = v('ownerTeam');
+      const ownerTeam = teamRaw ? teamRows.find((t) => norm(t.key) === norm(teamRaw) || norm(t.name) === norm(teamRaw)) : undefined;
+      if (teamRaw && !ownerTeam) throw new Error(`Unknown team "${teamRaw}"`);
       const data = {
         name, hostname, ipAddress: v('ipAddress'), macAddress: normaliseMac(v('macAddress')) ?? undefined, serialNumber: v('serialNumber'), manufacturer: v('manufacturer'), model: v('model'), osName: v('osName'), fqdn: v('fqdn')?.toLowerCase(),
-        siteId: site?.id, environment: env, criticality: crit, status, description: v('description'), typeId: type?.id,
+        siteId: site?.id, environment: env, criticality: crit, status, description: v('description'), typeId: type?.id, ownerTeamId: ownerTeam?.id,
       };
       const clean = Object.fromEntries(Object.entries(data).filter(([, val]) => val !== undefined));
       const [existing] = await ctx.tx
@@ -552,6 +576,8 @@ export async function importCis(ctx: Ctx, customerId: string, csv: Buffer): Prom
         .from(cis)
         .where(and(eq(cis.customerId, customerId), hostname ? sql`lower(${cis.hostname}) = ${hostname}` : ilike(cis.name, name)))
         .limit(1);
+      // `enforcement.ci_owner_required` holds for imported rows as for the form: a hand-made item that is not retired names its owner team.
+      await assertOwnerTeam(ctx.tx, { name: existing?.name ?? name, ownerTeamId: ownerTeam?.id ?? existing?.ownerTeamId, discoverySource: existing?.discoverySource, status: status ?? existing?.status ?? 'active' });
       if (existing) {
         await ctx.tx.update(cis).set({ ...clean, updatedAt: new Date() } as never).where(eq(cis.id, existing.id));
         const changes = diffChanges(existing as Record<string, unknown>, clean);
@@ -743,6 +769,10 @@ export async function bulkUpdateCis(ctx: Ctx, input: CiBulkInput): Promise<BulkR
       const before = await loadCi(ctx, id);
       ctx.require('cmdb:manage', before.customerId);
       const set = action === 'addTag' ? { tags: [...new Set([...(before.tags ?? []), payload.tag!])] } : patch;
+      if (action === 'ownerTeam' || action === 'status') {
+        const merged = { ...before, ...set } as { ownerTeamId?: string | null; status?: string | null };
+        await assertOwnerTeam(ctx.tx, { name: before.name, ownerTeamId: merged.ownerTeamId, discoverySource: before.discoverySource, status: merged.status });
+      }
       const [after] = await ctx.tx.update(cis).set({ ...set, updatedAt: new Date() } as never).where(eq(cis.id, id)).returning();
       const changes = diffChanges(before as Record<string, unknown>, set);
       if (Object.keys(changes).length) await ctx.audit({ entityType: 'ci', entityId: id, entityLabel: after.name, action: 'update', customerId: after.customerId, changes, metadata: { bulk: true, bulkAction: action } });

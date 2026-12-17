@@ -114,6 +114,8 @@ export interface FieldProps {
   rule?: EnforcementKey;
   children: ReactNode;
   className?: string;
+  /** `data-testid` on the wrapper, for the browser checks that read a form's marks by field. */
+  testId?: string;
 }
 
 export function Field(props: FieldProps) {
@@ -126,9 +128,9 @@ function EnforcedField({ rule, required, ...props }: FieldProps & { rule: Enforc
   return <FieldBase {...props} rule={rule} required={required ?? !enforcementIsRelaxed(rule, enf[rule])} />;
 }
 
-function FieldBase({ label, hint, error, required, rule, children, className }: FieldProps) {
+function FieldBase({ label, hint, error, required, rule, children, className, testId }: FieldProps) {
   return (
-    <div className={cn('flex flex-col gap-1.5', className)} data-rule={rule} data-required={required || undefined}>
+    <div className={cn('flex flex-col gap-1.5', className)} data-rule={rule} data-required={required || undefined} data-testid={testId}>
       {label && (
         <label className="text-[12.5px] font-medium text-secondary">
           {label}
@@ -148,8 +150,9 @@ function FieldBase({ label, hint, error, required, rule, children, className }: 
  */
 export function MissingLine({ items, className, testId = 'missing-line' }: { items: readonly string[]; className?: string; testId?: string }) {
   if (!items.length) return null;
+  // In a wrapping footer the line takes a row of its own on a phone and sits left of the buttons from `sm`.
   return (
-    <div className={cn('text-[12.5px] text-amber-700 leading-snug', className)} data-testid={testId} role="status">
+    <div className={cn('text-[12.5px] text-amber-700 leading-snug basis-full sm:basis-auto', className)} data-testid={testId} role="status">
       {missingLine(items)}
     </div>
   );
@@ -271,7 +274,7 @@ export function Dialog({ open, onClose, title, children, footer, width = 'max-w-
           </div>
         )}
         <div className="px-5 py-4 overflow-y-auto">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-default bg-surface-2/60 rounded-b-[12px]">{footer}</div>}
+        {footer && <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-default bg-surface-2/60 rounded-b-[12px]">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -298,7 +301,7 @@ export function Drawer({ open, onClose, title, children, width = 'max-w-xl', foo
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-default">{footer}</div>}
+        {footer && <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 border-t border-default">{footer}</div>}
       </div>
     </div>,
     document.body,

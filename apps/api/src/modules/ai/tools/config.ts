@@ -213,7 +213,8 @@ export const CONFIG: ReturnType<typeof define>[] = [
     run: async (ctx, input) => {
       const rows = await listSettings(ctx);
       const prefix = input.prefix?.trim();
-      const items = rows.filter((s) => settingVisible(s.key) && s.value !== '********' && (!prefix || s.key.startsWith(prefix))).slice(0, 80);
+      // The table holds about 150 rows once the enforcement registry is in it (commit 6 took it past 80 visible keys): the cap guards against runaway growth, not against the registry.
+      const items = rows.filter((s) => settingVisible(s.key) && s.value !== '********' && (!prefix || s.key.startsWith(prefix))).slice(0, 240);
       return { settings: Object.fromEntries(items.map((s) => [s.key, s.value])), link: '/admin/settings' };
     },
     summary: (input, result) => `Read ${Object.keys((result as { settings: Record<string, unknown> }).settings).length} settings${input.prefix ? ` under ${input.prefix}` : ''}`,

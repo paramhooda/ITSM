@@ -51,7 +51,7 @@ const SORT_OPTIONS = [
   { value: 'title:asc', label: 'Title A–Z' },
   { value: 'publishedAt:desc', label: 'Recently published' },
 ];
-const FILTER_KEYS = ['q', 'categoryId', 'type', 'status', 'domain', 'visibility', 'customerId', 'tag', 'updatedFrom', 'updatedTo', 'expiring', 'needsReview'];
+const FILTER_KEYS = ['q', 'categoryId', 'type', 'status', 'domain', 'visibility', 'customerId', 'tag', 'updatedFrom', 'updatedTo', 'expiring', 'needsReview', 'withoutCategory'];
 
 /** Articles module of Knowledge: the browsable list, with the article browser the portal users already know. */
 export default function KnowledgeListPage() {
@@ -83,6 +83,8 @@ export default function KnowledgeListPage() {
       updatedTo: state.updatedTo || undefined,
       expiring: state.expiring === 'true' ? 'true' : undefined,
       needsReview: state.needsReview === 'true' ? 'true' : undefined,
+      // The Overview's "Published articles without a category" door: the server's filter.
+      withoutCategory: state.withoutCategory === 'true' ? 'true' : undefined,
       sort: state.sort || undefined,
       order: state.order || undefined,
     }),
@@ -125,6 +127,7 @@ export default function KnowledgeListPage() {
   if (state.updatedFrom || state.updatedTo) applied.push({ key: 'updated', label: `Updated ${state.updatedFrom ? `from ${fmtDate(state.updatedFrom)}` : ''}${state.updatedFrom && state.updatedTo ? ' ' : ''}${state.updatedTo ? `to ${fmtDate(state.updatedTo)}` : ''}`, onRemove: () => set({ updatedFrom: undefined, updatedTo: undefined }) });
   if (state.expiring === 'true') applied.push({ key: 'expiring', label: 'Expiring soon', onRemove: () => set({ expiring: undefined }) });
   if (state.needsReview === 'true') applied.push({ key: 'needsReview', label: 'Needs review', onRemove: () => set({ needsReview: undefined }) });
+  if (state.withoutCategory === 'true') applied.push({ key: 'withoutCategory', label: 'Without a category', onRemove: () => set({ withoutCategory: undefined }) });
 
   const filters = (
     <>
@@ -162,6 +165,7 @@ export default function KnowledgeListPage() {
         <FilterDateRange from={state.updatedFrom} to={state.updatedTo} onChange={(r) => set({ updatedFrom: r.from, updatedTo: r.to })} />
         <FilterToggle label="Expiring soon" hint="Expiry date within the next 30 days" checked={state.expiring === 'true'} onChange={(v) => set({ expiring: v ? 'true' : undefined })} />
         {!isCustomer && <FilterToggle label="Needs review" hint="Published over 12 months ago and not reviewed since" checked={state.needsReview === 'true'} onChange={(v) => set({ needsReview: v ? 'true' : undefined })} />}
+        {!isCustomer && <FilterToggle label="Without a category" hint="Articles nobody can find by browsing" checked={state.withoutCategory === 'true'} onChange={(v) => set({ withoutCategory: v ? 'true' : undefined })} />}
       </FilterGroup>
     </>
   );

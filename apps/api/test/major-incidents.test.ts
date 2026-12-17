@@ -8,20 +8,26 @@ import { eq, and, inArray } from 'drizzle-orm';
 import { withSystem, closeDb, schema, type Tx } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
-import { createTicket, getTicket, resolveTicket, reopenTicket } from '../src/modules/tickets/service';
+import { createTicket, getTicket, resolveTicket, reopenTicket, closeTicket } from '../src/modules/tickets/service';
 import { timeline } from '../src/modules/tickets/activity';
 import { declareMajor, demoteMajor, getMajor, updateMajor, postMajorUpdate, addChild, listMajor, remindOverdueUpdates } from '../src/modules/tickets/major';
 import { portalBanners } from '../src/modules/portal/service';
 import { noc } from '../src/modules/dashboards/service';
-import { relaxCreationRules, relaxStateRules } from './_settings';
+import { listTickets } from '../src/modules/tickets/list';
+import { listQuerySchema } from '../src/modules/tickets/schemas';
+import { attention } from '../src/modules/config/service';
+import { relaxCreationRules, relaxStateRules, relaxConfigRules, withSetting } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
   restoreStateRules = await relaxStateRules();
 });
 
@@ -276,7 +282,72 @@ describe('demote', () => {
   });
 });
 
+describe('the major incident rules (commit 6)', () => {
+  type Refusal = Error & { details?: Record<string, unknown> };
+  const newIncident = async (title: string, extra: Record<string, unknown> = {}) => {
+    const t = await asAdmin((ctx) => createTicket(ctx, { type: 'incident', customerId: ids.customer, siteId: ids.site, title: `${title} ${S}`, description: 'For the rules', priorityId: ids.p1, assigneeId: ids.engineer, ...extra }));
+    created.push(t.id);
+    return t;
+  };
+  const reviewMissing = async () => (await asAdmin((ctx) => listTickets(ctx, listQuerySchema.parse({ statusCategory: 'resolved', type: 'incident', majorReviewMissing: 'true', pageSize: '100' })))).items.map((i) => i.id);
+
+  it('39. declaring names a commander: without one the declaration is refused and the panel cannot clear it later; a ticket flagged major at creation takes its assignee; relaxed, the assignee is defaulted', async () => {
+    await withSetting('enforcement.major_commander_required', true, async () => {
+      const t = await newIncident('Commander rule');
+      const err = (await asAdmin((ctx) => declareMajor(ctx, t.id, { reason: 'Rule' })).catch((e: unknown) => e)) as Refusal;
+      expect(err.message).toBe(`Name the incident commander of ${t.number}`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.major_commander_required', missing: ['an incident commander'], fields: ['commanderUserId'] });
+      expect((await asAdmin((ctx) => getTicket(ctx, t.id))).isMajor).toBe(false);
+      const m = await asAdmin((ctx) => declareMajor(ctx, t.id, { reason: 'Rule', commanderUserId: ids.engineer, notify: false }));
+      expect(m.record?.commanderUserId).toBe(ids.engineer);
+      // A commander named on declare is not a default: no chip.
+      expect(m.record?.commanderDefaulted).toBe(false);
+      await expect(asAdmin((ctx) => updateMajor(ctx, t.id, { commanderUserId: null }))).rejects.toThrow(/incident commander/);
+      // Flagged at creation, the record opens with the assignee in command (the form has no commander field) and says the
+      // commander is the default (`commanderDefaulted`, the record's "Commander: … (by default; confirm)" chip) until the
+      // panel confirms (the same id sent back) or changes them.
+      const flagged = await newIncident('Flagged at creation', { isMajor: true });
+      expect(flagged.isMajor).toBe(true);
+      const opened = await asAdmin((ctx) => getMajor(ctx, flagged.id));
+      expect(opened.record).toMatchObject({ commanderUserId: ids.engineer, commanderDefaulted: true });
+      expect((await asAdmin((ctx) => getTicket(ctx, flagged.id))).major).toMatchObject({ commanderUserId: ids.engineer, commanderName: expect.any(String), commanderDefaulted: true });
+      const confirmed = await asAdmin((ctx) => updateMajor(ctx, flagged.id, { commanderUserId: ids.engineer }));
+      expect(confirmed.record?.commanderDefaulted).toBe(false);
+      expect((await asAdmin((ctx) => getTicket(ctx, flagged.id))).major?.commanderDefaulted).toBe(false);
+    });
+    const relaxed = await newIncident('Relaxed commander');
+    const m = await withSetting('enforcement.major_commander_required', false, () => asAdmin((ctx) => declareMajor(ctx, relaxed.id, { reason: 'Relaxed', notify: false })));
+    expect(m.record?.commanderUserId).toBe(ids.engineer);
+    // Relaxed, the default applied too, so the record asks to confirm it the same way.
+    expect(m.record?.commanderDefaulted).toBe(true);
+  });
+
+  it('40. a major incident is closed only after its post-incident review; the held ticket is counted on Administration → Overview and listed behind its door; relaxed, it closes', async () => {
+    await withSetting('enforcement.major_review_before_close', true, async () => {
+      const t = await newIncident('Review rule');
+      await asAdmin((ctx) => declareMajor(ctx, t.id, { reason: 'Rule', commanderUserId: ids.engineer, notify: false }));
+      await asAdmin((ctx) => resolveTicket(ctx, t.id, { resolutionNotes: 'Fixed' }));
+      const err = (await asAdmin((ctx) => closeTicket(ctx, t.id, {})).catch((e: unknown) => e)) as Refusal;
+      expect(err.message).toBe(`Complete the post-incident review of ${t.number} before closing it`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.major_review_before_close', missing: ['the post-incident review'], fields: ['majorReview'] });
+      expect(await reviewMissing()).toContain(t.id);
+      const feed = await asAdmin((ctx) => attention(ctx));
+      const item = feed.items.find((i) => i.key === 'resolved_major_review_missing');
+      expect(item).toMatchObject({ tone: 'warn', to: '/tickets?statusCategory=resolved&type=incident&majorReviewMissing=true' });
+      expect(item!.count).toBeGreaterThanOrEqual(1);
+      await asAdmin((ctx) => updateMajor(ctx, t.id, { pirWhatHappened: 'The line card failed.', pirImpact: 'Site offline', pirRootCause: 'Stale failover config', status: 'review_done' }));
+      expect(await reviewMissing()).not.toContain(t.id);
+      await expect(asAdmin((ctx) => closeTicket(ctx, t.id, {}))).resolves.toBeTruthy();
+    });
+    const relaxed = await newIncident('Relaxed review');
+    await asAdmin((ctx) => declareMajor(ctx, relaxed.id, { reason: 'Relaxed', commanderUserId: ids.engineer, notify: false }));
+    await asAdmin((ctx) => resolveTicket(ctx, relaxed.id, { resolutionNotes: 'Fixed' }));
+    await expect(withSetting('enforcement.major_review_before_close', false, () => asAdmin((ctx) => closeTicket(ctx, relaxed.id, {})))).resolves.toBeTruthy();
+  });
+});
+
 afterAll(async () => {
+  await restoreConfigRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

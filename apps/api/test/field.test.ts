@@ -12,7 +12,9 @@ import { config } from '@/config';
 import { entitlementUtilization } from '@/modules/contracts/entitlements';
 import * as field from '@/modules/field/service';
 import * as pm from '@/modules/pm/service';
+import { programListQuery } from '@/modules/pm/schemas';
 import { markMissed, sendDueNotifications, generateAllOccurrences } from '@/jobs/processors/pm';
+import { withSetting } from './_settings';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 let admin: Principal;
@@ -249,3 +251,54 @@ async function generateAgain(tx: Tx, programId: string) {
   const [program] = await tx.select().from(schema.pmPrograms).where(eq(schema.pmPrograms.id, programId)).limit(1);
   return (await pm.generateOccurrences(tx, program!)).created;
 }
+
+describe('the field rules (commit 6)', () => {
+  const checklist = [{ item: 'Safety briefing', required: true }, { item: 'Earth test', required: true }, { item: 'Photos' }];
+  const started = async (title: string) => {
+    const v = await asAdmin((ctx) => field.createVisit(ctx, { customerId: ids.customer, siteId: ids.site, typeId: ids.breakdownType, title: `${title} ${suffix}`, checklist }));
+    await asAdmin((ctx) => field.startVisit(ctx, v.id));
+    return v;
+  };
+
+  it('35. a visit is not completed while a required checklist item is untouched; ok, an issue and n/a with a note count as handled, a bare n/a does not; relaxed, it completes as it is', async () => {
+    await withSetting('enforcement.visit_checklist_complete', true, async () => {
+      const v = await started('Checklist visit');
+      const err = (await asAdmin((ctx) => field.completeVisit(ctx, v.id, { workSummary: 'Looked around', workMinutes: 30, consumeEntitlement: false, checklist: [{ item: 'Safety briefing', required: true }, { item: 'Earth test', required: true, result: 'na' }, { item: 'Photos' }] })).catch((e: unknown) => e)) as Error & { details?: Record<string, unknown> };
+      expect(err.message).toBe('2 required checklist items are untouched');
+      expect(err.details).toMatchObject({ rule: 'enforcement.visit_checklist_complete', missing: ['Safety briefing', 'Earth test'], fields: ['checklist'] });
+      await expect(asAdmin((ctx) => field.completeVisit(ctx, v.id, { workSummary: 'Looked around', workMinutes: 30, consumeEntitlement: false, checklist: [{ item: 'Safety briefing', required: true, result: 'ok' }, { item: 'Earth test', required: true }, { item: 'Photos' }] }))).rejects.toThrow('1 required checklist items are untouched');
+      const done = await asAdmin((ctx) => field.completeVisit(ctx, v.id, { workSummary: 'Looked around', workMinutes: 30, consumeEntitlement: false, checklist: [{ item: 'Safety briefing', required: true, result: 'issue', notes: 'Visitor badge missing' }, { item: 'Earth test', required: true, result: 'na', notes: 'No earth point on site' }, { item: 'Photos' }] }));
+      expect(done.status).toBe('completed');
+      // After completion the checklist stays complete: un-ticking a required item or adding a bare one is refused, a note may still change.
+      await expect(asAdmin((ctx) => field.updateVisit(ctx, v.id, { checklist: [{ item: 'Safety briefing', required: true }, { item: 'Earth test', required: true, result: 'na', notes: 'No earth point on site' }, { item: 'Photos' }] }))).rejects.toThrow('1 required checklist items are untouched');
+      await expect(asAdmin((ctx) => field.updateVisit(ctx, v.id, { checklist: [...(done.checklist as object[]), { item: 'Torque check', required: true }] } as never))).rejects.toThrow('1 required checklist items are untouched');
+      const edited = await asAdmin((ctx) => field.updateVisit(ctx, v.id, { checklist: [{ item: 'Safety briefing', required: true, result: 'issue', notes: 'Visitor badge missing; reported' }, { item: 'Earth test', required: true, result: 'na', notes: 'No earth point on site' }, { item: 'Photos' }] }));
+      expect(edited.status).toBe('completed');
+    });
+    const relaxed = await started('Relaxed visit');
+    const done = await withSetting('enforcement.visit_checklist_complete', false, () => asAdmin((ctx) => field.completeVisit(ctx, relaxed.id, { workSummary: 'Looked around', workMinutes: 30, consumeEntitlement: false, checklist })));
+    expect(done.status).toBe('completed');
+  });
+
+  it('36. a programme that visits needs its site; one that works remotely may do without; relaxed, it is saved; the list filter finds the programmes without a site or a checklist', async () => {
+    const base = { customerId: ids.customer, frequency: 'monthly' as const, startDate: d(10), checklist: [{ item: 'Inspect', required: true }] };
+    let sited = '';
+    await withSetting('enforcement.pm_program_site_required', true, async () => {
+      const err = (await asAdmin((ctx) => pm.createProgram(ctx, { ...base, name: `No site ${suffix}` })).catch((e: unknown) => e)) as Error & { details?: Record<string, unknown> };
+      expect(err.message).toBe('Pick the site the maintenance visits go to');
+      expect(err.details).toMatchObject({ rule: 'enforcement.pm_program_site_required', missing: ['a site'], fields: ['siteId'] });
+      const remote = await asAdmin((ctx) => pm.createProgram(ctx, { ...base, name: `Remote PM ${suffix}`, requiresSiteVisit: false }));
+      expect(remote.siteId).toBeNull();
+      await expect(asAdmin((ctx) => pm.updateProgram(ctx, remote.id, { requiresSiteVisit: true }))).rejects.toThrow(/the site/);
+      const visited = await asAdmin((ctx) => pm.updateProgram(ctx, remote.id, { requiresSiteVisit: true, siteId: ids.site }));
+      expect(visited.siteId).toBe(ids.site);
+      await expect(asAdmin((ctx) => pm.updateProgram(ctx, remote.id, { siteId: null }))).rejects.toThrow(/the site/);
+      sited = remote.id;
+    });
+    const relaxed = await withSetting('enforcement.pm_program_site_required', false, () => asAdmin((ctx) => pm.createProgram(ctx, { ...base, name: `Relaxed PM ${suffix}`, checklist: [] })));
+    expect(relaxed.siteId).toBeNull();
+    const incomplete = await asAdmin((ctx) => pm.listPrograms(ctx, programListQuery.parse({ customerId: ids.customer, incomplete: 'true', pageSize: '100' })));
+    expect(incomplete.items.map((p) => p.id)).toContain(relaxed.id);
+    expect(incomplete.items.map((p) => p.id)).not.toContain(sited);
+  });
+});

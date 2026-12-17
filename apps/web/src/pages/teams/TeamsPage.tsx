@@ -11,6 +11,8 @@ import { DOMAIN_COLORS } from '@/lib/statusColors';
 import { useAuthStore } from '@/stores/auth';
 import { useLookups } from '@/hooks/useLookups';
 import { useListState } from '@/hooks/useListState';
+import { AttentionChip } from '@/components/record/RecordAttention';
+import { teamAttention } from '@/components/record/attention';
 import { fmtNumber, relativeTime, titleCase } from '@/lib/format';
 import { cn, dotClass } from '@/lib/utils';
 
@@ -51,6 +53,8 @@ export default function TeamsPage() {
   const navigate = useNavigate();
   const can = useAuthStore((s) => s.can);
   const me = useAuthStore((s) => s.user);
+  // The "No manager" chip (the twin of `enforcement.team_manager_required`) is for whoever can fix it: its Edit opens the admin form.
+  const canConfigure = can('admin:users');
   const { byKey, options } = useLookups();
   const { state, set } = useListState();
   const view = state.view === 'people' ? 'people' : 'teams';
@@ -166,6 +170,7 @@ export default function TeamsPage() {
                           <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{t.name}</h2>
                           <Badge color={DOMAIN_COLORS[t.teamType] ?? 'slate'}>{typeLabel(t.teamType)}</Badge>
                           {t.members.some((m) => m.id === me?.id) && <Badge color="green">your team</Badge>}
+                          {canConfigure && teamAttention(t, { editTo: `/admin/teams?edit=${t.id}` }).map((item) => <AttentionChip key={item.key} item={item} />)}
                         </div>
                         <div className="text-[12.5px] text-muted mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
                           {t.manager?.name && <span>Manager <span className="text-default">{t.manager.name}</span></span>}

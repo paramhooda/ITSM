@@ -347,7 +347,7 @@ export async function unlinkCi(ctx: Ctx, id: string) {
   return getAsset(ctx, id);
 }
 
-export async function createCiFromAsset(ctx: Ctx, id: string, typeId: string) {
+export async function createCiFromAsset(ctx: Ctx, id: string, typeId: string, opts: { ownerTeamId?: string | null } = {}) {
   const a = await loadAsset(ctx, id);
   ctx.require('assets:manage', a.customerId);
   ctx.require('cmdb:manage', a.customerId);
@@ -357,6 +357,7 @@ export async function createCiFromAsset(ctx: Ctx, id: string, typeId: string) {
     customerId: a.customerId,
     siteId: a.siteId,
     typeId,
+    ownerTeamId: opts.ownerTeamId ?? null,
     name: a.name,
     serialNumber: a.serialNumber,
     manufacturer: a.manufacturer,

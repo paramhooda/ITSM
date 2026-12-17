@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { get } from '@/api/client';
-import { Button, Checkbox, Drawer, Field, Input, Select, Textarea } from '@/components/ui';
-import { useLookups, useEngineers, useCustomersLookup } from '@/hooks/useLookups';
+import { enforcementIsRelaxed } from '@itsm/shared';
+import { Button, Checkbox, Drawer, Field, Input, MissingLine, Select, Textarea } from '@/components/ui';
+import { useLookups, useEngineers, useCustomersLookup, useEnforcement } from '@/hooks/useLookups';
 import { useSites, useContracts, errorMessage } from '@/components/cmdb/hooks';
 import { EntityPicker, type PickerItem } from '@/components/tickets/EntityPicker';
 import { itemsOf } from '@/components/tickets/api';
@@ -69,6 +70,7 @@ const fromProgram = (p: ProgramDetail): FormState => ({
  */
 export function ProgramForm({ open, onClose, program, defaultCustomerId, onSaved }: { open: boolean; onClose: () => void; program?: ProgramDetail | null; defaultCustomerId?: string; onSaved: (p: ProgramDetail) => void }) {
   const { lookups, byId } = useLookups();
+  const enf = useEnforcement();
   const engineers = useEngineers();
   const customers = useCustomersLookup();
   const [f, setF] = useState<FormState>(empty(defaultCustomerId));
@@ -113,8 +115,13 @@ export function ProgramForm({ open, onClose, program, defaultCustomerId, onSaved
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+  // A programme whose occurrences are site visits names the site they go to (`enforcement.pm_program_site_required`);
+  // remote maintenance may leave it empty. The mark follows the checkbox; the submit is held with the missing line.
+  const siteRequired = f.requiresSiteVisit && !enforcementIsRelaxed('enforcement.pm_program_site_required', enf['enforcement.pm_program_site_required']);
+  const missing = siteRequired && !f.siteId ? ['a site'] : [];
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (missing.length) return;
     if (!f.customerId || f.name.trim().length < 2 || !f.startDate) {
       toast.error('Customer, name and start date are required');
       return;
@@ -136,8 +143,9 @@ export function ProgramForm({ open, onClose, program, defaultCustomerId, onSaved
       width="max-w-2xl"
       footer={
         <>
+          <MissingLine items={missing} className="sm:mr-auto" />
           <Button variant="ghost" type="button" onClick={onClose}>Cancel</Button>
-          <Button type="submit" form="pm-program-form" loading={save.isPending}>{program ? 'Save changes' : 'Create program'}</Button>
+          <Button type="submit" form="pm-program-form" loading={save.isPending} disabled={missing.length > 0} data-testid="pm-program-submit">{program ? 'Save changes' : 'Create program'}</Button>
         </>
       }
     >
@@ -146,8 +154,8 @@ export function ProgramForm({ open, onClose, program, defaultCustomerId, onSaved
           <Field label="Customer" required>
             <Select className={sel} value={f.customerId} disabled={!!program} placeholder="Select customer…" options={customerItems.map((c) => ({ value: c.id, label: c.name }))} onChange={(e) => set({ customerId: e.target.value, siteId: '', contractId: '', entitlementId: '', cis: [], assets: [] })} />
           </Field>
-          <Field label="Site">
-            <Select className={sel} value={f.siteId} placeholder="All sites" disabled={!f.customerId} options={(sites.data ?? []).map((s) => ({ value: s.id, label: s.name }))} onChange={(e) => set({ siteId: e.target.value })} />
+          <Field label="Site" rule="enforcement.pm_program_site_required" required={siteRequired} hint={f.requiresSiteVisit ? undefined : 'Remote maintenance: no site needed'} testId="field-siteId">
+            <Select className={sel} value={f.siteId} placeholder={siteRequired ? 'Select site…' : 'All sites'} disabled={!f.customerId} options={(sites.data ?? []).map((s) => ({ value: s.id, label: s.name }))} onChange={(e) => set({ siteId: e.target.value })} />
           </Field>
           <Field label="Program name" required className="sm:col-span-2"><Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Quarterly UPS and generator maintenance" /></Field>
           <Field label="Description / scope" className="sm:col-span-2"><Textarea rows={2} value={f.description} onChange={(e) => set({ description: e.target.value })} /></Field>

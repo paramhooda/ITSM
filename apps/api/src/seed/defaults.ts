@@ -8,6 +8,7 @@ import { applyOptionUpgrades, applyCustomerLabelUpgrade, applyTicketUpgrades } f
 import { seedClassificationDefaults, applyClassificationUpgrades, seedCatalogDefaults } from './catalog';
 import { once } from './catalog/stamps';
 import { applyCatalogKeysUpgrade, applyLegacyPoliciesUpgrade, seedCalendarsByKey, seedSlaPoliciesByKey, seedApprovalWorkflowsByKey, CUSTOMER_APPROVAL_DESCRIPTION } from './catalog/sla';
+import { WORKPLACE_ITEM_KEYS } from './catalog/legacy';
 import { logger } from '@/core/logger';
 import { ENFORCEMENT_SHIPPED_THROUGH, shippedEnforcementRules } from '@itsm/shared';
 
@@ -41,6 +42,8 @@ export async function seedDefaults(tx: Tx) {
   await seedApprovalWorkflows(tx);
   await seedChangeConfig(tx);
   await seedCatalogItems(tx);
+  // The nine workplace items of an installation seeded before they carried a team get the Service Desk once (stamped).
+  await applyCatalogItemsTeamUpgrade(tx);
   // Rows from the masters that need workflows, policies, classes and teams (request items, change templates, routing rules).
   await seedCatalogDefaults(tx);
   await seedSystemSettings(tx);
@@ -300,6 +303,28 @@ export async function seedChangeConfig(tx: Tx) {
   }
 }
 
+/** The stamp of the nine workplace items' team backfill: an upgraded installation sets the Service Desk where the team is still empty, once. */
+export const CATALOG_ITEMS_TEAM_STAMP = 'catalog_items_team_v1';
+
+/**
+ * The nine platform workplace items shipped without a fulfilment team before commit 6; an active item needs one
+ * (`enforcement.catalog_item_team_required`), so a `SEED_DEMO_DATA=false` installation would read nine under
+ * `catalog_items_without_team` and the first edit of a workplace item would be refused. Sets the Service Desk on the
+ * nine where the team is still null, once (stamped); an administrator's own team on any of them survives.
+ */
+export async function applyCatalogItemsTeamUpgrade(tx: Tx) {
+  return once(tx, CATALOG_ITEMS_TEAM_STAMP, async () => {
+    const [desk] = await tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1);
+    if (!desk) return { updated: 0, reason: 'no service_desk team' };
+    const rows = await tx
+      .update(schema.catalogItems)
+      .set({ teamId: desk.id, updatedAt: new Date() })
+      .where(and(inArray(schema.catalogItems.key, WORKPLACE_ITEM_KEYS), sql`${schema.catalogItems.teamId} is null`))
+      .returning({ key: schema.catalogItems.key });
+    return { updated: rows.length, keys: rows.map((r) => r.key) };
+  });
+}
+
 async function seedCatalogItems(tx: Tx) {
   const [existing] = await tx.select({ id: schema.catalogItems.id }).from(schema.catalogItems).limit(1);
   if (existing) return;
@@ -309,6 +334,9 @@ async function seedCatalogItems(tx: Tx) {
   if (!workplace) throw new Error('default seed: the platform sub end_user_computing__workplace is not seeded');
   const p3 = await optionId(tx, 'ticket_priority', 'p3');
   const p4 = await optionId(tx, 'ticket_priority', 'p4');
+  // Every workplace request is fulfilled by the Service Desk until an administrator routes it elsewhere (an active item needs a team).
+  const [desk] = await tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1);
+  const teamId = desk?.id ?? null;
   const items = [
     { key: 'access_request', name: 'Access Request', description: 'Request access to a system, share or application.', icon: 'key', ticketCategoryId: workplace, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'system', label: 'System / Application', type: 'text', required: true }, { key: 'accessLevel', label: 'Access level', type: 'select', required: true, options: ['read', 'write', 'admin'] }, { key: 'justification', label: 'Business justification', type: 'textarea', required: true }] },
     { key: 'new_user', name: 'New User Onboarding', description: 'Create accounts and provision a device for a new joiner.', icon: 'user-plus', ticketCategoryId: workplace, defaultPriorityId: p3, approvalWorkflowId: customerApproval?.id, formSchema: [{ key: 'fullName', label: 'Full name', type: 'text', required: true }, { key: 'department', label: 'Department', type: 'text', required: true }, { key: 'startDate', label: 'Start date', type: 'date', required: true }, { key: 'needsLaptop', label: 'Laptop required', type: 'boolean' }] },
@@ -323,7 +351,7 @@ async function seedCatalogItems(tx: Tx) {
   let order = 0;
   for (const it of items) {
     order += 10;
-    await tx.insert(schema.catalogItems).values({ ...it, sortOrder: order }).onConflictDoNothing();
+    await tx.insert(schema.catalogItems).values({ ...it, teamId, sortOrder: order }).onConflictDoNothing();
   }
 }
 

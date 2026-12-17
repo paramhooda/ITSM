@@ -285,7 +285,7 @@ describe('nextAction: the change lifecycle', () => {
 
 describe('nextAction: a major incident', () => {
   it('the banner is the command strip: next update due, Post update, Resolve beside it; the major chip has no tab link in the banner', () => {
-    const a = nextAction(ticket({ isMajor: true, assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' }, major: { status: 'active', declaredAt: hoursAgo(3), resolvedAt: null, lastUpdateAt: hoursAgo(0.5), nextUpdateDueAt: hoursAgo(-0.2), updateIntervalMinutes: 30, commanderUserId: ME.id, commsLeadUserId: null, bridgeUrl: null, portalBanner: true, pirCompletedAt: null } }), ME, SETTINGS, NOW, { 'post-update': () => {} });
+    const a = nextAction(ticket({ isMajor: true, assigneeId: ME.id, assignee: { id: ME.id, name: 'Me' }, major: { status: 'active', declaredAt: hoursAgo(3), resolvedAt: null, lastUpdateAt: hoursAgo(0.5), nextUpdateDueAt: hoursAgo(-0.2), updateIntervalMinutes: 30, commanderUserId: ME.id, commsLeadUserId: null, bridgeUrl: null, portalBanner: true, pirCompletedAt: null, commanderName: null, commanderDefaulted: false } }), ME, SETTINGS, NOW, { 'post-update': () => {} });
     expect(a.state).toBe('major');
     expect(a.tone).toBe('bad');
     expect(a.headline).toBe('Major incident · next update due in 12m.');
@@ -295,7 +295,7 @@ describe('nextAction: a major incident', () => {
     expect(chip?.action?.label).toBe('Incident command');
   });
   it('an overdue update says by how much', () => {
-    const a = nextAction(ticket({ isMajor: true, major: { status: 'active', declaredAt: hoursAgo(3), resolvedAt: null, lastUpdateAt: hoursAgo(1), nextUpdateDueAt: hoursAgo(0.25), updateIntervalMinutes: 30, commanderUserId: null, commsLeadUserId: null, bridgeUrl: null, portalBanner: true, pirCompletedAt: null } }), ME, SETTINGS, NOW);
+    const a = nextAction(ticket({ isMajor: true, major: { status: 'active', declaredAt: hoursAgo(3), resolvedAt: null, lastUpdateAt: hoursAgo(1), nextUpdateDueAt: hoursAgo(0.25), updateIntervalMinutes: 30, commanderUserId: null, commsLeadUserId: null, bridgeUrl: null, portalBanner: true, pirCompletedAt: null, commanderName: null, commanderDefaulted: false } }), ME, SETTINGS, NOW);
     expect(a.headline).toBe('Major incident · stakeholder update overdue by 15m.');
   });
 });
@@ -381,9 +381,9 @@ describe('stateRequirements: the mandatory fields per state', () => {
   const openTask = { id: 'k1', title: 'Swap the disk', description: null, status: 'open' as const, assigneeId: null, teamId: null, dueAt: null, completedAt: null, sortOrder: 0 };
   const doneTask = { ...openTask, id: 'k2', status: 'done' as const };
 
-  it('the web names the seventeen rules of the shared table, in its order (the marks test reads this list)', () => {
+  it('the web names the eighteen rules of the shared table, in its order (the marks test reads this list)', () => {
     expect([...STATE_RULES]).toEqual(SHARED_STATE_RULES.map((r) => r.key));
-    expect(STATE_RULES).toHaveLength(17);
+    expect(STATE_RULES).toHaveLength(18);
     expect(SETTINGS.enforcement['enforcement.team_before_work']).toBe(true);
     expect(SETTINGS.enforcement['enforcement.change_cab_before_implementing']).toBe('high_risk');
   });
@@ -646,6 +646,27 @@ describe('stateRequirements: the mandatory fields per state', () => {
     expect(a.primary).toMatchObject({ key: 'close', disabled: true, reason: 'Missing: 1 open task' });
     expect(a.remedies.map((r) => r.key)).toEqual(['open-tasks']);
     expect(nextAction(resolved(), ME, SETTINGS, NOW).primary?.disabled).toBeUndefined();
+  });
+
+  // ---- a major incident's close (40): the post-incident review
+  it('closing a resolved major incident needs the post-incident review; the banner holds Close with the reason and offers Incident command; review_done, a demoted record, an ordinary incident and the relaxed rule pass', () => {
+    const summary = (over: Partial<NonNullable<TicketDetail['major']>> = {}): NonNullable<TicketDetail['major']> => ({ status: 'resolved', declaredAt: hoursAgo(9), resolvedAt: hoursAgo(7), lastUpdateAt: hoursAgo(7), nextUpdateDueAt: null, updateIntervalMinutes: 30, commanderUserId: ME.id, commanderName: 'Me', commanderDefaulted: false, commsLeadUserId: null, bridgeUrl: null, portalBanner: false, pirCompletedAt: null, ...over });
+    const major = (over: Partial<NonNullable<TicketDetail['major']>> = {}) => resolved({ isMajor: true, major: summary(over) });
+    const closing = (t: TicketDetail, settings = SETTINGS) => stateRequirements(t, status('closed'), settings);
+    expect(closing(major()).map((r) => [r.rule, r.blocking])).toEqual([['enforcement.close_code_required', false], ['enforcement.major_review_before_close', true]]);
+    expect(blockerLine(closing(major()))).toBe('Missing: the post-incident review');
+    expect(blockerLine(closing(major({ status: 'review_done', pirCompletedAt: hoursAgo(1) })))).toBeNull();
+    expect(blockerLine(closing(resolved()))).toBeNull();
+    expect(blockerLine(closing(major(), relaxed({ 'enforcement.major_review_before_close': false })))).toBeNull();
+    // The banner: Close held with the reason, the one remedy opening the Incident command section.
+    const a = nextAction(major(), ME, SETTINGS, NOW, { 'open-major': () => {} });
+    expect(a.primary).toMatchObject({ key: 'close', disabled: true, reason: 'Missing: the post-incident review' });
+    expect(a.remedies.map((r) => [r.key, r.label])).toEqual([['open-major', 'Incident command']]);
+    expect(nextAction(major({ status: 'review_done', pirCompletedAt: hoursAgo(1) }), ME, SETTINGS, NOW).primary?.disabled).toBeUndefined();
+    // Created with the major flag, the incident carries the commander-by-default chip with Confirm until the panel confirms or changes them.
+    const chips = nextAction(ticket({ isMajor: true, major: summary({ status: 'active', resolvedAt: null, nextUpdateDueAt: hoursAgo(-0.5), commanderDefaulted: true }) }), ME, SETTINGS, NOW, { 'confirm-commander': () => {} }).chips;
+    expect(chips.find((c) => c.key === 'commander-default')).toMatchObject({ tone: 'info', text: 'Commander: Me (by default; confirm)', action: { label: 'Confirm' } });
+    expect(nextAction(ticket({ isMajor: true, major: summary({ status: 'active', resolvedAt: null, commanderDefaulted: false }) }), ME, SETTINGS, NOW).chips.some((c) => c.key === 'commander-default')).toBe(false);
   });
 
   // ---- the exempt viewer

@@ -57,6 +57,8 @@ export default function ServicesPage() {
       { key: 'domain', label: 'Domain', options: DOMAINS.map((d) => ({ value: d, label: DOMAIN_LABEL[d] ?? d })), predicate: (s, v) => s.domain === v },
       { key: 'line', label: 'Service line', options: lines, predicate: (s, v) => s.categoryId === v },
     ],
+    // The Overview's "Services without a team" door lands here with this on.
+    flags: [{ key: 'withoutTeam', label: 'Without a default team', predicate: (s) => !s.defaultTeamId }],
     active: (s) => s.isActive,
     noun: ['service', 'services'],
     searchPlaceholder: 'Search services',

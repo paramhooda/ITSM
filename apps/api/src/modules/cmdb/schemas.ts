@@ -27,6 +27,8 @@ export const ciListQuery = paginationSchema.extend({
   discovered: bool,
   /** No relationship in either direction (true) / at least one (false). */
   withoutRelationships: bool,
+  /** status <> 'retired' (true) / retired (false): the owner rule and the Overview counters leave retired items out. */
+  live: bool,
   /** owner_team_id null (true) / set (false). */
   unowned: bool,
   sort: z.enum(['name', 'hostname', 'ipAddress', 'typeName', 'updatedAt', 'lastSeenAt', 'createdAt', 'customer', 'criticality']).optional(),
@@ -104,4 +106,4 @@ export type InterfaceInput = z.infer<typeof interfaceItem>;
 export const graphQuery = z.object({ depth: z.coerce.number().int().min(1).max(3).default(2), limit: z.coerce.number().int().min(10).max(150).default(150) });
 export const summaryQuery = z.object({ customerId: z.string().uuid().optional() });
 
-export const CI_IMPORT_COLUMNS = ['name', 'type', 'hostname', 'ipAddress', 'macAddress', 'serialNumber', 'manufacturer', 'model', 'osName', 'site', 'environment', 'criticality', 'status', 'description'] as const;
+export const CI_IMPORT_COLUMNS = ['name', 'type', 'hostname', 'ipAddress', 'macAddress', 'serialNumber', 'manufacturer', 'model', 'osName', 'site', 'environment', 'criticality', 'status', 'ownerTeam', 'description'] as const;

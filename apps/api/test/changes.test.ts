@@ -20,7 +20,7 @@ import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, type Principal } from '../src/core/principal';
 import { createTicket, getTicket, updateChangeDetails, changeStatus } from '../src/modules/tickets/service';
 import { assignmentPreview } from '../src/modules/tickets/assignment';
-import { withSetting, relaxCreationRules, relaxChangeRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxChangeRules, relaxConfigRules } from './_settings';
 import { requestApproval, listForTicket } from '../src/modules/tickets/approvals';
 import { listTickets } from '../src/modules/tickets/list';
 import { listQuerySchema } from '../src/modules/tickets/schemas';
@@ -39,8 +39,11 @@ import { findConflicts, overlaps, windowOf, type OtherChange, type Blackout } fr
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The change, problem and approval rules (commit 5) as well, and the two change settings that flipped with them (the risk gate on approval, the blackout block): the fixtures build bare changes with windows days ahead; the cases below turn each gate on where they test it.
 let restoreChangeRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
   restoreChangeRules = await relaxChangeRules();
 });
 
@@ -1078,6 +1081,7 @@ describe('the change rules (Administration → Settings → Enforcement, commit 
 });
 
 afterAll(async () => {
+  await restoreConfigRules();
   await restoreChangeRules();
   await restoreCreationRules();
 });

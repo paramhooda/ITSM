@@ -10,6 +10,7 @@ import * as changes from '@/modules/changes/service';
 import { demoRiskAnswers } from './changes';
 import { applyEscalationRules } from '@/modules/tickets/escalation';
 import { reloadTicket, systemCtx } from '@/modules/tickets/common';
+import { updateMajor } from '@/modules/tickets/major';
 import type { CreateTicketInput } from '@/modules/tickets/schemas';
 import { addWorkingMinutes, CALENDAR_24X7, type CalendarDef } from '@/lib/calendar';
 import { calendarOf } from '@/modules/sla/engine';
@@ -246,13 +247,17 @@ function buildPlans(state: DemoState): Plan[] {
       const t = rng.weighted(weighted);
       const cls = state.refs.classification(t.path);
       const site = pickSite(rng, cust, t.domain === 'amc' && amc?.siteKeys.length ? amc.siteKeys : null);
-      const ci = pickCi(rng, cust, site, t.ciTypes);
-      const effectiveSite = ci?.siteKey ? cust.sites.find((s) => s.key === ci.siteKey)! : site;
+      let ci = pickCi(rng, cust, site, t.ciTypes);
       const sourceKey = rng.weighted(t.sources.map(([k, w]): [string, number] => [k, w]));
       const req = requesterOf(sourceKey);
       let urgency = t.urgency;
       if (rng.chance(0.2)) urgency = LEVELS[Math.max(0, Math.min(2, LEVELS.indexOf(t.urgency) + (rng.chance(0.5) ? 1 : -1)))] as typeof urgency;
       const priorityKey = PRIORITY_OF[`${t.impact}:${urgency}`]!;
+      // A P1 or P2 incident is resolved through the status core, which holds it to `enforcement.ci_before_resolve`: a
+      // template without CI types (phishing, a user report) still names an affected item on the customer's register, chosen
+      // off the random stream so the dataset stays the same whichever day it is seeded on.
+      if (!ci && (priorityKey === 'p1' || priorityKey === 'p2') && cust.cis.length) ci = cust.cis[i % cust.cis.length]!;
+      const effectiveSite = ci?.siteKey ? cust.sites.find((s) => s.key === ci.siteKey)! : site;
       const open = rng.chance(0.1);
       const anyHour = sourceKey === 'monitoring' || sourceKey === 'siem' || priorityKey === 'p1';
       const createdAt = sampleCreatedAt(rng, now, open, anyHour, worksWeekends);
@@ -705,7 +710,20 @@ async function runIncident(state: DemoState, tx: Tx, plan: Plan): Promise<Ticket
     await resolveTicket(resolveCtx(), ticket.id, { resolutionCodeId: refs.option('resolution_code', t.resolutionCode), resolutionNotes: t.resolution(plan.vars), comment: plan.vars.rng.chance(0.5) ? `${plan.vars.user.split(' ')[0]}, this has been resolved - please let us know within 5 days if the issue persists, otherwise the ticket will close automatically.` : null });
     r.actorAudit(assignee, 'ticket.resolve', times.resolvedAt);
   }
+  // 40. A major incident closes after its post-incident review (`enforcement.major_review_before_close`): the NOC manager
+  // completes it between the resolution and the close, so a closed major incident in the demo always carries one.
+  const reviewMajor = async (resolvedAt: Date, closedAt: Date) => {
+    if (!ticket.isMajor) return;
+    r.mark(new Date(resolvedAt.getTime() + Math.floor((closedAt.getTime() - resolvedAt.getTime()) / 2)));
+    await updateMajor(r.ctx('rajesh'), ticket.id, {
+      status: 'review_done',
+      pirWhatHappened: `${t.title(plan.vars)}. ${t.resolution(plan.vars)}`,
+      pirImpact: `Service affected at ${plan.vars.site} for ${plan.cust.name} until the restoration; stakeholders updated from the bridge.`,
+      pirRootCause: t.workNotes[0]?.(plan.vars) ?? 'Root cause recorded on the problem record.',
+    });
+  };
   if (times.closedAt && assignee) {
+    if (times.resolvedAt) await reviewMajor(times.resolvedAt, times.closedAt);
     r.mark(times.closedAt);
     if (times.closedBySystem) await closeTicket(r.system(), ticket.id, { closureCodeId: refs.option('closure_code', 'resolved_auto') });
     else await closeTicket(resolveCtx(), ticket.id, { closureCodeId: refs.option('closure_code', 'resolved_confirmed'), comment: 'Closure confirmed with the requester.' });
@@ -723,6 +741,7 @@ async function runIncident(state: DemoState, tx: Tx, plan: Plan): Promise<Ticket
       await resolveTicket(resolveCtx(), ticket.id, { resolutionCodeId: refs.option('resolution_code', 'fixed'), resolutionNotes: `Reoccurrence fixed permanently. ${t.resolution(plan.vars)}` });
       r.actorAudit(assignee, 'ticket.resolve', times.resolved2At);
       if (times.closed2At) {
+        await reviewMajor(times.resolved2At, times.closed2At);
         r.mark(times.closed2At);
         await closeTicket(r.system(), ticket.id, { closureCodeId: refs.option('closure_code', 'resolved_auto') });
       }

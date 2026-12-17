@@ -13,7 +13,7 @@ import { nextTicketNumber } from './numbers';
 import { ticketPathLabels } from './classification';
 import { classifyScope, contractForTicket } from './scope';
 import { evaluateAssignment } from './assignment';
-import { declareCore } from './major';
+import { declareCore, commanderDefaulted, userNames } from './major';
 import { notifyTicketEvent } from './notify';
 import { escalateManually, escalationHistory } from './escalation';
 import { decorateApprovals, startApproval } from './approvals';
@@ -304,6 +304,9 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       workaround: input.problem?.workaround ?? null,
       permanentFix: input.problem?.permanentFix ?? null,
       fixChangeId: null,
+      // Created flagged: the review-before-close row reads the flag (a ticket created straight into Closed as major has no review).
+      isMajor: !customer && type === 'incident' && !!input.isMajor && ctx.can('tickets:major', customerId),
+      majorReviewDone: false,
     };
     refuseRules(stateMissing(enforcement, view, { fromCategory: null, toCategory: status.statusCategory as StatusCategory | null, toKey: status.key }), { number: creationWhat(type) });
   }
@@ -390,7 +393,9 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     await addActivity(ctx, ticket, { type: 'assignment', summary: `Assigned to ${[team?.name, user?.name].filter(Boolean).join(' / ')}${assignmentSource ? ` by ${assignmentSource}` : ''}`, data: { teamId, assigneeId, automatic: !!assignmentSource, ...(routedBy ?? {}) }, customerVisible: true });
   }
   await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: number, action: 'ticket.create', customerId, metadata: { type, title: ticket.title, scope: scope.status, catalogItemId: catalog?.id ?? null } });
-  if (ticket.isMajor) await declareCore(ctx, ticket, { reason: 'Flagged as major at creation', notify: false });
+  // Flagged at creation: the assignee, else the creator, stands in as commander (the record asks to confirm or change them);
+  // the panel's declare needs a named commander (`enforcement.major_commander_required`).
+  if (ticket.isMajor) await declareCore(ctx, ticket, { reason: 'Flagged as major at creation', notify: false, defaultCommander: true });
 
   let current = ticket;
   await applySlas(ctx.tx, current, actorOf(ctx), { reason: 'created' });
@@ -518,7 +523,8 @@ export async function getTicket(ctx: Ctx, id: string) {
     // The satisfaction survey of the ticket (staff learn why none was sent; customers see their own answer or the prompt).
     survey: await ticketSurveyEmbed(ctx, t),
     change: change ? { ...change, risk: toLabel(riskOpt), ...(customer ? {} : await enrichChange(ctx, t, change, statuses.find((s) => s.id === t.statusId)?.statusCategory ?? 'open')) } : null,
-    major: majorRow ? { status: majorRow.status, declaredAt: majorRow.declaredAt, resolvedAt: majorRow.resolvedAt, lastUpdateAt: majorRow.lastUpdateAt, nextUpdateDueAt: majorRow.nextUpdateDueAt, updateIntervalMinutes: majorRow.updateIntervalMinutes, commanderUserId: majorRow.commanderUserId, commsLeadUserId: majorRow.commsLeadUserId, bridgeUrl: majorRow.bridgeUrl, portalBanner: majorRow.portalBanner, pirCompletedAt: majorRow.pirCompletedAt } : null,
+    // The commander's name and whether they are still the creation-time default (the record's chip asks to confirm them).
+    major: majorRow ? { status: majorRow.status, declaredAt: majorRow.declaredAt, resolvedAt: majorRow.resolvedAt, lastUpdateAt: majorRow.lastUpdateAt, nextUpdateDueAt: majorRow.nextUpdateDueAt, updateIntervalMinutes: majorRow.updateIntervalMinutes, commanderUserId: majorRow.commanderUserId, commsLeadUserId: majorRow.commsLeadUserId, bridgeUrl: majorRow.bridgeUrl, portalBanner: majorRow.portalBanner, pirCompletedAt: majorRow.pirCompletedAt, commanderName: majorRow.commanderUserId ? ((await userNames(ctx.tx, [majorRow.commanderUserId])).get(majorRow.commanderUserId) ?? null) : null, commanderDefaulted: majorRow.status !== 'demoted' && !!majorRow.commanderUserId && (await commanderDefaulted(ctx.tx, t.id)) } : null,
     escalations,
     ...(customer ? {} : { pageCount: pageRow?.n ?? 0, customerHasRegister: !!hasRegister }),
     statuses: statuses.map((s) => toLabel(s)),

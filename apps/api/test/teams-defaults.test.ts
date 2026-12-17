@@ -13,6 +13,8 @@ import { seedDefaults, seedTeams, TEAM_SHIFT_SEEDS, TEAM_SHIFTS_STAMP } from '..
 import { TEAM_SEEDS } from '../src/seed/options';
 import { hasStamp } from '../src/seed/catalog/stamps';
 import * as iam from '../src/modules/iam/service';
+import { withSetting } from './_settings';
+import { configurationCounts } from '../src/modules/config/service';
 import { ASSIGNMENT_RULE_SPECS, TEAMS_MAP } from '../src/seed/catalog/routing';
 import { TEAM_DEFAULTS, ASSIGNMENT_GROUPS, ASSIGNMENT_RULES } from '../scripts/catalog/teams-doc.mjs';
 
@@ -177,5 +179,27 @@ describe('the thirteen teams', () => {
     const [own] = await withSystem((tx) => tx.insert(schema.teams).values({ key: `teams_own_${S}`, name: `Own team ${S}`, teamType: 'general' }).returning());
     expect(await asAdmin((ctx) => iam.deleteTeam(ctx, own!.id))).toEqual({ deactivated: false, reasons: [] });
     expect(await withSystem((tx) => tx.select().from(schema.teams).where(and(eq(schema.teams.id, own!.id))))).toEqual([]);
+  });
+
+  it('seeds no manager: the manager rule (commit 6) leaves a seeded team alone until its manager is edited, Administration → Overview counts it meanwhile, and naming one settles it', async () => {
+    expect(TEAM_SEEDS.every((t) => !('managerUserId' in t))).toBe(true);
+    const storage = (await teamRows()).find((r) => r.key === 'storage')!;
+    await withSetting('enforcement.team_manager_required', true, async () => {
+      try {
+        await withSystem((tx) => tx.update(schema.teams).set({ managerUserId: null }).where(eq(schema.teams.id, storage.id)));
+        await withSystem((tx) => seedTeams(tx)); // the seed invents nobody
+        expect((await teamRows()).find((r) => r.key === 'storage')!.managerUserId).toBeNull();
+        const renamed = await asAdmin((ctx) => iam.updateTeam(ctx, storage.id, { name: `${storage.name} (edited ${S})` }));
+        expect(renamed.managerUserId).toBeNull();
+        await expect(asAdmin((ctx) => iam.updateTeam(ctx, storage.id, { managerUserId: null }))).rejects.toThrow(`Name the manager of ${storage.name} (edited ${S})`);
+        expect((await asAdmin((ctx) => iam.listTeams(ctx, { withoutManager: true }))).map((t) => t.id)).toContain(storage.id);
+        expect((await asAdmin((ctx) => configurationCounts(ctx))).teamsWithoutManager).toBeGreaterThanOrEqual(1);
+        const named = await asAdmin((ctx) => iam.updateTeam(ctx, storage.id, { managerUserId: admin.id }));
+        expect(named.managerUserId).toBe(admin.id);
+        expect((await asAdmin((ctx) => iam.listTeams(ctx, { withoutManager: true }))).map((t) => t.id)).not.toContain(storage.id);
+      } finally {
+        await withSystem((tx) => tx.update(schema.teams).set({ name: storage.name, managerUserId: storage.managerUserId }).where(eq(schema.teams.id, storage.id)));
+      }
+    });
   });
 });

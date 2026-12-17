@@ -75,7 +75,9 @@ export function useServiceFields(): FieldSpec<Values>[] {
     { key: 'categoryId', label: 'Service line', type: 'select', hint: 'Main header in the catalog', options: options('service_category').map((c) => ({ value: c.id, label: c.label })) },
     { key: 'subcategoryId', label: 'Offering group', type: 'select', hint: 'Sub-section under the service line', disabled: (v) => !v.categoryId, options: (v) => (v.categoryId ? options('service_subcategory', { parentId: v.categoryId as string }).map((c) => ({ value: c.id, label: c.label })) : []) },
     { key: 'statusId', label: 'Status', type: 'select', options: options('service_status').map((c) => ({ value: c.id, label: c.label })) },
-    { key: 'defaultTeamId', label: 'Default team', type: 'select', options: (lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
+    // The team a ticket raised against the service is routed to; required on an active service (`enforcement.service_team_required`),
+    // optional on one being retired, which the Overview counts instead.
+    { key: 'defaultTeamId', label: 'Default team', type: 'select', rule: 'enforcement.service_team_required', ruleApplies: (v) => v.isActive !== false, missingLabel: 'a default team', options: (lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
     { key: 'defaultSlaPolicyId', label: 'Default SLA policy', type: 'select', placeholder: 'Platform default', options: (lookups?.slaPolicies ?? []).map((p) => ({ value: p.id, label: p.name })) },
     { key: 'defaultTicketCategoryId', label: 'Default ticket category', type: 'custom', span: 2, hint: 'Service area › category pre-filled on tickets raised against this service', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} levels="category" disabled={disabled} placeholder="None" /> },
     { key: 'ownerUserId', label: 'Owner', type: 'select', options: (engineers.data ?? []).map((u) => ({ value: u.id, label: u.name })) },

@@ -387,6 +387,13 @@ export interface MajorSummary {
   nextUpdateDueAt: string | null;
   updateIntervalMinutes: number;
   commanderUserId: string | null;
+  commanderName: string | null;
+  /**
+   * The commander is the assignee the API put in command when the incident was created with the major flag (the form
+   * has no commander field) and nobody has confirmed or changed them since: the record's "Commander: … (by default;
+   * confirm)" chip. False once the panel sends the same id back (Confirm) or names someone else.
+   */
+  commanderDefaulted: boolean;
   commsLeadUserId: string | null;
   bridgeUrl: string | null;
   portalBanner: boolean;

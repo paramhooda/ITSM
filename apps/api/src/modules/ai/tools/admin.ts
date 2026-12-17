@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getTableColumns } from 'drizzle-orm';
 import { PENDING_REASON_MODES, REJECTED_CHANGE_MODES, REJECTION_NOTE_MODES, TICKET_TYPES, TRANSITION_PROFILE_KEYS, enforcementValueError, isEnforcementKey } from '@itsm/shared';
-import { validateEnforcementSetting } from '@/modules/config/enforcement';
+import { validateEnforcementSetting, validateOpenListSetting } from '@/modules/config/enforcement';
 import type { Ctx } from '@/core/context';
 import { ValidationError, NotFoundError } from '@/core/errors';
 import { listOptions, createOption, updateOption, listConfig, createConfig, updateConfig, updateSettings, getSetting, CONFIG_TABLES } from '@/modules/config/service';
@@ -170,6 +170,7 @@ export const ADMIN: ReturnType<typeof define>[] = [
     preview: async (ctx, input) => {
       assertWritableSetting(input.key);
       validateSetting(input.key, input.value);
+      await validateOpenListSetting(ctx.tx, input.key, input.value);
       const current = await getSetting<unknown>(ctx, input.key, undefined);
       return `Change setting ${input.key} from ${fmt(current)} to ${fmt(input.value)}`;
     },

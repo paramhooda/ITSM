@@ -24,13 +24,16 @@ import { portalBanners } from '../src/modules/portal/service';
 import { ALL_TOOLS } from '../src/modules/ai/tools';
 import * as ai from '../src/modules/ai/service';
 import type { ChatResponse } from '../src/lib/ai';
-import { relaxCreationRules } from './_settings';
+import { relaxCreationRules, relaxConfigRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
 });
 
 
@@ -278,4 +281,7 @@ describe('Grady', () => {
   });
 });
 
-afterAll(() => restoreCreationRules());
+afterAll(async () => {
+  await restoreConfigRules();
+  await restoreCreationRules();
+});

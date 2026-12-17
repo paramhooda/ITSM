@@ -193,13 +193,21 @@ describe('skills, one scripted conversation each', () => {
   });
 
   it('incident: the picture first, then a declaration proposed with its preview', async () => {
-    const fake = new Scripted().script(tool('major_incidents', {}), tool('declare_major', { ticket: numbers.a1, reason: 'Site down', updateIntervalMinutes: 30 }), say('I will declare it. Shall I proceed?'));
+    // 39. Without a commander the preview refuses in the rule's words, before anything is put up for confirmation.
+    const bare = new Scripted().script(tool('declare_major', { ticket: numbers.a1, reason: 'Site down' }), say('I need a commander.'));
+    ai.setProviderForTests(bare);
+    const refused = await asAdmin((ctx) => ai.chat(ctx, { message: `declare ${numbers.a1} a major incident`, skill: 'incident' }));
+    expect(refused.pendingAction).toBeFalsy();
+    expect(refused.message.toolCalls[0]).toMatchObject({ name: 'declare_major', ok: false });
+    expect(JSON.stringify(refused.message.toolCalls[0])).toContain(`Name the incident commander of ${numbers.a1}`);
+    const fake = new Scripted().script(tool('major_incidents', {}), tool('declare_major', { ticket: numbers.a1, reason: 'Site down', commander: 'admin@msp.local', updateIntervalMinutes: 30 }), say('I will declare it. Shall I proceed?'));
     ai.setProviderForTests(fake);
     const res = await asAdmin((ctx) => ai.chat(ctx, { message: `declare ${numbers.a1} a major incident`, skill: 'incident' }));
     expect(res.message.toolCalls.map((t) => t.name)).toEqual(['major_incidents', 'declare_major']);
     expect(res.pendingAction?.tool).toBe('declare_major');
     expect(res.pendingAction?.preview).toContain(numbers.a1);
     expect(res.pendingAction?.preview).toMatch(/major incident/);
+    expect(res.pendingAction?.preview).toMatch(/as commander/);
     expect(fake.seen[0]!.system).toContain('### Major incidents');
     await asAdmin((ctx) => ai.chat(ctx, { conversationId: res.conversationId, confirm: { actionId: res.pendingAction!.id, decision: 'cancel' } }));
   });

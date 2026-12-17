@@ -18,12 +18,19 @@ import { evaluateScope, selectContractForTicket } from '@/modules/contracts/scop
 import { periodWindow } from '@/modules/contracts/entitlements';
 import { addDays, todayStr } from '@/modules/contracts/common';
 import { runContractsDaily } from '@/jobs/processors/contracts';
+import { relaxConfigRules } from './_settings';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 let admin: Principal;
 const ids = { customer: '', customer2: '', site1: '', site2: '', serviceA: '', serviceB: '', contract: '', inScopeItem: '', outScopeItem: '', categoryX: '', quarterly: '', slaPolicy: '' };
 const as = <T>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test', source: 'api' }, fn);
 const today = todayStr();
+
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreConfigRules = await relaxConfigRules();
+});
 
 describe('contracts, scope and entitlements', () => {
   beforeAll(async () => {
@@ -74,6 +81,8 @@ describe('contracts, scope and entitlements', () => {
       if (ids.customer || ids.customer2) await tx.delete(schema.customers).where(inArray(schema.customers.id, [ids.customer, ids.customer2].filter(Boolean)));
       if (ids.serviceA || ids.serviceB) await tx.delete(schema.services).where(inArray(schema.services.id, [ids.serviceA, ids.serviceB].filter(Boolean)));
     });
+    // The restore runs here, inside the describe that owns the pool: a top-level afterAll would run after this closeDb.
+    await restoreConfigRules();
     await closeDb();
   });
 

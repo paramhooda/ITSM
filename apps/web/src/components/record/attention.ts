@@ -50,6 +50,8 @@ export interface TicketAttentionActions {
   onDeclareMajor?: () => void;
   /** Focuses the major incident panel's update composer; omit when the viewer cannot run the major incident. */
   onPostUpdate?: () => void;
+  /** Confirms the commander the API put in command by default (sends the same id back); omit when the viewer cannot run the major incident. */
+  onConfirmCommander?: () => void;
 }
 
 export interface TicketAttentionOptions {
@@ -104,6 +106,8 @@ export function ticketAttention(t: TicketDetail, now: Clock, act: TicketAttentio
     if (due && overdueBy > 0) items.push({ key: 'major', tone: 'bad', text: `Major incident · stakeholder update overdue by ${fmtDuration(overdueBy)}`, action: command('Post update') });
     else if (due) items.push({ key: 'major', tone: 'bad', text: `Major incident · next update due in ${fmtDuration(-overdueBy)}`, action: command('Incident command') });
     else items.push({ key: 'major', tone: 'bad', text: 'Major incident', action: command('Incident command') });
+    // Created with the major flag, the incident opened with the assignee in command (the form has no commander field): say so until someone confirms or changes them.
+    if (t.major?.commanderDefaulted && t.major.status !== 'demoted') items.push({ key: 'commander-default', tone: 'info', text: `Commander: ${t.major.commanderName ?? 'the assignee'} (by default; confirm)`, action: call('Confirm', act.onConfirmCommander) });
   } else if (t.type === 'incident' && (t.priority?.level ?? 99) === 1 && act.onDeclareMajor) {
     items.push({ key: 'p1-not-major', tone: 'info', text: 'P1 incident not declared major', action: call('Declare major', act.onDeclareMajor) });
   }
@@ -168,7 +172,8 @@ export function ciAttention(ci: CiAttentionInput, now: Clock, act: { onEdit?: ()
   const parked = ci.status === 'retired' || ci.status === 'inactive';
 
   if (parked && open > 0) items.push({ key: 'parked-open', tone: 'bad', text: `${titleCase(ci.status)} with ${plural(open, 'open ticket')}`, action: { label: 'Tickets', to: '?tab=tickets' } });
-  if (!ci.ownerTeamId) items.push({ key: 'no-owner', tone: 'warn', text: 'No owner team', action: edit });
+  // The twin of `enforcement.ci_owner_required`: a hand-made item is refused without an owner (warn); a discovered one is exempt and only noted (info); a retired one is past owning.
+  if (!ci.ownerTeamId && ci.status !== 'retired') items.push({ key: 'no-owner', tone: ci.discoverySource ? 'info' : 'warn', text: ci.discoverySource ? 'No owner team (discovered; set one)' : 'No owner team', action: edit });
   if (ci.discoverySource) {
     if (!ci.lastSeenAt) items.push({ key: 'never-seen', tone: 'warn', text: ci.discoveredAt ? `Not seen by discovery since ${fmtDate(ci.discoveredAt)}` : 'Never seen by discovery' });
     else if (ms(now) - at(ci.lastSeenAt) > 30 * DAY) items.push({ key: 'stale', tone: 'warn', text: `Not seen by discovery for ${fmtDuration(minutesSince(ci.lastSeenAt, now))}` });
@@ -176,6 +181,47 @@ export function ciAttention(ci: CiAttentionInput, now: Clock, act: { onEdit?: ()
   if (ci.relationshipCount === 0 && ci.status !== 'retired') items.push({ key: 'no-relationships', tone: 'info', text: 'No relationships mapped', action: { label: 'Relationships', to: '?tab=relationships' } });
   if (!ci.environment) items.push({ key: 'no-environment', tone: 'info', text: 'Environment not set', action: edit });
 
+  return items;
+}
+
+// ---------------------------------------------------------------- team and catalog item (the configuration twins)
+
+/** The slice of a team row the rule reads (the roster's `Team` and the admin page's row both satisfy it). */
+export interface TeamAttentionInput {
+  isActive?: boolean;
+  managerUserId?: string | null;
+  manager?: { id: string } | null;
+}
+
+/**
+ * The record-side twin of `enforcement.team_manager_required`: an active team without a manager reads "No manager"
+ * with *Edit* (the admin form, where the mark sits); the Overview counts the same rows.
+ */
+export function teamAttention(t: TeamAttentionInput, act: { onEdit?: () => void; editTo?: string } = {}): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const edit: Action | undefined = act.onEdit ? { label: 'Edit', onClick: act.onEdit } : act.editTo ? { label: 'Edit', to: act.editTo } : undefined;
+  const manager = t.managerUserId ?? t.manager?.id ?? null;
+  if (t.isActive !== false && !manager) items.push({ key: 'no-manager', tone: 'warn', text: 'No manager', action: edit });
+  return items;
+}
+
+/** The slice of a catalog item the rules read. */
+export interface CatalogItemAttentionInput {
+  isActive: boolean;
+  teamId: string | null;
+  ticketCategoryId: string | null;
+}
+
+/**
+ * The record-side twins of the catalog rules (`catalog_item_team_required`, `catalog_item_category_required`): an
+ * active item without a fulfilment team or a ticket category, each with *Edit* (the field in the drawer).
+ */
+export function catalogItemAttention(i: CatalogItemAttentionInput, act: { onEdit?: () => void } = {}): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  if (!i.isActive) return items;
+  const edit = call('Edit', act.onEdit);
+  if (!i.teamId) items.push({ key: 'no-team', tone: 'warn', text: 'No fulfilment team', action: edit });
+  if (!i.ticketCategoryId) items.push({ key: 'no-category', tone: 'warn', text: 'No ticket category', action: edit });
   return items;
 }
 

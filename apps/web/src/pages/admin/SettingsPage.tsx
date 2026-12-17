@@ -32,6 +32,7 @@ import {
 import { Button, Card, Input, Select, Toggle, LoadingBlock, ErrorBlock, ConfirmDialog, SearchInput, FilterChip } from '@/components/ui';
 import { MultiSelect } from '@/components/admin/inputs';
 import { useLookups } from '@/hooks/useLookups';
+import { useRoles } from '@/components/admin/RoleAssignmentsEditor';
 import { useAuthStore } from '@/stores/auth';
 import { titleCase, fmtDateTime } from '@/lib/format';
 import { SectionHeader } from '@/components/admin/AdminLayout';
@@ -437,6 +438,12 @@ function EnforcementRow({ rule, value, dirty, invalid, isDefault, storedIsDefaul
   const key = rule.key;
   const example = enforcementExample(key);
   const companion = rule.companionOf && isEnforcementKey(rule.companionOf) ? ENFORCEMENT_RULES[rule.companionOf] : null;
+  const rolesQ = useRoles();
+  const roleName = (k: string) => (key === 'enforcement.msp_user_team_roles' ? rolesQ.data?.find((r) => r.key === k)?.name : undefined);
+  // An open list (`msp_user_team_roles`) offers every staff role of /iam/roles, those an administrator added included, plus any
+  // member already stored; until the roles load, the registry's built-in keys stand in.
+  const openKeys = rule.openList && rolesQ.data ? [...new Set([...rolesQ.data.filter((r) => r.userType === 'msp').map((r) => r.key), ...(Array.isArray(value) ? (value as string[]) : [])])] : null;
+  const listOptions = rule.kind === 'list' ? (openKeys ?? rule.values!).map((v) => ({ value: v, label: roleName(v) ?? enforcementFieldLabel(v) })) : [];
   let control: ReactNode;
   switch (rule.kind) {
     case 'boolean': {
@@ -451,7 +458,8 @@ function EnforcementRow({ rule, value, dirty, invalid, isDefault, storedIsDefaul
       break;
     }
     case 'list':
-      control = <MultiSelect value={enforcementValueOf(key, value) as string[]} onChange={(v) => !disabled && onChange(v)} options={rule.values!.map((v) => ({ value: v, label: enforcementFieldLabel(v) }))} disabled={disabled} className="w-full" maxHeight="max-h-40" />;
+      // A list over role keys (`msp_user_team_roles`) offers the staff roles as the Users page names them; any other list keeps the registry's labels.
+      control = <MultiSelect value={enforcementValueOf(key, value) as string[]} onChange={(v) => !disabled && onChange(v)} options={listOptions} disabled={disabled} className="w-full" maxHeight="max-h-40" />;
       break;
     case 'number':
       control = (

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Button, Checkbox, Dialog, Field, Input, Select, Textarea, Toggle } from '@/components/ui';
+import { enforcementIsRelaxed } from '@itsm/shared';
+import { Button, Checkbox, Dialog, Field, Input, MissingLine, Select, Textarea, Toggle } from '@/components/ui';
 import { errorMessage } from '@/components/cmdb/hooks';
+import { useEnforcement } from '@/hooks/useLookups';
 import { fmtNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fieldApi } from './api';
@@ -45,7 +47,13 @@ export function CompleteVisitDialog({ open, onClose, visit, onCompleted }: { ope
     setBillable(!!visit.billable);
   }, [open, visit]);
 
-  const missingRequired = useMemo(() => checklist.filter((c) => c.required && !c.done).length, [checklist]);
+  const enf = useEnforcement();
+  // An item is handled when it is ticked or carries a result: OK, Issue, or N/A with a note saying why, the API's reading
+  // (`enforcement.visit_checklist_complete`). Required items left untouched hold Complete with their names.
+  const handled = (c: ChecklistItem) => !!c.done || c.result === 'ok' || c.result === 'issue' || (c.result === 'na' && !!c.notes?.trim());
+  const untouched = useMemo(() => checklist.filter((c) => c.required && !handled(c)), [checklist]);
+  const checklistEnforced = !enforcementIsRelaxed('enforcement.visit_checklist_complete', enf['enforcement.visit_checklist_complete']);
+  const missing = checklistEnforced ? untouched.map((c) => c.item) : [];
   const ent = visit.entitlement;
 
   const complete = useMutation({
@@ -78,10 +86,11 @@ export function CompleteVisitDialog({ open, onClose, visit, onCompleted }: { ope
       width="max-w-2xl"
       footer={
         <>
+          <MissingLine items={missing} className="sm:mr-auto" />
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => complete.mutate()} loading={complete.isPending} disabled={workSummary.trim().length < 3}>
+          <Button onClick={() => complete.mutate()} loading={complete.isPending} disabled={workSummary.trim().length < 3 || missing.length > 0} data-testid="complete-visit-submit">
             Complete visit
           </Button>
         </>
@@ -111,10 +120,10 @@ export function CompleteVisitDialog({ open, onClose, visit, onCompleted }: { ope
           </Field>
         </div>
         {checklist.length > 0 && (
-          <Field label={`Checklist${missingRequired ? ` · ${missingRequired} required item${missingRequired > 1 ? 's' : ''} not done` : ''}`}>
+          <Field label={`Checklist${untouched.length ? ` · ${untouched.length} required item${untouched.length > 1 ? 's' : ''} not handled` : ''}`} rule="enforcement.visit_checklist_complete" required={checklistEnforced && checklist.some((c) => c.required)} hint="Tick an item, or give it a result; N/A needs a note saying why" testId="field-checklist">
             <div className="card divide-y divide-[var(--border)]">
               {checklist.map((c, i) => (
-                <div key={i} className={cn('flex flex-wrap items-center gap-2 px-3 py-2', c.required && !c.done && 'bg-amber-50/60')}>
+                <div key={i} className={cn('flex flex-wrap items-center gap-2 px-3 py-2', c.required && !handled(c) && 'bg-amber-50/60')} data-testid="checklist-item" data-handled={handled(c) || undefined}>
                   <Checkbox checked={!!c.done} onChange={(e) => update(i, { done: e.target.checked, result: e.target.checked && !c.result ? 'ok' : c.result })} label={<span className={cn(c.done && 'line-through text-muted')}>{c.item}{c.required && <span className="text-red-500 ml-0.5">*</span>}</span>} className="min-w-[200px] flex-1" />
                   <Select className="h-7 py-0 w-24 text-[12.5px]" value={c.result ?? ''} placeholder="Result" options={RESULTS} onChange={(e) => update(i, { result: (e.target.value || null) as ChecklistItem['result'] })} />
                   <Input className="h-7 py-0 text-[12.5px] w-48" placeholder="Notes" value={c.notes ?? ''} onChange={(e) => update(i, { notes: e.target.value })} />

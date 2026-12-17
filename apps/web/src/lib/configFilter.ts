@@ -23,10 +23,21 @@ export interface ConfigSelectDef<T> {
   predicate: (row: T, value: string) => boolean;
 }
 
+/** A yes-or-no condition a link or a toggle switches on (`withoutTeam=true`): the Overview's attention doors open a list through these. */
+export interface ConfigFlagDef<T> {
+  /** URL key (`withoutTeam`); the condition is on when the value is `true` or `1`. */
+  key: string;
+  /** The chip's words ("Without a fulfilment team"). */
+  label: string;
+  predicate: (row: T) => boolean;
+}
+
 export interface ConfigFilterDef<T> {
   /** The columns the quick search looks at; every space-separated term must match one of them. */
   search: ((row: T) => unknown)[];
   selects?: ConfigSelectDef<T>[];
+  /** Boolean conditions driven by the URL (the attention counters' doors), each a removable chip. */
+  flags?: ConfigFlagDef<T>[];
   /** When given, inactive rows stay out of the view until `inactive=1` ("Include inactive"). */
   active?: (row: T) => boolean;
   /** Rows per page (default 50). */
@@ -39,6 +50,8 @@ export const CONFIG_PAGE_SIZE = 50;
 export type ConfigFilterState = Record<string, string | undefined>;
 
 export const includesInactive = (state: ConfigFilterState) => state.inactive === '1' || state.inactive === 'true';
+/** Whether a boolean URL key is switched on (`true` or `1`, as the attention links and the toggles write it). */
+export const flagOn = (state: ConfigFilterState, key: string) => state[key] === 'true' || state[key] === '1';
 
 export function searchText(value: unknown): string {
   if (value === null || value === undefined || value === false) return '';
@@ -75,7 +88,10 @@ export function applyConfigFilter<T>(all: T[], def: ConfigFilterDef<T>, state: C
   const q = state.q ?? '';
   const selects = def.selects ?? [];
   const chosen = selects.map((s) => ({ s, v: state[s.key] ?? '' })).filter((x) => x.v);
-  const passes = (row: T, except?: string) => matchesSearch(q, def.search.map((f) => f(row))) && chosen.every(({ s, v }) => s.key === except || s.predicate(row, v));
+  const flags = (def.flags ?? []).filter((f) => flagOn(state, f.key));
+  // A select's value may be a comma list (a door that reproduces a count over several options): any listed option matches.
+  const selected = (s: ConfigSelectDef<T>, row: T, v: string) => v.split(',').filter(Boolean).some((one) => s.predicate(row, one));
+  const passes = (row: T, except?: string) => matchesSearch(q, def.search.map((f) => f(row))) && chosen.every(({ s, v }) => s.key === except || selected(s, row, v)) && flags.every((f) => f.predicate(row));
   const matching = base.filter((r) => passes(r));
   const facets: Record<string, Record<string, number>> = {};
   for (const s of selects) {
@@ -101,8 +117,10 @@ export interface ConfigCondition {
 }
 
 export interface ConditionSpec {
-  /** Selects: the chip reads "Label: Option". */
+  /** Selects: the chip reads "Label: Option" (a comma list of options reads "Label: One, Two"). */
   selects?: { key: string; label: string; options: ConfigOptionDef[] }[];
+  /** Boolean keys: the chip reads the flag's label while the key is `true` or `1`. */
+  flags?: { key: string; label: string }[];
   /** Other keys the page filters on (free text, dates): the chip's label from the value, or null for none; `keys` when the chip clears more than its own key (a date range). */
   extra?: { key: string; keys?: string[]; label: (value: string, state: ConfigFilterState) => string | null }[];
   /** Pass false when the page has no search box. */
@@ -118,6 +136,7 @@ export interface ConditionSpec {
 export function configConditions(state: ConfigFilterState, spec: ConditionSpec): ConfigCondition[] {
   const out: ConfigCondition[] = [];
   const selects = new Map((spec.selects ?? []).map((s) => [s.key, s]));
+  const flags = new Map((spec.flags ?? []).map((f) => [f.key, f]));
   const extra = new Map((spec.extra ?? []).map((e) => [e.key, e]));
   for (const [key, raw] of Object.entries(state)) {
     const value = raw ?? '';
@@ -128,7 +147,10 @@ export function configConditions(state: ConfigFilterState, spec: ConditionSpec):
       if (includesInactive(state)) out.push({ key, keys: [key], label: 'Including inactive' });
     } else if (selects.has(key)) {
       const s = selects.get(key)!;
-      out.push({ key, keys: [key], label: `${s.label}: ${s.options.find((o) => o.value === value)?.label ?? value}` });
+      const words = value.split(',').filter(Boolean).map((one) => s.options.find((o) => o.value === one)?.label ?? one);
+      out.push({ key, keys: [key], label: `${s.label}: ${words.join(', ')}` });
+    } else if (flags.has(key)) {
+      if (flagOn(state, key)) out.push({ key, keys: [key], label: flags.get(key)!.label });
     } else if (extra.has(key)) {
       const e = extra.get(key)!;
       const label = e.label(value, state);
@@ -161,5 +183,5 @@ export function moveBeside(ids: string[], id: string, neighbourId: string, dir: 
 
 /** The URL keys a filter definition owns (what the root chip resets). */
 export function configFilterKeys(spec: ConditionSpec): string[] {
-  return [...new Set([...(spec.search === false ? [] : ['q']), ...(spec.selects ?? []).map((s) => s.key), ...(spec.extra ?? []).flatMap((e) => e.keys ?? [e.key]), ...(spec.inactive ? ['inactive'] : []), 'page'])];
+  return [...new Set([...(spec.search === false ? [] : ['q']), ...(spec.selects ?? []).map((s) => s.key), ...(spec.flags ?? []).map((f) => f.key), ...(spec.extra ?? []).flatMap((e) => e.keys ?? [e.key]), ...(spec.inactive ? ['inactive'] : []), 'page'])];
 }

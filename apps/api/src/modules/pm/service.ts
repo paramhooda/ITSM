@@ -4,6 +4,7 @@ import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 import { diffChanges } from '@/core/audit';
 import { countRows, searchLike } from '@/core/query';
 import { selectContractForTicket } from '@/modules/contracts/scope';
@@ -245,6 +246,9 @@ function programVisibility(ctx: Ctx, customerId?: string): SQL[] {
   return conds;
 }
 
+/** A programme that visits without a site, or with no checklist at all (the door `programs_without_site_or_checklist` of Administration → Overview). */
+export const programIncompleteSql = sql`((${P.requiresSiteVisit} = true AND ${P.siteId} IS NULL) OR jsonb_array_length(coalesce(${P.checklist}, '[]'::jsonb)) = 0)`;
+
 export async function listPrograms(ctx: Ctx, q: ProgramListQuery) {
   const conds = programVisibility(ctx, q.customerId);
   if (q.siteId) conds.push(eq(P.siteId, q.siteId));
@@ -254,6 +258,7 @@ export async function listPrograms(ctx: Ctx, q: ProgramListQuery) {
   if (q.isActive !== undefined) conds.push(eq(P.isActive, q.isActive));
   if (q.assignedTeamId) conds.push(eq(P.assignedTeamId, q.assignedTeamId));
   if (q.assignedEngineerId) conds.push(eq(P.assignedEngineerId, q.assignedEngineerId));
+  if (q.incomplete) conds.push(programIncompleteSql);
   const like = searchLike(q.q, P.name, P.description);
   if (like) conds.push(like);
   const where = conds.length ? and(...conds) : undefined;
@@ -274,12 +279,24 @@ export async function listPrograms(ctx: Ctx, q: ProgramListQuery) {
   return { items: isCustomerUser(ctx) ? items.map(({ description: _d, ...rest }) => rest) : items, total, page: q.page, pageSize: q.pageSize };
 }
 
+/**
+ * A programme that requires site visits names the site they go to (`enforcement.pm_program_site_required`); one that
+ * does not (remote maintenance) may leave it empty. `merged` is the row as it will stand: the input on create, before +
+ * patch on update.
+ */
+async function assertProgramSite(tx: Tx, merged: { name: string; requiresSiteVisit?: boolean | null; siteId?: string | null }) {
+  if (merged.requiresSiteVisit === false || merged.siteId) return;
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.pm_program_site_required']) refuseMissing('enforcement.pm_program_site_required', ['siteId'], { name: merged.name });
+}
+
 export async function createProgram(ctx: Ctx, input: CreateProgramInput): Promise<ProgramRow> {
   requirePmManage(ctx, input.customerId);
   const tx = ctx.tx;
   const [customer] = await tx.select({ id: schema.customers.id }).from(schema.customers).where(eq(schema.customers.id, input.customerId)).limit(1);
   if (!customer) throw new NotFoundError('Customer');
   await assertProgramEntities(tx, input.customerId, input);
+  await assertProgramSite(tx, { name: input.name, requiresSiteVisit: input.requiresSiteVisit ?? true, siteId: input.siteId });
   let contractId = input.contractId ?? null;
   if (!contractId) contractId = (await selectContractForTicket(tx, { customerId: input.customerId, serviceId: input.serviceId, siteId: input.siteId }))?.contractId ?? null;
   const entitlementId = input.entitlementId ?? (await autoPickVisitEntitlement(tx, contractId, 'pm_visits', input.serviceId));
@@ -362,6 +379,7 @@ export async function updateProgram(ctx: Ctx, id: string, patch: UpdateProgramIn
   if (patch.checklist !== undefined) values.checklist = normalizeChecklist(patch.checklist);
   if (patch.ciIds !== undefined) values.ciIds = [...new Set(patch.ciIds)];
   if (patch.assetIds !== undefined) values.assetIds = [...new Set(patch.assetIds)];
+  await assertProgramSite(ctx.tx, { name: values.name ?? before.name, requiresSiteVisit: values.requiresSiteVisit ?? before.requiresSiteVisit, siteId: values.siteId !== undefined ? values.siteId : before.siteId });
   const frequency = values.frequency ?? before.frequency;
   if (frequency === 'custom' && !(values.intervalDays ?? before.intervalDays)) throw new ValidationError('intervalDays is required for a custom frequency');
   if (frequency !== 'custom') values.intervalDays = null;

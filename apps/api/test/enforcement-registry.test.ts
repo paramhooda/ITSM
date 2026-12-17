@@ -32,6 +32,8 @@ import { ISSUE_FORM_SETTING_KEYS } from '../src/modules/portal/issue-form';
 import { seedSystemSettings } from '../src/seed/defaults';
 import { attention, lookups, resetSettings, updateSettings } from '../src/modules/config/service';
 import { enforcementResetValues } from '../src/modules/config/enforcement';
+import * as iam from '../src/modules/iam/service';
+import { loadEnforcement } from '../src/modules/config/enforcement';
 import { toolByName } from '../src/modules/ai/tools';
 import { withSetting } from './_settings';
 import { createPairFixture, dropPairFixture, pairsFor, type PairFixture } from './_enforcement-pairs';
@@ -48,7 +50,7 @@ const shipped = shippedEnforcementRules();
 const later = ENFORCEMENT_RULE_LIST.filter((r) => r.enforcedIn > ENFORCEMENT_SHIPPED_THROUGH);
 const shippedFlips = ENFORCEMENT_FLIPPED_DEFAULTS.filter((f) => f.enforcedIn <= ENFORCEMENT_SHIPPED_THROUGH);
 const creationKeys: EnforcementKey[] = ['enforcement.ticket_classification_required', 'enforcement.ticket_impact_urgency_required', 'enforcement.ticket_requester_required', 'enforcement.ticket_description_required', 'enforcement.security_severity_required'];
-/** The per-state rows in table order: the commit 4 rows and the change and problem rows of commit 5 between them. */
+/** The per-state rows in table order: the commit 4 rows, the change and problem rows of commit 5 between them, and the major incident row of commit 6 last. */
 const stateKeys: EnforcementKey[] = [
   'enforcement.team_before_work',
   'enforcement.resolution_code_required',
@@ -67,10 +69,13 @@ const stateKeys: EnforcementKey[] = [
   'enforcement.change_cab_before_implementing',
   'enforcement.problem_root_cause_required',
   'enforcement.problem_workaround_required',
+  'enforcement.major_review_before_close',
 ];
 const stateKeysOf4: EnforcementKey[] = ['enforcement.team_before_work', 'enforcement.resolution_code_required', 'enforcement.resolution_notes_required', 'enforcement.close_code_required', 'enforcement.classification_before_resolve', 'enforcement.ci_before_resolve', 'enforcement.assignee_before_resolve', 'enforcement.open_tasks_block_resolve', 'enforcement.change_approval_before_scheduled'];
 /** The commit 5 rules enforced outside the status core: the approvals planner, the CAB, the decision, the workflow editor. */
 const approvalKeys: EnforcementKey[] = ['enforcement.change_assessment_required', 'enforcement.approval_purpose_required', 'enforcement.approval_customer_approver_required', 'enforcement.workflow_steps_complete', 'enforcement.approve_on_behalf_note_required'];
+/** The commit 6 rules enforced on the configuration services (the review-before-close row sits in the state table): the catalog, services, the CMDB, field visits, programmes, the major incident panel, users, teams, assignment rules. */
+const configurationKeys: EnforcementKey[] = ['enforcement.catalog_item_team_required', 'enforcement.catalog_item_category_required', 'enforcement.service_team_required', 'enforcement.ci_owner_required', 'enforcement.visit_checklist_complete', 'enforcement.pm_program_site_required', 'enforcement.major_commander_required', 'enforcement.user_role_required', 'enforcement.team_manager_required', 'enforcement.assignment_rule_team_required', 'enforcement.msp_user_team_required', 'enforcement.msp_user_team_roles'];
 
 let fx: PairFixture;
 let portal: Principal;
@@ -115,12 +120,13 @@ describe('enforcement registry: invariants', () => {
       expect(r.description.length, r.key).toBeGreaterThan(20);
     }
     expect(ENFORCEMENT_RULE_LIST.length).toBe(52);
-    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys, ...approvalKeys].sort());
+    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys, ...approvalKeys, ...configurationKeys].sort());
     for (const key of stateKeys) {
-      expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(stateKeysOf4.includes(key) ? 4 : 5);
+      expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(stateKeysOf4.includes(key) ? 4 : key === 'enforcement.major_review_before_close' ? 6 : 5);
       expect(STATE_RULES.some((r) => r.key === key), `${key} in STATE_RULES`).toBe(true);
     }
     for (const key of approvalKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(5);
+    for (const key of configurationKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(6);
     expect(STATE_RULES.map((r) => r.key)).toEqual(stateKeys);
   });
 
@@ -191,7 +197,7 @@ describe('enforcement registry: invariants', () => {
     expect(d['enforcement.ticket_classification_required']).toBe('category');
     expect(d['enforcement.ticket_impact_urgency_required']).toBe('incidents_requests');
     expect(d['enforcement.ticket_description_min_chars']).toBe(10);
-    const parsed = enforcementOf({ 'enforcement.ticket_requester_required': 'false', 'enforcement.ticket_classification_required': 'whatever', 'enforcement.ticket_description_min_chars': '25', 'enforcement.msp_user_team_roles': ['engineer', 'nobody'] });
+    const parsed = enforcementOf({ 'enforcement.ticket_requester_required': 'false', 'enforcement.ticket_classification_required': 'whatever', 'enforcement.ticket_description_min_chars': '25', 'enforcement.msp_user_team_roles': ['engineer', 'Not a key!'] });
     expect(parsed['enforcement.ticket_requester_required']).toBe(false);
     expect(parsed['enforcement.ticket_classification_required']).toBe('category');
     expect(parsed['enforcement.ticket_description_min_chars']).toBe(25);
@@ -333,13 +339,27 @@ describe('enforcement registry: settings validation and reset', () => {
     expect(valueOf(await rows(), 'tickets.transition_rules')).toBe('strict');
   });
 
+  it('57. the team-roles list is open: a staff role an administrator adds can be chosen and is read back; a key that names no staff role is refused', async () => {
+    const key = `c6_role_${Math.random().toString(36).slice(2, 8)}`;
+    const role = await asAdmin((ctx) => iam.createRole(ctx, { key, name: `C6 role ${key}`, userType: 'msp', permissions: ['tickets:read'] }));
+    try {
+      await withSetting('enforcement.msp_user_team_roles', ENFORCEMENT_RULES['enforcement.msp_user_team_roles'].default, async () => {
+        await asAdmin((ctx) => updateSettings(ctx, { 'enforcement.msp_user_team_roles': ['engineer', key] }));
+        expect((await withSystem((tx) => loadEnforcement(tx)))['enforcement.msp_user_team_roles']).toEqual(['engineer', key]);
+        await expect(asAdmin((ctx) => updateSettings(ctx, { 'enforcement.msp_user_team_roles': ['engineer', 'portal_user_x'] }))).rejects.toMatchObject({ statusCode: 422, message: /not a staff role: portal_user_x/ });
+      });
+    } finally {
+      await withSystem((tx) => tx.delete(schema.roles).where(eq(schema.roles.id, role.id)));
+    }
+  });
+
   it('the reset writes every shipped default and the flipped lifecycle values over relaxed rows, never a later commit\'s key, and audits the keys; a per-key reset touches that key alone', async () => {
     const planned = enforcementResetValues('enforcement');
     expect(planned.map((r) => r.key).sort()).toEqual([...shipped.map((r) => r.key), ...shippedFlips.map((f) => f.key)].sort());
-    // The two change flips shipped with commit 5; a commit 6 key is not a shipped setting yet.
+    // The two change flips shipped with commit 5; a commit 7 key is not a shipped setting yet.
     expect(planned.some((r) => r.key === 'changes.require_assessment_for_approval' && r.value === true)).toBe(true);
     expect(planned.some((r) => r.key === 'changes.block_blackout_scheduling' && r.value === true)).toBe(true);
-    expect(() => enforcementResetValues('enforcement', ['enforcement.catalog_item_team_required'])).toThrow(/Not a shipped enforcement setting/);
+    expect(() => enforcementResetValues('enforcement', ['enforcement.customer_account_manager_required'])).toThrow(/Not a shipped enforcement setting/);
     const relaxedAll = Object.fromEntries(shipped.map((r) => [r.key, r.relaxed]));
     await asAdmin((ctx) => updateSettings(ctx, { ...relaxedAll, 'tickets.transition_rules': 'standard' }));
     const relaxedRows = await rows();

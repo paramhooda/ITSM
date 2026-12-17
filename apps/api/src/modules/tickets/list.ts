@@ -11,7 +11,7 @@ import type { RiskLevel } from '@/modules/sla/risk';
 import type { Sentiment } from '@/modules/ai/sentiment';
 import { TYPE_LABEL, csv, isCustomerUser, loadTicket, optionMap, toLabel } from './common';
 import type { ListQuery, StatsQuery } from './schemas';
-import { openTasksSql, pirMissingSql } from './closable';
+import { openTasksSql, pirMissingSql, majorReviewMissingSql } from './closable';
 import { toDay, addDays, daysBetween } from '@/modules/reports/dates';
 import { loadSurveyDefaults } from '@/modules/surveys/policy';
 import { surveyPendingCond } from '@/modules/surveys/figures';
@@ -134,6 +134,11 @@ export function buildWhere(ctx: Ctx, q: StatsQuery, opts: WhereOpts = {}): SQL |
   if (q.openTasks && !isCustomerUser(ctx)) conds.push(openTasksSql(T.id));
   // Staff only, like the tasks: changes still waiting for their post-implementation review (the review rule's door on Administration → Overview).
   if (q.pirMissing && !isCustomerUser(ctx)) conds.push(pirMissingSql(T.id, T.type));
+  if (q.majorReviewMissing && !isCustomerUser(ctx)) conds.push(majorReviewMissingSql(T.id, T.isMajor));
+  // Alert tickets without a classification (the door of Administration → Overview): no category, or an area alone.
+  if (q.unclassified) conds.push(or(isNull(T.categoryId), inArray(T.categoryId, AREA_ROOT_IDS))!);
+  const sourceIds = csv(q.sourceId);
+  if (sourceIds.length) conds.push(inArray(T.sourceId, sourceIds));
   if (q.unassigned) conds.push(isNull(T.assigneeId));
   if (q.mine) conds.push(eq(T.assigneeId, ctx.user.id));
   if (q.watching) conds.push(sql`EXISTS (SELECT 1 FROM ticket_watchers w WHERE w.ticket_id = ${T.id} AND w.user_id = ${ctx.user.id}::uuid)`);

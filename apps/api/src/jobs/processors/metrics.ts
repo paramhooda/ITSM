@@ -50,7 +50,9 @@ export async function computeRollups(tx: Tx, day: string) {
       SELECT customer_id, coalesce(sum(minutes), 0) AS engineering_minutes
       FROM time_entries WHERE created_at::date = ${day}::date GROUP BY customer_id
     ), ids AS (
-      SELECT customer_id FROM t UNION SELECT customer_id FROM s UNION SELECT customer_id FROM v UNION SELECT customer_id FROM p UNION SELECT customer_id FROM e
+      -- Only customers that still exist: time entries keep the id of a deleted customer (no foreign key), and one stray row must not fail the whole day's rollup.
+      SELECT customer_id FROM (SELECT customer_id FROM t UNION SELECT customer_id FROM s UNION SELECT customer_id FROM v UNION SELECT customer_id FROM p UNION SELECT customer_id FROM e) u
+      WHERE customer_id IN (SELECT id FROM customers)
     )
     INSERT INTO metric_rollups_daily (day, customer_id, metrics, computed_at)
     SELECT ${day}::date, ids.customer_id,

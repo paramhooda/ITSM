@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Pencil, Trash2, Star, Clock } from 'lucide-react';
 import { toast } from 'sonner';
@@ -46,6 +47,15 @@ export default function TeamsPage() {
   const q = useQuery({ queryKey: ['iam', 'teams'], queryFn: () => get<Team[]>('/iam/teams') });
   const editor = useEditor<Team>();
   const [shiftsFor, setShiftsFor] = useState<Team | null>(null);
+  // `?edit=<id>`: the roster's "No manager" chip opens the form on that team, then drops the parameter.
+  const [params, setParams] = useSearchParams();
+  const editId = params.get('edit');
+  useEffect(() => {
+    if (!editId || !q.data) return;
+    const row = q.data.find((t) => t.id === editId);
+    if (row) editor.edit(row);
+    setParams((p) => { p.delete('edit'); return p; }, { replace: true });
+  }, [editId, q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const lookups = useLookups();
   const engineers = useEngineers();
   const policies = useQuery({ queryKey: oncallKeys.policies, queryFn: oncallApi.policies, staleTime: 60_000 });
@@ -68,6 +78,8 @@ export default function TeamsPage() {
   const f = useConfigFilter(all, {
     search: [(t) => t.name, (t) => t.key, (t) => t.description, (t) => t.email, (t) => t.managerName, (t) => t.members.map((m) => m.name)],
     selects: [{ key: 'teamType', label: 'Type', options: teamTypes, predicate: (t, v) => t.teamType === v }],
+    // The Overview's "Active teams without a manager" door lands here with this on.
+    flags: [{ key: 'withoutManager', label: 'Without a manager', predicate: (t) => !t.managerUserId }],
     active: (t) => t.isActive,
     noun: ['team', 'teams'],
     searchPlaceholder: 'Search teams, members',
@@ -79,7 +91,8 @@ export default function TeamsPage() {
     { key: 'key', label: 'Key', type: 'key', required: true, disabled: (v) => !!v.id },
     { key: 'teamType', label: 'Type', type: 'select', options: lookups.options('team_type').map((o) => ({ value: o.key, label: o.label })) },
     { key: 'email', label: 'Shared mailbox', type: 'email' },
-    { key: 'managerUserId', label: 'Manager', type: 'select', options: engineerOpts, hint: 'Receives escalations for the team' },
+    // `enforcement.team_manager_required`: an active team names its manager. As the API reads it: on create, and when a manager that was set is cleared; a seeded team without one may be renamed or have its members edited and stays counted on Administration → Overview until a manager is named.
+    { key: 'managerUserId', label: 'Manager', type: 'select', rule: 'enforcement.team_manager_required', ruleApplies: (v) => v.isActive !== false && (!editor.row || !!editor.row.managerUserId), options: engineerOpts, hint: 'Receives escalations for the team' },
     { key: 'escalationPolicyId', label: 'Default escalation policy', type: 'select', options: (policies.data ?? []).filter((p) => p.isActive).map((p) => ({ value: p.id, label: p.name })), hint: 'Whom a page for this team reaches (Operations → On-call → Policies)' },
     { key: 'isActive', label: 'Active', type: 'boolean' },
     { key: 'description', label: 'Description', type: 'textarea', rows: 2 },
@@ -110,9 +123,9 @@ export default function TeamsPage() {
   async function submit(v: Values) {
     const members = ((v.memberIds as string[]) ?? []).map((userId) => ({ userId, isLead: ((v.leadIds as string[]) ?? []).includes(userId) }));
     let id = editor.row?.id;
-    if (editor.row) await update.mutateAsync({ id: editor.row.id, name: v.name, description: v.description || null, teamType: v.teamType || 'general', email: v.email || null, managerUserId: v.managerUserId || null, escalationPolicyId: v.escalationPolicyId || null, isActive: !!v.isActive });
+    if (editor.row) await update.mutateAsync({ id: editor.row.id, name: v.name, description: v.description || null, teamType: v.teamType || 'general', email: v.email || null, ...((v.managerUserId || null) !== editor.row.managerUserId ? { managerUserId: v.managerUserId || null } : {}), escalationPolicyId: v.escalationPolicyId || null, isActive: !!v.isActive });
     else {
-      const t = await create.mutateAsync({ key: v.key, name: v.name, description: v.description || undefined, teamType: v.teamType || 'general', email: v.email || undefined, managerUserId: v.managerUserId || null, escalationPolicyId: v.escalationPolicyId || null });
+      const t = await create.mutateAsync({ key: v.key, name: v.name, description: v.description || undefined, teamType: v.teamType || 'general', email: v.email || undefined, managerUserId: v.managerUserId || null, escalationPolicyId: v.escalationPolicyId || null, isActive: !!v.isActive });
       id = t.id;
     }
     await setMembers.mutateAsync({ id: id!, members });

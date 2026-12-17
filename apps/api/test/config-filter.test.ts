@@ -103,4 +103,16 @@ describe('config filter', () => {
     expect(moveBeside(order, 'C', 'zz', 1)).toBe(order);
     expect(moveBeside(order, 'zz', 'C', 1)).toBe(order);
   });
+
+  it('a flag (an attention door) narrows to the rows its predicate accepts while the key reads true or 1, and reads back as its own chip; a select value may be a comma list (any of)', () => {
+    const flagged: ConfigFilterDef<Row> = { ...def, flags: [{ key: 'untagged', label: 'Without tags', predicate: (r) => r.tags.length === 0 }] };
+    expect(applyConfigFilter(rows, flagged, { untagged: 'true' }).matching.map((r) => r.key)).toEqual(['field']);
+    expect(applyConfigFilter(rows, flagged, { untagged: '1', inactive: '1' }).matching.map((r) => r.key)).toEqual(['field']);
+    expect(applyConfigFilter(rows, flagged, { untagged: 'false' }).matching).toHaveLength(4);
+    expect(applyConfigFilter(rows, flagged, { domain: 'soc,amc' }).matching.map((r) => r.key)).toEqual(['edr', 'field']);
+    const spec = { selects: def.selects!.map((s) => ({ key: s.key, label: s.label, options: s.options })), flags: [{ key: 'untagged', label: 'Without tags' }], search: true, inactive: true };
+    expect(configConditions({ untagged: 'true', domain: 'soc,amc', inactive: '1' }, spec).map((c) => c.label)).toEqual(['Without tags', 'Domain: SOC, AMC', 'Including inactive']);
+    expect(configConditions({ untagged: 'false' }, spec)).toEqual([]);
+    expect(configFilterKeys(spec)).toContain('untagged');
+  });
 });

@@ -6,6 +6,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { schema, type Tx } from '@/db/client';
 import { TEAM_SEEDS } from '@/seed/options';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
+import { loadEnforcement, refuseMissing, type Enforcement } from '@/modules/config/enforcement';
 import { hashPassword, randomToken, sha256 } from '@/lib/crypto';
 import { invalidatePrincipal } from '@/core/principal';
 import { diffChanges } from '@/core/audit';
@@ -26,7 +27,11 @@ export interface UserFilters extends Pagination {
   customerId?: string;
   status?: string;
   teamId?: string;
+  /** One role key, or a comma list of them (any of). */
   roleKey?: string;
+  /** Users holding no role / staff in no team (the doors of Administration → Overview). */
+  withoutRole?: boolean;
+  withoutTeam?: boolean;
   sort?: string;
   order?: 'asc' | 'desc';
 }
@@ -60,13 +65,16 @@ export async function listUsers(ctx: Ctx, f: UserFilters) {
   if (f.status) conds.push(eq(schema.users.status, f.status as 'active'));
   if (f.teamId) conds.push(inArray(schema.users.id, ctx.tx.select({ id: schema.teamMembers.userId }).from(schema.teamMembers).where(eq(schema.teamMembers.teamId, f.teamId))));
   if (f.roleKey) {
+    const keys = f.roleKey.split(',').map((k) => k.trim()).filter(Boolean);
     conds.push(
       inArray(
         schema.users.id,
-        ctx.tx.select({ id: schema.userRoles.userId }).from(schema.userRoles).innerJoin(schema.roles, eq(schema.roles.id, schema.userRoles.roleId)).where(eq(schema.roles.key, f.roleKey)),
+        ctx.tx.select({ id: schema.userRoles.userId }).from(schema.userRoles).innerJoin(schema.roles, eq(schema.roles.id, schema.userRoles.roleId)).where(inArray(schema.roles.key, keys.length ? keys : [f.roleKey])),
       ),
     );
   }
+  if (f.withoutRole) conds.push(sql`not exists (select 1 from ${schema.userRoles} ur where ur.user_id = ${schema.users.id})`);
+  if (f.withoutTeam) conds.push(sql`not exists (select 1 from ${schema.teamMembers} tm where tm.user_id = ${schema.users.id})`);
   // Customer-scoped principals only see users of customers they can access.
   if (ctx.user.customerScope !== 'all') {
     conds.push(or(isNull(schema.users.customerId), inArray(schema.users.customerId, ctx.user.customerScope.length ? ctx.user.customerScope : ['00000000-0000-0000-0000-000000000000'])));
@@ -168,8 +176,10 @@ export async function createUser(ctx: Ctx, input: CreateUserInput) {
       passwordChangedAt: input.password ? new Date() : null,
     })
     .returning();
-  await setUserRoles(ctx, user.id, input.roleIds ?? [], { audit: false });
-  if (input.teamIds?.length) await setUserTeams(ctx, user.id, input.teamIds, { audit: false });
+  await setUserRoles(ctx, user.id, input.roleIds ?? [], { audit: false, enforce: false });
+  if (input.teamIds?.length) await setUserTeams(ctx, user.id, input.teamIds, { audit: false, enforce: false });
+  // 49, 56: a role, and a team for the staff roles that work from a queue; checked once the roles and teams are both written.
+  await assertUserComplete(ctx.tx, user.id);
   if (input.customerAccess?.length) await setUserCustomerAccess(ctx, user.id, input.customerAccess, { audit: false });
   await ctx.audit({ entityType: 'user', entityId: user.id, entityLabel: user.email, action: 'create', customerId: user.customerId, metadata: { roles: input.roleIds, teams: input.teamIds } });
   if (input.sendWelcome !== false) {
@@ -226,7 +236,34 @@ export async function adminResetPassword(ctx: Ctx, id: string, password?: string
   return { temporaryPassword: password ? undefined : temporaryPassword };
 }
 
-export async function setUserRoles(ctx: Ctx, userId: string, assignments: { roleId: string; customerId?: string | null }[], opts = { audit: true }) {
+/**
+ * The two completeness rules on a user, read from the rows as they stand after the write (`enforcement.user_role_required`,
+ * `enforcement.msp_user_team_required` with the roles of `enforcement.msp_user_team_roles`): an active user holds a role;
+ * an active staff member whose role is one that works from a queue (engineers, the service desk, NOC and SOC staff by
+ * default) belongs to a team, while administrators, account managers, management and auditors never need one. Called by
+ * `createUser` once, and by `setUserRoles` / `setUserTeams` on an edit.
+ */
+export async function assertUserComplete(tx: Tx, userId: string, enf?: Enforcement) {
+  const [user] = await tx.select({ name: schema.users.name, status: schema.users.status, userType: schema.users.userType }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user || user.status !== 'active') return;
+  const e = enf ?? (await loadEnforcement(tx));
+  const roles = await tx.select({ key: schema.roles.key }).from(schema.userRoles).innerJoin(schema.roles, eq(schema.roles.id, schema.userRoles.roleId)).where(eq(schema.userRoles.userId, userId));
+  if (e['enforcement.user_role_required'] && !roles.length) refuseMissing('enforcement.user_role_required', ['roles'], { name: user.name });
+  if (e['enforcement.msp_user_team_required'] && user.userType === 'msp' && roles.some((r) => (e['enforcement.msp_user_team_roles'] as readonly string[]).includes(r.key))) {
+    const [member] = await tx.select({ teamId: schema.teamMembers.teamId }).from(schema.teamMembers).where(eq(schema.teamMembers.userId, userId)).limit(1);
+    if (!member) refuseMissing('enforcement.msp_user_team_required', ['teams'], { name: user.name });
+  }
+}
+
+/** `assertUserComplete` for each user who lost a membership, once per user, with the settings read once. */
+async function assertRemovedMembersComplete(tx: Tx, userIds: string[]) {
+  if (!userIds.length) return;
+  const enf = await loadEnforcement(tx);
+  for (const userId of new Set(userIds)) await assertUserComplete(tx, userId, enf);
+}
+
+/** `opts.teamIds` also replaces the user's teams before the completeness check, so a role and its team land in one write. */
+export async function setUserRoles(ctx: Ctx, userId: string, assignments: { roleId: string; customerId?: string | null }[], opts: { audit?: boolean; enforce?: boolean; teamIds?: string[] } = { audit: true }) {
   const [user] = await ctx.tx.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
   if (!user) throw new NotFoundError('User');
   const roleIds = [...new Set(assignments.map((a) => a.roleId))];
@@ -251,18 +288,23 @@ export async function setUserRoles(ctx: Ctx, userId: string, assignments: { role
       .values(assignments.map((a) => ({ userId, roleId: a.roleId, customerId: user.userType === 'customer' ? user.customerId : a.customerId ?? null, createdBy: ctx.user.id })))
       .onConflictDoNothing();
   }
+  if (opts.teamIds) await setUserTeams(ctx, userId, opts.teamIds, { audit: opts.audit, enforce: false });
+  // 49, 56: an active user keeps a role; a staff role that works from a queue needs a team (the roles list of Settings).
+  if (opts.enforce !== false) await assertUserComplete(ctx.tx, userId);
   invalidatePrincipal(userId);
-  if (opts.audit) {
+  if (opts.audit !== false) {
     await ctx.audit({ entityType: 'user', entityId: userId, entityLabel: user.email, action: 'roles.update', customerId: user.customerId, changes: { roles: { old: before.map((b) => `${b.roleId}:${b.customerId ?? '*'}`), new: assignments.map((a) => `${a.roleId}:${a.customerId ?? '*'}`) } } });
   }
 }
 
-export async function setUserTeams(ctx: Ctx, userId: string, teamIds: string[], opts = { audit: true }) {
+export async function setUserTeams(ctx: Ctx, userId: string, teamIds: string[], opts: { audit?: boolean; enforce?: boolean } = { audit: true }) {
   const before = await ctx.tx.select().from(schema.teamMembers).where(eq(schema.teamMembers.userId, userId));
   await ctx.tx.delete(schema.teamMembers).where(eq(schema.teamMembers.userId, userId));
   if (teamIds.length) await ctx.tx.insert(schema.teamMembers).values(teamIds.map((teamId) => ({ teamId, userId }))).onConflictDoNothing();
+  // 56: emptying the teams of a staff member whose role works from a queue is refused.
+  if (opts.enforce !== false && !teamIds.length) await assertUserComplete(ctx.tx, userId);
   invalidatePrincipal(userId);
-  if (opts.audit) await ctx.audit({ entityType: 'user', entityId: userId, action: 'teams.update', changes: { teams: { old: before.map((b) => b.teamId), new: teamIds } } });
+  if (opts.audit !== false) await ctx.audit({ entityType: 'user', entityId: userId, action: 'teams.update', changes: { teams: { old: before.map((b) => b.teamId), new: teamIds } } });
 }
 
 export async function setUserCustomerAccess(ctx: Ctx, userId: string, customerIds: string[], opts = { audit: true }) {
@@ -340,8 +382,18 @@ export function permissionCatalog() {
 
 // ---------------------------------------------------------------- teams
 
-export async function listTeams(ctx: Ctx) {
-  const teams = await ctx.tx.select({ ...getTableColumns(schema.teams), managerName: schema.users.name }).from(schema.teams).leftJoin(schema.users, eq(schema.users.id, schema.teams.managerUserId)).orderBy(asc(schema.teams.name));
+export interface TeamFilters {
+  /** Teams with no manager (the door of Administration → Overview). */
+  withoutManager?: boolean;
+}
+
+export async function listTeams(ctx: Ctx, f: TeamFilters = {}) {
+  const teams = await ctx.tx
+    .select({ ...getTableColumns(schema.teams), managerName: schema.users.name })
+    .from(schema.teams)
+    .leftJoin(schema.users, eq(schema.users.id, schema.teams.managerUserId))
+    .where(f.withoutManager ? isNull(schema.teams.managerUserId) : undefined)
+    .orderBy(asc(schema.teams.name));
   const members = await ctx.tx
     .select({ teamId: schema.teamMembers.teamId, userId: schema.users.id, name: schema.users.name, email: schema.users.email, isLead: schema.teamMembers.isLead, status: schema.users.status })
     .from(schema.teamMembers)
@@ -350,7 +402,18 @@ export async function listTeams(ctx: Ctx) {
   return teams.map((t) => ({ ...t, isDefault: isDefaultTeam(t.key), members: members.filter((m) => m.teamId === t.id).map(({ teamId: _t, ...m }) => m) }));
 }
 
-export async function createTeam(ctx: Ctx, input: { key: string; name: string; description?: string; teamType?: string; email?: string; managerUserId?: string | null; escalationPolicyId?: string | null }) {
+/**
+ * A team has a manager (`enforcement.team_manager_required`): asked when a team is created and whenever the manager is
+ * cleared, never on a rename or another edit, so a seeded team that shipped without one is exempt until somebody touches
+ * its manager (Administration → Overview counts it meanwhile under `teams_without_manager`).
+ */
+async function assertTeamManager(tx: Tx, name: string) {
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.team_manager_required']) refuseMissing('enforcement.team_manager_required', ['managerUserId'], { name });
+}
+
+export async function createTeam(ctx: Ctx, input: { key: string; name: string; description?: string; teamType?: string; email?: string; managerUserId?: string | null; escalationPolicyId?: string | null; isActive?: boolean }) {
+  if (!input.managerUserId && input.isActive !== false) await assertTeamManager(ctx.tx, input.name);
   const [team] = await ctx.tx.insert(schema.teams).values(input).returning();
   await ctx.audit({ entityType: 'team', entityId: team.id, entityLabel: team.name, action: 'create' });
   return team;
@@ -359,6 +422,7 @@ export async function createTeam(ctx: Ctx, input: { key: string; name: string; d
 export async function updateTeam(ctx: Ctx, id: string, patch: Partial<{ name: string; description: string | null; teamType: string; email: string | null; managerUserId: string | null; escalationPolicyId: string | null; isActive: boolean }>) {
   const [before] = await ctx.tx.select().from(schema.teams).where(eq(schema.teams.id, id)).limit(1);
   if (!before) throw new NotFoundError('Team');
+  if (patch.managerUserId === null && (patch.isActive ?? before.isActive)) await assertTeamManager(ctx.tx, patch.name ?? before.name);
   const [after] = await ctx.tx.update(schema.teams).set({ ...patch, updatedAt: new Date() }).where(eq(schema.teams.id, id)).returning();
   await ctx.audit({ entityType: 'team', entityId: id, entityLabel: after.name, action: 'update', changes: diffChanges(before as Record<string, unknown>, patch as Record<string, unknown>) });
   return after;
@@ -370,6 +434,8 @@ export async function setTeamMembers(ctx: Ctx, teamId: string, members: { userId
   const before = await ctx.tx.select().from(schema.teamMembers).where(eq(schema.teamMembers.teamId, teamId));
   await ctx.tx.delete(schema.teamMembers).where(eq(schema.teamMembers.teamId, teamId));
   if (members.length) await ctx.tx.insert(schema.teamMembers).values(members.map((m) => ({ teamId, userId: m.userId, isLead: m.isLead ?? false }))).onConflictDoNothing();
+  // 56: a member taken off the roster must not be left in no team while their role works from a queue; the first one is named.
+  await assertRemovedMembersComplete(ctx.tx, before.map((b) => b.userId).filter((u) => !members.some((m) => m.userId === u)));
   for (const u of new Set([...before.map((b) => b.userId), ...members.map((m) => m.userId)])) invalidatePrincipal(u);
   await ctx.audit({ entityType: 'team', entityId: teamId, entityLabel: team.name, action: 'members.update', changes: { members: { old: before.map((b) => b.userId), new: members.map((m) => m.userId) } } });
 }

@@ -4,18 +4,20 @@ import { toast } from 'sonner';
 import { Plus, Pencil, Copy, Trash2, Eye, EyeOff, Users } from 'lucide-react';
 import { get, post, patch, del } from '@/api/client';
 import { Button, Badge, Tabs, Dialog, Field, Select, type Column } from '@/components/ui';
-import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { useLookups, useCustomersLookup, useEnforcement } from '@/hooks/useLookups';
 import { useConfigFilter } from '@/hooks/useConfigFilter';
 import { SectionHeader } from '@/components/admin/AdminLayout';
 import { ConfigTable, ActiveDot, MutedCell, MonoCell } from '@/components/admin/ConfigTable';
 import { ConfigToolbar } from '@/components/admin/ConfigToolbar';
-import { FormDialog, FormFields, useEditor, type FieldSpec } from '@/components/admin/FormDialog';
+import { FormDialog, FormFields, useEditor, ruleMissing, type FieldSpec } from '@/components/admin/FormDialog';
 import { FormSchemaBuilder, type FormFieldDef } from '@/components/admin/FormSchemaBuilder';
 import { useAdminMutation, slugify } from '@/components/admin/api';
 import { useSlaPolicies } from '@/components/sla/api';
 import { useConfigKind } from '@/components/admin/api';
 import { ClassificationPicker } from '@/components/tickets/ClassificationPicker';
 import { pathLabelOf, joinPath } from '@/lib/optionPath';
+import { AttentionChip } from '@/components/record/RecordAttention';
+import { catalogItemAttention } from '@/components/record/attention';
 
 interface CatalogItem {
   id: string;
@@ -66,6 +68,7 @@ export default function CatalogPage() {
   const q = useQuery({ queryKey: ['catalog', 'items'], queryFn: () => get<{ items: CatalogItem[] }>('/catalog/items') });
   const editor = useEditor<CatalogItem>();
   const lookups = useLookups();
+  const enf = useEnforcement();
   const customers = useCustomersLookup();
   const policies = useSlaPolicies();
   const workflows = useConfigKind<{ id: string; name: string; isActive: boolean }>('approval-workflows');
@@ -98,10 +101,17 @@ export default function CatalogPage() {
       { key: 'team', label: 'Team', options: distinct((i) => [i.teamId, i.teamName]), predicate: (i, v) => i.teamId === v },
       { key: 'portal', label: 'Portal', options: [{ value: 'visible', label: 'Visible in the portal' }, { value: 'hidden', label: 'Hidden from the portal' }], predicate: (i, v) => i.portalVisible === (v === 'visible') },
     ],
+    // The doors on Administration → Overview ("Catalog items without a team", "… without a category") land here with these on.
+    flags: [
+      { key: 'withoutTeam', label: 'Without a fulfilment team', predicate: (i) => !i.teamId },
+      { key: 'withoutCategory', label: 'Without a ticket category', predicate: (i) => !i.ticketCategoryId },
+    ],
     active: (i) => i.isActive,
     noun: ['item', 'items'],
     searchPlaceholder: 'Search catalog items',
   });
+  // An active item is what the rules read: an inactive one may stay incomplete (it is counted on the Overview instead).
+  const whenActive = (v: Values) => !!v.isActive;
 
   const detailFields: FieldSpec<Values>[] = [
     { key: 'name', label: 'Name', type: 'text', required: true },
@@ -110,11 +120,11 @@ export default function CatalogPage() {
     { key: 'description', label: 'Description', type: 'textarea', rows: 2, hint: 'Shown to requesters in the portal' },
     { key: 'categoryId', label: 'Catalog category', type: 'select', options: lookups.options('service_category').map((o) => ({ value: o.id, label: o.label })) },
     { key: 'icon', label: 'Icon', type: 'text', placeholder: 'lucide icon name', mono: true },
-    { key: 'ticketCategoryId', label: 'Ticket category', type: 'custom', span: 2, section: 'Resulting ticket', hint: 'Service area › category the request is classified under', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} ticketType="request" levels="category" disabled={disabled} placeholder="Not classified" /> },
+    { key: 'ticketCategoryId', label: 'Ticket category', type: 'custom', span: 2, section: 'Resulting ticket', rule: 'enforcement.catalog_item_category_required', ruleApplies: whenActive, hint: 'Service area › category the request is classified under', render: ({ value, onChange, disabled }) => <ClassificationPicker value={{ categoryId: (value as string) || null, subcategoryId: null }} onChange={(v) => onChange(v.categoryId)} ticketType="request" levels="category" disabled={disabled} placeholder="Not classified" /> },
     { key: 'defaultPriorityId', label: 'Default priority', type: 'select', options: lookups.options('ticket_priority').map((o) => ({ value: o.id, label: o.label })) },
     { key: 'fulfilmentClassId', label: 'Fulfilment class', type: 'select', options: lookups.options('fulfilment_class').map((o) => ({ value: o.id, label: o.label })), hint: 'Sets the resolution clock inside the customer\'s SLA policy (business days follow that policy\'s calendar: a calendar day on a 24x7 policy). Empty keeps the policy\'s request target.' },
     { key: 'serviceId', label: 'Service', type: 'select', options: (lookups.lookups?.services ?? []).map((s) => ({ value: s.id, label: s.name })) },
-    { key: 'teamId', label: 'Fulfilment team', type: 'select', options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })) },
+    { key: 'teamId', label: 'Fulfilment team', type: 'select', rule: 'enforcement.catalog_item_team_required', ruleApplies: whenActive, options: (lookups.lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name })), hint: 'The team a request of this item is routed to; an active item without one is counted on the Overview' },
     { key: 'slaPolicyId', label: 'SLA policy', type: 'select', options: (policies.data?.items ?? []).map((p) => ({ value: p.id, label: p.name })), hint: 'Overrides contract and service policies' },
     { key: 'approvalWorkflowId', label: 'Approval workflow', type: 'select', options: (workflows.data ?? []).filter((w) => w.isActive).map((w) => ({ value: w.id, label: w.name })) },
     { key: 'fulfilmentInstructions', label: 'Fulfilment instructions', type: 'textarea', rows: 4, hint: 'Internal guidance for the engineer; never shown to customers' },
@@ -201,6 +211,7 @@ export default function CatalogPage() {
         onClose={editor.close}
         title={editor.row ? `Edit ${editor.row.name}` : 'New catalog item'}
         fields={[]}
+        missing={(v) => ruleMissing(detailFields, v, enf)}
         initial={initial}
         onSubmit={submit}
         variant="drawer"
@@ -210,6 +221,12 @@ export default function CatalogPage() {
         {(values, setValues) => (
           <div>
             <Tabs tabs={[{ key: 'details', label: 'Details' }, { key: 'form', label: 'Request form', count: ((values.formSchema as FormFieldDef[]) ?? []).length }]} value={tab} onChange={setTab} className="mb-4 -mt-2" />
+            {/* The record-side twins of the catalog rules on a saved item: what the Overview counts, with Edit opening the Details tab that holds the field. */}
+            {editor.row && (
+              <div className="flex flex-wrap items-center gap-1.5 mb-3" data-testid="record-attention">
+                {catalogItemAttention(editor.row, { onEdit: () => setTab('details') }).map((item) => <AttentionChip key={item.key} item={item} />)}
+              </div>
+            )}
             <div className={tab === 'details' ? '' : 'hidden'}>
               <FormFields
                 fields={detailFields}

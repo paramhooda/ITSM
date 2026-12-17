@@ -1,5 +1,5 @@
 import type { AppliedFilter, FilterOption } from '@/components/ui';
-import { applyConfigFilter, configConditions, configFilterKeys, countLabel, includesInactive, type ConditionSpec, type ConfigFilterDef, type ConfigFilterState, type ConfigOptionDef, type ConfigSelectDef } from '@/lib/configFilter';
+import { applyConfigFilter, configConditions, configFilterKeys, countLabel, flagOn, includesInactive, type ConditionSpec, type ConfigFilterDef, type ConfigFilterState, type ConfigOptionDef, type ConfigSelectDef } from '@/lib/configFilter';
 import { useListState } from './useListState';
 
 export interface ConfigFilterOptions<T> extends ConfigFilterDef<T> {
@@ -48,7 +48,7 @@ export function useConfigFilter<T>(all: T[], def: ConfigFilterOptions<T>) {
   const result = applyConfigFilter(all, def, state as ConfigFilterState);
 
   const selects: ConfigSelectDef<T>[] = def.selects ?? [];
-  const spec = { selects, search: true, inactive: !!def.active };
+  const spec = { selects, flags: (def.flags ?? []).map((f) => ({ key: f.key, label: f.label })), search: true, inactive: !!def.active };
   const keys = configFilterKeys(spec);
   const clear = () => set(Object.fromEntries(keys.map((k) => [k, undefined])));
   const applied: AppliedFilter[] = configConditions(state as ConfigFilterState, spec).map((c) => ({ key: c.key, label: c.label, onRemove: () => set(Object.fromEntries(c.keys.map((k) => [k, undefined]))) }));
@@ -92,6 +92,9 @@ export function useConfigFilter<T>(all: T[], def: ConfigFilterOptions<T>) {
     setQ: (v: string) => set({ q: v.trim() ? v : undefined }),
     inactive,
     setInactive: (v: boolean) => set({ inactive: v ? '1' : undefined }),
+    /** Whether a flag (an attention door's condition) is on. */
+    flag: (key: string) => flagOn(state as ConfigFilterState, key),
+    setFlag: (key: string, v: boolean) => set({ [key]: v ? 'true' : undefined }),
     select: (key: string) => state[key] ?? '',
     setSelect: (key: string, v: string | undefined) => set({ [key]: v || undefined }),
     state,

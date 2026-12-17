@@ -52,6 +52,8 @@ export default function SlaPoliciesPage() {
   const all = useMemo(() => q.data?.items ?? [], [q.data]);
   const f = useConfigFilter(all, {
     search: [(p) => p.name, (p) => p.key ?? null, (p) => p.description, (p) => p.calendarName, (p) => p.holidayCalendarName, (p) => p.targetSummary?.map((t) => t.priorityLabel)],
+    // The Overview's "Active SLA policies with no targets" door lands here with this on.
+    flags: [{ key: 'withoutTargets', label: 'Without targets', predicate: (p) => p.targets.length === 0 }],
     active: (p) => p.isActive,
     noun: ['policy', 'policies'],
     searchPlaceholder: 'Search policies',

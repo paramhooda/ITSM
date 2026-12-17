@@ -8,6 +8,13 @@ import { assignTicket, changeStatus, closeTicket, createTicket, resolveTicket, u
 import { decide, requestApproval } from '../src/modules/tickets/approvals';
 import { createConfig } from '../src/modules/config/service';
 import { createTask } from '../src/modules/tickets/activity';
+import { declareMajor } from '../src/modules/tickets/major';
+import { createItem } from '../src/modules/catalog/service';
+import { createService } from '../src/modules/services/service';
+import { createCi } from '../src/modules/cmdb/service';
+import { createVisit, completeVisit } from '../src/modules/field/service';
+import { createProgram } from '../src/modules/pm/service';
+import { createUser, createTeam } from '../src/modules/iam/service';
 import type { CreateTicketInput } from '../src/modules/tickets/schemas';
 
 /**
@@ -61,6 +68,19 @@ export interface PairFixture {
   createdTicketIds: string[];
   /** Approval workflows a relaxed pass created (dropped with the fixture). */
   createdWorkflowIds: string[];
+  // ---- what the configuration pairs (commit 6) need and leave behind
+  /** The Service Desk (a fulfilment team for the item that lacks a category) and the `server` CI type. */
+  deskTeamId: string;
+  ciTypeId: string;
+  /** The engineer role (in `enforcement.msp_user_team_roles`) and a field visit type. */
+  engineerRoleId: string;
+  visitTypeId: string;
+  /** Rows the relaxed passes created outside the customer (dropped with the fixture; the customer's own rows cascade). */
+  createdItemIds: string[];
+  createdServiceIds: string[];
+  createdUserIds: string[];
+  createdTeamIds: string[];
+  createdRuleIds: string[];
 }
 
 async function optionId(tx: Tx, type: string, key: string) {
@@ -84,8 +104,16 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
     const [ciType] = await tx.select({ id: schema.ciTypes.id }).from(schema.ciTypes).where(eq(schema.ciTypes.key, 'server')).limit(1);
     if (!ciType) throw new Error('ci type server missing (seed not applied?)');
     const [ci] = await tx.insert(schema.cis).values({ customerId: customer.id, siteId: site.id, typeId: ciType.id, name: `Core switch ${suffix}` }).returning();
+    const [desk] = await tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'service_desk')).limit(1);
+    if (!desk) throw new Error('team service_desk missing (seed not applied?)');
+    const [engineerRole] = await tx.select({ id: schema.roles.id }).from(schema.roles).where(eq(schema.roles.key, 'engineer')).limit(1);
+    if (!engineerRole) throw new Error('role engineer missing (seed not applied?)');
     return {
       ciId: ci.id,
+      deskTeamId: desk.id,
+      ciTypeId: ciType.id,
+      engineerRoleId: engineerRole.id,
+      visitTypeId: await optionId(tx, 'field_visit_type', 'breakdown'),
       changeCategory: await optionId(tx, 'ticket_category', 'server__os_administration'),
       resolutionCodeFixed: await optionId(tx, 'resolution_code', 'fixed'),
       closureCodeConfirmed: await optionId(tx, 'closure_code', 'resolved_confirmed'),
@@ -110,15 +138,21 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
   const admin = await loadPrincipal(fx.adminId);
   if (!admin) throw new Error('could not load the admin principal');
   const { adminId: _adminId, ...rest } = fx;
-  return { ...rest, admin, createdTicketIds: [], createdWorkflowIds: [] };
+  return { ...rest, admin, createdTicketIds: [], createdWorkflowIds: [], createdItemIds: [], createdServiceIds: [], createdUserIds: [], createdTeamIds: [], createdRuleIds: [] };
 }
 
 export async function dropPairFixture(fx: PairFixture) {
   await withSystem(async (tx) => {
     if (fx.createdTicketIds.length) await tx.delete(schema.tickets).where(inArray(schema.tickets.id, fx.createdTicketIds));
     if (fx.createdWorkflowIds.length) await tx.delete(schema.approvalWorkflows).where(inArray(schema.approvalWorkflows.id, fx.createdWorkflowIds));
+    if (fx.createdItemIds.length) await tx.delete(schema.catalogItems).where(inArray(schema.catalogItems.id, fx.createdItemIds));
+    if (fx.createdRuleIds.length) await tx.delete(schema.assignmentRules).where(inArray(schema.assignmentRules.id, fx.createdRuleIds));
+    if (fx.createdUserIds.length) await tx.delete(schema.users).where(inArray(schema.users.id, fx.createdUserIds));
+    if (fx.createdTeamIds.length) await tx.delete(schema.teams).where(inArray(schema.teams.id, fx.createdTeamIds));
+    // A completed pair visit logs time against the customer; `time_entries.customer_id` carries no foreign key, so the rows are removed by hand or the day's rollup meets a customer that no longer exists.
+    await tx.delete(schema.timeEntries).where(eq(schema.timeEntries.customerId, fx.customerId));
     await tx.delete(schema.customers).where(eq(schema.customers.id, fx.customerId));
-    await tx.delete(schema.services).where(inArray(schema.services.id, [fx.serviceId, fx.socServiceId]));
+    await tx.delete(schema.services).where(inArray(schema.services.id, [fx.serviceId, fx.socServiceId, ...fx.createdServiceIds]));
   });
 }
 
@@ -228,6 +262,14 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
     expectMissing,
     messageVars: () => ({ number: last.number, ...(count !== undefined ? { count } : {}) }),
   });
+  // ---- the configuration rules (commit 6): the same call refuses and, relaxed, saves; the template names the row.
+  const unique = (prefix: string) => `${prefix}_${fx.suffix}_${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
+  const namedPair = (refuse: () => Promise<unknown>, expectMissing: string[], name: string): EnforcementPair => ({ refuse, relaxed: refuse, expectMissing, messageVars: () => ({ name }) });
+  const engineerWithoutTeam = namedPair(async () => {
+    const r = await asAdmin((ctx) => createUser(ctx, { email: `pair.engineer.${unique('u')}@example.test`, name: `Pair engineer ${fx.suffix}`, userType: 'msp', roleIds: [{ roleId: fx.engineerRoleId }], sendWelcome: false }));
+    fx.createdUserIds.push(r.user.id);
+    return r;
+  }, ['a team'], `Pair engineer ${fx.suffix}`);
 
   return {
     // 1. No classification at all (the area alone is tested in tickets.test.ts: a root never counts).
@@ -370,5 +412,75 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
       const step = started.items.find((a) => a.status === 'pending')!;
       return asAdmin((ctx) => decide(ctx, t.id, step.id, 'approved', null));
     }, ['approve on behalf', 'a note']),
+
+    // ---- configuration completeness (commit 6): a configuration row saved incomplete; the relaxed pass saves it and the fixture drops it.
+    // 30. An active item without a fulfilment team (it has its category, so the team rule alone refuses).
+    'enforcement.catalog_item_team_required': namedPair(async () => {
+      const item = await asAdmin((ctx) => createItem(ctx, { key: unique('pair_team'), name: `Pair item team ${fx.suffix}`, ticketCategoryId: fx.firewallCategory }));
+      fx.createdItemIds.push(item.id);
+      return item;
+    }, ['a team'], `Pair item team ${fx.suffix}`),
+    // 31. An active item with a team but no ticket category.
+    'enforcement.catalog_item_category_required': namedPair(async () => {
+      const item = await asAdmin((ctx) => createItem(ctx, { key: unique('pair_category'), name: `Pair item category ${fx.suffix}`, teamId: fx.deskTeamId }));
+      fx.createdItemIds.push(item.id);
+      return item;
+    }, ['a ticket category'], `Pair item category ${fx.suffix}`),
+    // 32. An active service without a default team.
+    'enforcement.service_team_required': namedPair(async () => {
+      const svc = await asAdmin((ctx) => createService(ctx, { name: `Pair service ${fx.suffix}`, key: unique('pair_svc') }));
+      fx.createdServiceIds.push(svc.id);
+      return svc;
+    }, ['a default team'], `Pair service ${fx.suffix}`),
+    // 33. A configuration item made by hand without an owner team (the customer's rows cascade).
+    'enforcement.ci_owner_required': namedPair(() => asAdmin((ctx) => createCi(ctx, { customerId: fx.customerId, siteId: fx.siteId, typeId: fx.ciTypeId, name: `Pair CI ${fx.suffix}` })), ['an owner team'], `Pair CI ${fx.suffix}`),
+    // 35. A scheduled visit completed with its one required checklist item untouched (the missing words are the items' names).
+    'enforcement.visit_checklist_complete': {
+      refuse: async () => {
+        const v = await asAdmin((ctx) => createVisit(ctx, { customerId: fx.customerId, siteId: fx.siteId, typeId: fx.visitTypeId, title: `Pair visit ${fx.suffix}`, engineerId: fx.admin.id, scheduledStart: new Date(Date.now() - 2 * 3_600_000), scheduledEnd: new Date(Date.now() - 3_600_000), checklist: [{ item: 'Safety briefing', required: true }, { item: 'Photos', required: false }] }));
+        last = v;
+        return asAdmin((ctx) => completeVisit(ctx, v.id, { workSummary: 'Replaced the line card and tested the uplinks.' }));
+      },
+      relaxed() {
+        return this.refuse();
+      },
+      expectMissing: ['Safety briefing'],
+      messageVars: () => ({ count: 1, number: last.number }),
+    },
+    // 36. A programme that visits (the default) with no site.
+    'enforcement.pm_program_site_required': namedPair(() => asAdmin((ctx) => createProgram(ctx, { name: `Pair programme ${fx.suffix}`, customerId: fx.customerId, frequency: 'quarterly', startDate: '2026-01-01', leadDays: 14, graceDays: 7, checklist: [{ item: 'Clean filters', required: true }] })), ['a site'], `Pair programme ${fx.suffix}`),
+    // 39. Declared from the panel with no commander named (relaxed, the assignee stands in as before).
+    'enforcement.major_commander_required': statePair(async () => {
+      const t = await ready('Pair commander');
+      return asAdmin((ctx) => declareMajor(ctx, t.id, { reason: 'Site-wide outage' }));
+    }, ['an incident commander']),
+    // 40. A major incident resolved and closed before its post-incident review.
+    'enforcement.major_review_before_close': statePair(async () => {
+      const t = await ready('Pair review');
+      await asAdmin((ctx) => declareMajor(ctx, t.id, { reason: 'Site-wide outage', commanderUserId: fx.admin.id, notify: false }));
+      await resolve(t.id);
+      return asAdmin((ctx) => closeTicket(ctx, t.id, { closureCodeId: fx.closureCodeConfirmed }));
+    }, ['the post-incident review']),
+    // 49. A staff user created with no role.
+    'enforcement.user_role_required': namedPair(async () => {
+      const r = await asAdmin((ctx) => createUser(ctx, { email: `pair.norole.${unique('u')}@example.test`, name: `Pair user ${fx.suffix}`, userType: 'msp', sendWelcome: false }));
+      fx.createdUserIds.push(r.user.id);
+      return r;
+    }, ['a role'], `Pair user ${fx.suffix}`),
+    // 50. A team created with no manager.
+    'enforcement.team_manager_required': namedPair(async () => {
+      const team = await asAdmin((ctx) => createTeam(ctx, { key: unique('pair_team'), name: `Pair team ${fx.suffix}` }));
+      fx.createdTeamIds.push(team.id);
+      return team;
+    }, ['a manager'], `Pair team ${fx.suffix}`),
+    // 51. An active assignment rule under the team strategy with no team.
+    'enforcement.assignment_rule_team_required': namedPair(async () => {
+      const row = (await asAdmin((ctx) => createConfig(ctx, 'assignment-rules', { name: `Pair rule ${fx.suffix}`, conditions: { ticketTypes: ['request'] }, strategy: 'team', isActive: true }))) as { id: string };
+      fx.createdRuleIds.push(row.id);
+      return row;
+    }, ['a team'], `Pair rule ${fx.suffix}`),
+    // 56. An engineer (a role in `enforcement.msp_user_team_roles`) created in no team; 57 registers through it: an empty roles list reaches nobody.
+    'enforcement.msp_user_team_required': engineerWithoutTeam,
+    'enforcement.msp_user_team_roles': engineerWithoutTeam,
   };
 }

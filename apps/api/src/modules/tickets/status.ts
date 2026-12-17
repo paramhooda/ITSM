@@ -179,6 +179,8 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
   const [cab] = change?.cabMeetingId ? await tx.select({ decision: schema.cabMeetingItems.decision }).from(schema.cabMeetingItems).where(and(eq(schema.cabMeetingItems.meetingId, change.cabMeetingId), eq(schema.cabMeetingItems.ticketId, ticket.id))).limit(1) : [undefined];
   const pd = schema.problemDetails;
   const [problem] = ticket.type === 'problem' ? await tx.select({ rootCause: pd.rootCause, workaround: pd.workaround, permanentFix: pd.permanentFix, fixChangeId: pd.fixChangeId }).from(pd).where(eq(pd.ticketId, ticket.id)).limit(1) : [undefined];
+  // The major incident record (the review-before-close row reads it): a flagged incident alone has one that matters.
+  const [major] = ticket.isMajor ? await tx.select({ status: schema.majorIncidents.status }).from(schema.majorIncidents).where(eq(schema.majorIncidents.ticketId, ticket.id)).limit(1) : [undefined];
   return {
     type: ticket.type,
     assignedTeamId: ticket.assignedTeamId,
@@ -217,6 +219,8 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
     workaround: problem?.workaround ?? null,
     permanentFix: problem?.permanentFix ?? null,
     fixChangeId: problem?.fixChangeId ?? null,
+    isMajor: ticket.isMajor,
+    majorReviewDone: major?.status === 'review_done',
   };
 }
 
@@ -224,7 +228,7 @@ export async function loadTicketStateView(tx: Tx, ticket: TicketRow): Promise<Ti
 export const stateMoveContext = (ctx: Ctx, opts: Pick<StatusChangeOptions, 'flowSet' | 'action'>) => ({ isCustomer: isCustomerUser(ctx), flowSet: !!opts.flowSet, autoClose: opts.action === 'auto_close' });
 
 /**
- * The mandatory fields per state (Administration → Settings → Enforcement, keys 6–13, 15, 17, 18 and 20–25), checked once here for every
+ * The mandatory fields per state (Administration → Settings → Enforcement, keys 6–13, 15, 17, 18, 20–25 and 40), checked once here for every
  * path (the status endpoint, resolve, close, cancel, bulk, the boards, the portal, the assistant, the jobs) through the
  * shared `stateMissing` the web greys its menu with. Throws once with every missing field of every failing rule
  * (`details.rules`, `details.rule` the first) and nothing on a move to the status the ticket already has.

@@ -1,19 +1,21 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { and, eq, sql, inArray, isNull } from 'drizzle-orm';
+import { and, or, eq, sql, inArray, isNull } from 'drizzle-orm';
 import { OPTION_PARENT_TYPES, LEGACY_CATEGORY_MAP, LEGACY_SUBCATEGORY_MAP, AMC_LEGACY_CATEGORY_KEYS, AMC_LEGACY_SUBCATEGORY_KEYS } from '@itsm/shared';
 import { withSystem, closeDb, schema } from '../src/db/client';
 import { runAs } from '../src/core/context';
 import { loadPrincipal, type Principal } from '../src/core/principal';
 import { config } from '../src/config';
-import { seedDefaults } from '../src/seed/defaults';
+import { ValidationError } from '../src/core/errors';
+import { seedDefaults, applyCatalogItemsTeamUpgrade, CATALOG_ITEMS_TEAM_STAMP } from '../src/seed/defaults';
 import { OPTION_SEEDS, TEAM_SEEDS } from '../src/seed/options';
 import { CATALOG_REPORT, CLASSIFICATION_ROWS, REQUEST_ITEMS, REQUEST_FORMS, REQUEST_APPROVAL_WORKFLOW_KEY, TEAMS_MAP, CHANGE_TEMPLATE_ROWS, CHANGE_TEMPLATE_KEYS, CHANGE_TEMPLATE_JUSTIFICATION, DESTRUCTIVE_LOW_RISK_KEYS, READY_TO_ACTIVATE_KEYS, seedChangeTemplates } from '../src/seed/catalog';
-import { updateItem, deleteItem, validateFormSchema, bulkSetTeam, listItems } from '../src/modules/catalog/service';
+import { updateItem, deleteItem, validateFormSchema, bulkSetTeam, listItems, createItem } from '../src/modules/catalog/service';
 import * as changes from '../src/modules/changes/service';
 import { applyLegacyCategoryUpgrade, WORKPLACE_ITEM_KEYS, WORKPLACE_SUB_KEY } from '../src/seed/catalog/legacy';
 import { hasStamp } from '../src/seed/catalog/stamps';
 import { tombstone, isTombstoned, clearTombstone, tombstonedKeys } from '../src/seed/catalog/tombstones';
 import { buildApp } from '../src/core/app';
+import { withSetting } from './_settings';
 
 /**
  * The classification defaults loaded from the catalog masters (seed/catalog).
@@ -183,7 +185,7 @@ describe('classification defaults from the masters', () => {
     const before = await withSystem((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(schema.configOptions));
     // Tombstones are written by the delete paths other suites exercise on a shared database; the upgrade stamps are the fixed set.
     const stampsBefore = (await withSystem((tx) => tx.select().from(schema.seedStamps))).filter((s) => !s.name.startsWith('tombstone:'));
-    expect(stampsBefore.map((s) => s.name).sort()).toEqual(['assignment_rules_v1', 'assignment_rules_v2', 'catalog_keys_v1', 'customer_labels_v1', 'integration_defaults_v1', 'legacy_categories_v1', 'legacy_policies_v1', 'legacy_templates_v1', 'team_names_v1', 'team_shifts_v1']);
+    expect(stampsBefore.map((s) => s.name).sort()).toEqual(['assignment_rules_v1', 'assignment_rules_v2', 'catalog_items_team_v1', 'catalog_keys_v1', 'customer_labels_v1', 'integration_defaults_v1', 'legacy_categories_v1', 'legacy_policies_v1', 'legacy_templates_v1', 'team_names_v1', 'team_shifts_v1']);
     const network = byKey(roots).get('network')!;
     await withSystem((tx) => tx.update(schema.configOptions).set({ label: 'Network (edited)', updatedAt: new Date('2020-01-01T00:00:00Z') }).where(eq(schema.configOptions.id, network.id)));
     try {
@@ -495,8 +497,9 @@ describe('the service request catalog from the master (seed/catalog/items.ts)', 
       expect(whole.updated).toBe(25);
       const after2 = await withSystem((tx) => tx.select({ teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(inArray(schema.catalogItems.id, wireless.map((i) => i.id))));
       expect(after2.every((r) => r.teamId === teams.get('noc'))).toBe(true);
-      // null clears the team so the assignment rules decide; an inactive or unknown team is refused.
-      expect((await asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, null, five))).updated).toBe(5);
+      // null clears the team so the assignment rules decide: refused while the items are active (enforcement.catalog_item_team_required, commit 6), accepted with the rule relaxed; an inactive or unknown team is refused.
+      await expect(asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, null, five))).rejects.toThrow(/a fulfilment team before activating it/);
+      expect((await withSetting('enforcement.catalog_item_team_required', false, () => asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, null, five)))).updated).toBe(5);
       await expect(asAdmin((ctx) => bulkSetTeam(ctx, { sourceGroup: 'Wireless Network Team' }, '00000000-0000-0000-0000-000000000000'))).rejects.toThrow(/Team not found/);
       const audits = await withSystem((tx) => tx.select({ metadata: schema.auditLog.metadata }).from(schema.auditLog).where(and(eq(schema.auditLog.action, 'bulk_set_team'), eq(schema.auditLog.entityType, 'catalog_item'))));
       expect(audits.length).toBeGreaterThanOrEqual(3);
@@ -742,5 +745,87 @@ describe('standard-change candidate templates from the change activity master (c
     } finally {
       await withSystem((tx) => tx.update(schema.changeTemplates).set({ isActive: false }).where(inArray(schema.changeTemplates.id, ids)));
     }
+  });
+});
+
+describe('the fulfilment team and the ticket category on catalog items (commit 6)', () => {
+  const S = Math.random().toString(36).slice(2, 8);
+  let admin: Principal;
+  const asAdmin = <T,>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: `test-catalog-c6-${S}` }, fn);
+  const made: string[] = [];
+  const teamOf = async (key: string) => (await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, key)).limit(1)))[0]!.id;
+
+  beforeAll(async () => {
+    const [adm] = await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, config.ADMIN_EMAIL.toLowerCase())).limit(1));
+    admin = (await loadPrincipal(adm.id))!;
+  });
+
+  afterAll(async () => {
+    if (made.length) await withSystem((tx) => tx.delete(schema.catalogItems).where(inArray(schema.catalogItems.id, made)));
+  });
+
+  it('every loaded item and the nine workplace items carry a team and a ticket category; the nine workplace items sit on the Service Desk, backfilled once under catalog_items_team_v1 and left alone once edited', async () => {
+    const rows = await withSystem((tx) => tx.select({ id: schema.catalogItems.id, key: schema.catalogItems.key, teamId: schema.catalogItems.teamId, ticketCategoryId: schema.catalogItems.ticketCategoryId }).from(schema.catalogItems).where(or(sql`${schema.catalogItems.metadata}->>'system' = 'true'`, inArray(schema.catalogItems.key, WORKPLACE_ITEM_KEYS))));
+    expect(rows.filter((r) => !r.teamId).map((r) => r.key)).toEqual([]);
+    expect(rows.filter((r) => !r.ticketCategoryId).map((r) => r.key)).toEqual([]);
+    const desk = await teamOf('service_desk');
+    const nine = rows.filter((r) => WORKPLACE_ITEM_KEYS.includes(r.key));
+    expect(nine.length).toBe(9);
+    expect(nine.every((r) => r.teamId === desk)).toBe(true);
+    expect(await withSystem((tx) => hasStamp(tx, CATALOG_ITEMS_TEAM_STAMP))).toBe(true);
+    // An upgraded installation: one workplace item still has no team, an administrator moved another; the stamp is not there yet.
+    const noc = await teamOf('noc');
+    const [a, b] = nine;
+    try {
+      await withSystem(async (tx) => {
+        await tx.update(schema.catalogItems).set({ teamId: null }).where(eq(schema.catalogItems.id, a!.id));
+        await tx.update(schema.catalogItems).set({ teamId: noc }).where(eq(schema.catalogItems.id, b!.id));
+        await tx.delete(schema.seedStamps).where(eq(schema.seedStamps.name, CATALOG_ITEMS_TEAM_STAMP));
+      });
+      await withSystem((tx) => applyCatalogItemsTeamUpgrade(tx));
+      const after = new Map((await withSystem((tx) => tx.select({ id: schema.catalogItems.id, teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(inArray(schema.catalogItems.id, [a!.id, b!.id])))).map((r) => [r.id, r.teamId]));
+      expect(after.get(a!.id)).toBe(desk);
+      expect(after.get(b!.id)).toBe(noc);
+      const [stamp] = await withSystem((tx) => tx.select().from(schema.seedStamps).where(eq(schema.seedStamps.name, CATALOG_ITEMS_TEAM_STAMP)));
+      expect(stamp!.detail).toEqual({ updated: 1, keys: [a!.key] });
+      // Stamped, the backfill never runs again: a team cleared later stays cleared for the administrator to decide.
+      await withSystem((tx) => tx.update(schema.catalogItems).set({ teamId: null }).where(eq(schema.catalogItems.id, a!.id)));
+      await withSystem((tx) => applyCatalogItemsTeamUpgrade(tx));
+      expect((await withSystem((tx) => tx.select({ teamId: schema.catalogItems.teamId }).from(schema.catalogItems).where(eq(schema.catalogItems.id, a!.id))))[0]!.teamId).toBeNull();
+    } finally {
+      await withSystem((tx) => tx.update(schema.catalogItems).set({ teamId: desk }).where(inArray(schema.catalogItems.id, [a!.id, b!.id])));
+    }
+  });
+
+  it('30/31. an active item is saved only with a fulfilment team and a ticket category, both named in one refusal; an inactive one may lack both until it is activated; relaxed, the bare active item is saved; the list filters find the gaps', async () => {
+    const desk = await teamOf('service_desk');
+    const category = categories[0]!;
+    const bare = { key: `c6_bare_${S}`, name: `Bare item ${S}`, formSchema: [], portalVisible: false };
+    await withSetting('enforcement.catalog_item_team_required', true, () => withSetting('enforcement.catalog_item_category_required', true, async () => {
+      const err = (await asAdmin((ctx) => createItem(ctx, bare)).catch((e: unknown) => e)) as ValidationError & { details?: { rule?: string; missing?: string[]; fields?: string[]; rules?: { rule: string }[] } };
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err.message).toBe(`Give "Bare item ${S}" a fulfilment team before activating it. Missing: a team, a ticket category`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.catalog_item_team_required', missing: ['a team'], fields: ['teamId'] });
+      expect(err.details?.rules?.map((r) => r.rule)).toEqual(['enforcement.catalog_item_team_required', 'enforcement.catalog_item_category_required']);
+      const parked = await asAdmin((ctx) => createItem(ctx, { ...bare, isActive: false }));
+      made.push(parked.id);
+      await expect(asAdmin((ctx) => updateItem(ctx, parked.id, { isActive: true }))).rejects.toThrow(/a fulfilment team before activating it/);
+      await expect(asAdmin((ctx) => updateItem(ctx, parked.id, { isActive: true, teamId: desk }))).rejects.toThrow(`Give "Bare item ${S}" a ticket category`);
+      const live = await asAdmin((ctx) => updateItem(ctx, parked.id, { isActive: true, teamId: desk, ticketCategoryId: category.id }));
+      expect(live.isActive).toBe(true);
+      await expect(asAdmin((ctx) => updateItem(ctx, parked.id, { teamId: null }))).rejects.toThrow(/a fulfilment team/);
+      await expect(asAdmin((ctx) => updateItem(ctx, parked.id, { ticketCategoryId: null }))).rejects.toThrow(/a ticket category/);
+      // Deactivating needs nothing and may clear both.
+      const back = await asAdmin((ctx) => updateItem(ctx, parked.id, { isActive: false, teamId: null, ticketCategoryId: null }));
+      expect([back.teamId, back.ticketCategoryId]).toEqual([null, null]);
+      // The doors of Administration → Overview: the inactive gap shows among all items, not among the active ones.
+      expect((await asAdmin((ctx) => listItems(ctx, { withoutTeam: true }))).items.map((i) => i.id)).toContain(parked.id);
+      expect((await asAdmin((ctx) => listItems(ctx, { withoutCategory: true }))).items.map((i) => i.id)).toContain(parked.id);
+      expect((await asAdmin((ctx) => listItems(ctx, { withoutTeam: true, active: true }))).items.map((i) => i.id)).not.toContain(parked.id);
+    }));
+    const relaxed = await withSetting('enforcement.catalog_item_team_required', false, () => withSetting('enforcement.catalog_item_category_required', false, () => asAdmin((ctx) => createItem(ctx, { ...bare, key: `c6_relaxed_${S}` }))));
+    made.push(relaxed.id);
+    expect(relaxed.isActive).toBe(true);
+    expect([relaxed.teamId, relaxed.ticketCategoryId]).toEqual([null, null]);
   });
 });

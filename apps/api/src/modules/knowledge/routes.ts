@@ -69,6 +69,8 @@ export default async function routes(app: FastifyInstance) {
         expiring: z.coerce.boolean().optional(),
         /** Published and not reviewed for 12 months (same rule as the stats "stale" list). */
         needsReview: z.coerce.boolean().optional(),
+        /** Articles in no category (the door "Published articles without a category" of Administration → Overview). */
+        withoutCategory: z.coerce.boolean().optional(),
       }),
     },
   }, h((ctx, req) => svc.listArticles(ctx, req.query as svc.ArticleFilters)));

@@ -4,6 +4,7 @@ import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
+import { loadEnforcement, refuse } from '@/modules/config/enforcement';
 import { diffChanges } from '@/core/audit';
 import { countRows, searchLike } from '@/core/query';
 import { selectContractForTicket } from '@/modules/contracts/scope';
@@ -104,6 +105,13 @@ function assertSchedule(start: Date | null | undefined, end: Date | null | undef
 }
 
 const normalizeChecklist = (items: ChecklistItem[] | undefined | null) => (items ?? []).map((i) => ({ item: i.item, required: !!i.required, done: !!i.done, result: i.result ?? null, notes: i.notes ?? null }));
+
+/**
+ * A checklist item counts as handled when it is done or carries a result: ok, issue, or not applicable with a note saying
+ * why (`enforcement.visit_checklist_complete`). Required items left untouched hold the visit out of Completed.
+ */
+export const checklistItemHandled = (i: { done?: boolean | null; result?: string | null; notes?: string | null }) => !!i.done || i.result === 'ok' || i.result === 'issue' || (i.result === 'na' && !!i.notes?.trim());
+export const untouchedRequiredItems = <T extends { required?: boolean | null; done?: boolean | null; result?: string | null; notes?: string | null }>(items: readonly T[] | null | undefined): T[] => (items ?? []).filter((i) => !!i.required && !checklistItemHandled(i));
 
 async function visitTicketActivity(ctx: Ctx, v: Pick<VisitRow, 'ticketId' | 'customerId' | 'id' | 'number' | 'status' | 'title'>, summary: string, data: Record<string, unknown> = {}) {
   if (!v.ticketId) return;
@@ -569,6 +577,11 @@ export async function updateVisit(ctx: Ctx, id: string, patch: UpdateVisitInput)
   }
   if (patch.additionalEngineerIds !== undefined) values.additionalEngineerIds = [...new Set(patch.additionalEngineerIds.filter((x) => x !== (patch.engineerId ?? before.engineerId)))];
   if (patch.checklist !== undefined) values.checklist = normalizeChecklist(patch.checklist);
+  // 35. A completed visit's checklist stays complete: an edit that leaves a required item untouched is refused like the completion.
+  if (before.status === 'completed' && values.checklist !== undefined) {
+    const untouched = untouchedRequiredItems(values.checklist as { item?: string; required?: boolean; done?: boolean; result?: string | null; notes?: string | null }[]);
+    if (untouched.length && (await loadEnforcement(ctx.tx))['enforcement.visit_checklist_complete']) refuse('enforcement.visit_checklist_complete', { count: untouched.length, number: before.number }, untouched.map((i) => String(i.item ?? 'a required item')), ['checklist']);
+  }
   if (patch.scheduledStart !== undefined) values.scheduledStart = patch.scheduledStart;
   if (patch.scheduledEnd !== undefined) values.scheduledEnd = patch.scheduledEnd;
   assertSchedule(values.scheduledStart ?? before.scheduledStart, values.scheduledEnd ?? before.scheduledEnd);
@@ -666,6 +679,12 @@ export async function completeVisit(ctx: Ctx, id: string, input: CompleteVisitIn
   const workMinutes = input.workMinutes ?? Math.max(0, Math.round((actualEnd.getTime() - actualStart.getTime()) / 60_000));
   const engineerId = v.engineerId ?? userIdOf(ctx);
   const checklist = input.checklist !== undefined ? normalizeChecklist(input.checklist) : v.checklist;
+  // 35. Required checklist items must be handled (done, ok, issue, or not applicable with a note) before the visit completes.
+  const untouched = untouchedRequiredItems(checklist as { item?: string; required?: boolean; done?: boolean; result?: string | null; notes?: string | null }[]);
+  if (untouched.length) {
+    const enf = await loadEnforcement(tx);
+    if (enf['enforcement.visit_checklist_complete']) refuse('enforcement.visit_checklist_complete', { count: untouched.length, number: v.number }, untouched.map((i) => String(i.item ?? 'a required item')), ['checklist']);
+  }
   const consume = input.consumeEntitlement ?? true;
 
   const values: Partial<typeof V.$inferInsert> = {

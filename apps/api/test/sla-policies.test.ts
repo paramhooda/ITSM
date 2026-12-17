@@ -10,6 +10,7 @@ import * as contracts from '../src/modules/contracts/service';
 import * as services from '../src/modules/services/service';
 import { toolByName } from '../src/modules/ai/tools';
 import { addDays, todayStr } from '../src/modules/contracts/common';
+import { relaxConfigRules } from './_settings';
 
 /**
  * DB-backed tests for SLA policy administration and the service request catalog.
@@ -36,6 +37,13 @@ const createdServiceIds: string[] = [];
 async function asAdmin<T>(fn: Parameters<typeof runAs<T>>[2]) {
   return runAs(admin, { requestId: 'test' }, fn);
 }
+
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+// The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
+let restoreConfigRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreConfigRules = await relaxConfigRules();
+});
 
 beforeAll(async () => {
   await withSystem(async (tx) => {
@@ -414,3 +422,5 @@ describe('Service request catalog', () => {
     expect(() => catalog.validateFormData(fields, { level: 'admin' })).toThrow(ValidationError);
   });
 });
+
+afterAll(() => restoreConfigRules());

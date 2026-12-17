@@ -81,6 +81,8 @@ export default function AssignmentRulesPage() {
       { key: 'strategy', label: 'Strategy', options: STRATEGIES.map((s) => ({ value: s.value, label: s.label.split(' (')[0] })), predicate: (r, v) => r.strategy === v },
       { key: 'teamId', label: 'Team', options: teams, predicate: (r, v) => r.teamId === v },
     ],
+    // The Overview's "Active assignment rules without a team or engineer" door lands here with this on.
+    flags: [{ key: 'withoutTeam', label: 'Without a team or engineer', predicate: (r) => (r.strategy === 'user' ? !r.userId : !r.teamId) }],
     active: (r) => r.isActive,
     noun: ['rule', 'rules'],
     searchPlaceholder: 'Search rules, teams, engineers',
@@ -99,8 +101,9 @@ export default function AssignmentRulesPage() {
     { key: 'serviceIds', label: 'Services', type: 'multiselect', options: services },
     { key: 'customerIds', label: 'Customers', type: 'multiselect', options: customerOpts, hint: customers.isError ? 'Customer list unavailable' : undefined },
     { key: 'strategy', label: 'Strategy', type: 'select', required: true, section: 'Assignment', options: STRATEGIES, span: 2 },
-    { key: 'teamId', label: 'Team', type: 'select', options: teams, required: true },
-    { key: 'userId', label: 'Engineer', type: 'select', options: engineerOpts, visible: (v) => v.strategy === 'user', required: true },
+    // `enforcement.assignment_rule_team_required`: an active rule names where its tickets go (a team, or the engineer under the user strategy); a disabled rule may be saved half-built and is counted on the Overview.
+    { key: 'teamId', label: 'Team', type: 'select', options: teams, rule: 'enforcement.assignment_rule_team_required', ruleApplies: (v) => !!v.isActive && v.strategy !== 'user', hint: 'Under the engineer strategy the team is optional' },
+    { key: 'userId', label: 'Engineer', type: 'select', options: engineerOpts, visible: (v) => v.strategy === 'user', rule: 'enforcement.assignment_rule_team_required', ruleApplies: (v) => !!v.isActive, missingLabel: 'an engineer' },
   ];
 
   const initial: Values = editor.row

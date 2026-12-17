@@ -6,6 +6,7 @@ import { config } from '@/config';
 import { queueNotification, type NotificationChannel } from '@/modules/notifications/dispatch';
 import { loadTicket, loadTicketByNumber, requireAction, addActivity, reloadTicket, userIdOf, optionMap, toLabel, type TicketRow } from './common';
 import { notifyTicketEvent, ticketLink, type RecipientFlags } from './notify';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 
 /**
  * Major incident management. Declaring turns an incident into a programme: a bridge,
@@ -31,6 +32,11 @@ export interface DeclareInput {
   updateIntervalMinutes?: number;
   /** Skip the declared notification (ticket creation already notifies). */
   notify?: boolean;
+  /**
+   * Ticket creation's flag: the assignee, else the declarer, stands in as commander (the record shows a chip to confirm);
+   * the panel's declare never defaults under `enforcement.major_commander_required` and is refused without a named commander.
+   */
+  defaultCommander?: boolean;
 }
 
 export interface MajorPatch {
@@ -57,7 +63,7 @@ export interface MajorUpdateInput {
 
 const nextDue = (from: Date, minutes: number) => new Date(from.getTime() + minutes * 60_000);
 
-async function majorRow(tx: Tx, ticketId: string): Promise<MajorRow | null> {
+export async function majorRow(tx: Tx, ticketId: string): Promise<MajorRow | null> {
   const [row] = await tx.select().from(schema.majorIncidents).where(eq(schema.majorIncidents.ticketId, ticketId)).limit(1);
   return row ?? null;
 }
@@ -75,6 +81,13 @@ export async function declareCore(ctx: Ctx, ticket: TicketRow, input: DeclareInp
   await requireMspUser(ctx, input.commsLeadUserId, 'Communications lead');
   const now = new Date();
   const existing = await majorRow(ctx.tx, ticket.id);
+  // 39. A named commander on declare (`enforcement.major_commander_required`): the panel names one or is refused; the
+  // creation-time flag keeps the default (the assignee, else the declarer) and the record asks to confirm it.
+  const commander = input.commanderUserId ?? existing?.commanderUserId ?? null;
+  if (!commander && !input.defaultCommander) {
+    const enf = await loadEnforcement(ctx.tx);
+    if (enf['enforcement.major_commander_required']) refuseMissing('enforcement.major_commander_required', ['commanderUserId'], { number: ticket.number });
+  }
   const interval = input.updateIntervalMinutes ?? existing?.updateIntervalMinutes ?? 30;
   const values = {
     customerId: ticket.customerId,
@@ -84,7 +97,7 @@ export async function declareCore(ctx: Ctx, ticket: TicketRow, input: DeclareInp
     demotedAt: null,
     resolvedAt: null,
     bridgeUrl: input.bridgeUrl ?? existing?.bridgeUrl ?? null,
-    commanderUserId: input.commanderUserId ?? existing?.commanderUserId ?? ticket.assigneeId ?? userIdOf(ctx),
+    commanderUserId: commander ?? ticket.assigneeId ?? userIdOf(ctx),
     commsLeadUserId: input.commsLeadUserId ?? existing?.commsLeadUserId ?? null,
     portalBanner: input.portalBanner ?? existing?.portalBanner ?? true,
     updateIntervalMinutes: interval,
@@ -96,7 +109,8 @@ export async function declareCore(ctx: Ctx, ticket: TicketRow, input: DeclareInp
     ? await ctx.tx.update(schema.majorIncidents).set(values).where(eq(schema.majorIncidents.ticketId, ticket.id)).returning()
     : await ctx.tx.insert(schema.majorIncidents).values({ ticketId: ticket.id, ...values }).returning();
   await ctx.tx.update(schema.tickets).set({ isMajor: true, updatedAt: now, updatedBy: userIdOf(ctx), lastActivityAt: now }).where(eq(schema.tickets.id, ticket.id));
-  await addActivity(ctx, ticket, { type: 'major', summary: `Declared a major incident${input.reason ? `: ${input.reason}` : ''}`, data: { reason: input.reason ?? null, reactivated: !!existing }, customerVisible: true });
+  // `defaultCommander` on the activity: the record opened with the default (the assignee, else the declarer) in command, which the panel asks to confirm (`commanderDefaulted`).
+  await addActivity(ctx, ticket, { type: 'major', summary: `Declared a major incident${input.reason ? `: ${input.reason}` : ''}`, data: { reason: input.reason ?? null, reactivated: !!existing, defaultCommander: !commander }, customerVisible: true });
   await ctx.audit({ entityType: 'ticket', entityId: ticket.id, entityLabel: ticket.number, action: 'ticket.major_declare', customerId: ticket.customerId, metadata: { reason: input.reason ?? null } });
   if (input.notify !== false) {
     const fresh = await reloadTicket(ctx.tx, ticket.id);
@@ -130,7 +144,29 @@ export async function demoteMajor(ctx: Ctx, id: string, input: { reason?: string
   return getMajor(ctx, id);
 }
 
-async function userNames(tx: Tx, ids: (string | null | undefined)[]) {
+/**
+ * Whether the commander is still the one ticket creation (or a relaxed declare) defaulted to, with nobody having confirmed
+ * or changed them since: the declaration activity says the default applied (`defaultCommander`), a later major patch that
+ * names `commanderUserId` among its fields (the panel's Confirm sends the same id; a change sends another) clears it. Read
+ * from the activities, so no column is needed; the record and the ticket payload carry it as `commanderDefaulted`.
+ */
+export async function commanderDefaulted(tx: Tx, ticketId: string): Promise<boolean> {
+  const rows = await tx
+    .select({ data: schema.ticketActivities.data })
+    .from(schema.ticketActivities)
+    .where(and(eq(schema.ticketActivities.ticketId, ticketId), eq(schema.ticketActivities.activityType, 'major')))
+    .orderBy(schema.ticketActivities.createdAt, schema.ticketActivities.id);
+  let defaulted = false;
+  for (const r of rows) {
+    const d = r.data as { defaultCommander?: boolean; reactivated?: boolean; fields?: unknown; demoted?: boolean };
+    if (d.reactivated !== undefined) defaulted = !!d.defaultCommander;
+    else if (d.demoted) defaulted = false;
+    else if (Array.isArray(d.fields) && d.fields.includes('commanderUserId')) defaulted = false;
+  }
+  return defaulted;
+}
+
+export async function userNames(tx: Tx, ids: (string | null | undefined)[]) {
   const clean = [...new Set(ids.filter((x): x is string => !!x))];
   if (!clean.length) return new Map<string, string>();
   const rows = await tx.select({ id: schema.users.id, name: schema.users.name }).from(schema.users).where(inArray(schema.users.id, clean));
@@ -158,6 +194,7 @@ export async function getMajor(ctx: Ctx, id: string) {
       declaredByName: names.get(row.declaredBy ?? '') ?? null,
       commanderName: names.get(row.commanderUserId ?? '') ?? null,
       commsLeadName: names.get(row.commsLeadUserId ?? '') ?? null,
+      commanderDefaulted: row.status !== 'demoted' && !!row.commanderUserId && (await commanderDefaulted(ctx.tx, t.id)),
       pirActions: row.pirActions.map((a) => ({ ...a, ownerName: a.ownerId ? (names.get(a.ownerId) ?? a.ownerName ?? null) : null })),
       overdue: row.status === 'active' && !!row.nextUpdateDueAt && row.nextUpdateDueAt.getTime() < now,
     },
@@ -173,6 +210,11 @@ export async function updateMajor(ctx: Ctx, id: string, patch: MajorPatch) {
   if (!existing) throw new NotFoundError('Major incident');
   await requireMspUser(ctx, patch.commanderUserId, 'Incident commander');
   await requireMspUser(ctx, patch.commsLeadUserId, 'Communications lead');
+  // 39. The commander cannot be cleared on a record that is not demoted (the same rule the declare meets).
+  if (patch.commanderUserId === null && (patch.status ?? existing.status) !== 'demoted') {
+    const enf = await loadEnforcement(ctx.tx);
+    if (enf['enforcement.major_commander_required']) refuseMissing('enforcement.major_commander_required', ['commanderUserId'], { number: t.number });
+  }
   const now = new Date();
   const values: Partial<typeof schema.majorIncidents.$inferInsert> = { updatedAt: now };
   for (const k of ['bridgeUrl', 'bridgeNotes', 'commanderUserId', 'commsLeadUserId', 'portalBanner', 'updateIntervalMinutes', 'pirWhatHappened', 'pirImpact', 'pirRootCause', 'pirActions'] as const) {
@@ -195,7 +237,9 @@ export async function updateMajor(ctx: Ctx, id: string, patch: MajorPatch) {
   }
   await ctx.tx.update(schema.majorIncidents).set(values).where(eq(schema.majorIncidents.ticketId, t.id));
   const changed = Object.keys(values).filter((k) => k !== 'updatedAt');
-  const summary = patch.status === 'review_done' ? 'Post-incident review completed' : patch.status === 'resolved' ? 'Major incident marked resolved' : patch.status === 'active' ? 'Major incident re-opened' : `Major incident details updated (${changed.map((k) => k.replace(/([A-Z])/g, ' $1').toLowerCase()).join(', ')})`;
+  // The panel's Confirm sends the commander the record already has: the timeline says so, and the activity's fields clear `commanderDefaulted`.
+  const confirmed = changed.length === 1 && changed[0] === 'commanderUserId' && patch.commanderUserId === existing.commanderUserId;
+  const summary = patch.status === 'review_done' ? 'Post-incident review completed' : patch.status === 'resolved' ? 'Major incident marked resolved' : patch.status === 'active' ? 'Major incident re-opened' : confirmed ? 'Incident commander confirmed' : `Major incident details updated (${changed.map((k) => k.replace(/([A-Z])/g, ' $1').toLowerCase()).join(', ')})`;
   await addActivity(ctx, t, { type: 'major', summary, data: { fields: changed }, customerVisible: patch.status !== undefined });
   await ctx.audit({ entityType: 'ticket', entityId: t.id, entityLabel: t.number, action: 'ticket.major_update', customerId: t.customerId, metadata: { fields: changed } });
   return getMajor(ctx, id);

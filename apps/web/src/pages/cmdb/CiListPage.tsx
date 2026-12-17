@@ -60,7 +60,7 @@ interface Summary {
 }
 
 const DEFAULTS = { sort: 'updatedAt', order: 'desc' };
-const FILTER_KEYS = ['q', 'customerId', 'siteId', 'typeKey', 'status', 'environment', 'criticality', 'stale', 'hasAsset', 'discovered', 'withoutRelationships', 'unowned', 'ownerTeamId'];
+const FILTER_KEYS = ['q', 'customerId', 'siteId', 'typeKey', 'status', 'environment', 'criticality', 'stale', 'hasAsset', 'discovered', 'withoutRelationships', 'unowned', 'ownerTeamId', 'live'];
 const ORIGIN_OPTIONS = [
   { value: 'true', label: 'Discovered' },
   { value: 'false', label: 'Created manually' },
@@ -69,7 +69,7 @@ const ASSET_LINK_OPTIONS = [
   { value: 'true', label: 'Linked to an asset' },
   { value: 'false', label: 'No asset linked' },
 ];
-const IMPORT_COLUMNS = ['name', 'type', 'hostname', 'ipAddress', 'macAddress', 'serialNumber', 'manufacturer', 'model', 'osName', 'site', 'environment', 'criticality', 'status', 'description'];
+const IMPORT_COLUMNS = ['name', 'type', 'hostname', 'ipAddress', 'macAddress', 'serialNumber', 'manufacturer', 'model', 'osName', 'site', 'environment', 'criticality', 'status', 'ownerTeam', 'description'];
 
 export default function CiListPage() {
   const navigate = useNavigate();
@@ -93,7 +93,7 @@ export default function CiListPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.new, state.import]);
 
-  const query = useMemo(() => ({ page, pageSize, sort: state.sort, order: state.order, q: state.q, customerId: state.customerId, siteId: state.siteId, typeKey: state.typeKey, status: state.status, environment: state.environment, criticality: state.criticality, stale: state.stale, hasAsset: state.hasAsset, discovered: state.discovered, withoutRelationships: state.withoutRelationships, unowned: state.unowned, ownerTeamId: state.ownerTeamId }), [state, page, pageSize]);
+  const query = useMemo(() => ({ page, pageSize, sort: state.sort, order: state.order, q: state.q, customerId: state.customerId, siteId: state.siteId, typeKey: state.typeKey, status: state.status, environment: state.environment, criticality: state.criticality, stale: state.stale, hasAsset: state.hasAsset, discovered: state.discovered, withoutRelationships: state.withoutRelationships, unowned: state.unowned, ownerTeamId: state.ownerTeamId, live: state.live }), [state, page, pageSize]);
   const list = useQuery({ queryKey: ['cmdb', 'list', query], queryFn: () => get<{ items: CiRow[]; total: number }>('/cmdb/cis', query), placeholderData: (prev) => prev });
   const summary = useQuery({ queryKey: ['cmdb', 'summary', state.customerId ?? ''], queryFn: () => get<Summary>('/cmdb/summary', { customerId: state.customerId }) });
   const sm = summary.data;
@@ -161,6 +161,9 @@ export default function CiListPage() {
   if (state.stale === 'true') addApplied('stale', 'Stale · unseen 30d');
   if (state.withoutRelationships === 'true') addApplied('withoutRelationships', 'No relationships');
   if (state.unowned === 'true') addApplied('unowned', 'No owner team');
+  // The Overview's CMDB doors add `live=true`: the items not retired (a retired one is past owning).
+  if (state.live === 'true') addApplied('live', 'Not retired');
+  if (state.live === 'false') addApplied('live', 'Retired');
   const total = list.data?.total;
 
   const rail = (
@@ -202,6 +205,7 @@ export default function CiListPage() {
         <FilterToggle label="Stale · unseen 30 days" checked={state.stale === 'true'} onChange={(v) => set({ stale: v ? 'true' : undefined })} />
         <FilterToggle label="No relationships" checked={state.withoutRelationships === 'true'} onChange={(v) => set({ withoutRelationships: v ? 'true' : undefined })} />
         <FilterToggle label="No owner team" checked={state.unowned === 'true'} onChange={(v) => set({ unowned: v ? 'true' : undefined })} />
+        <FilterToggle label="Not retired" checked={state.live === 'true'} onChange={(v) => set({ live: v ? 'true' : undefined })} />
       </FilterGroup>
     </>
   );

@@ -5,10 +5,12 @@ import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, type Principal } from '../src/core/principal';
 import * as cmdb from '../src/modules/cmdb/service';
 import * as disc from '../src/modules/discovery/service';
+import { configurationCounts } from '../src/modules/config/service';
 import { reconcileFinding, applyFinding } from '../src/modules/discovery/apply';
 import { executeRun } from '../src/modules/discovery/runner';
 import { registerProvider } from '../src/modules/discovery/providers';
 import type { RawFinding } from '../src/modules/discovery/providers/types';
+import { relaxConfigRules, withSetting } from './_settings';
 
 /**
  * DB-backed tests for the discovery overview, cross-source run list, run
@@ -19,6 +21,12 @@ const hasDb = !!process.env.DATABASE_URL && !process.env.DATABASE_URL.startsWith
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const rawOf = (ip: string, hostname: string, extra: Partial<RawFinding> = {}): RawFinding => ({ ipAddress: ip, hostname, openPorts: [22], interfaces: [], neighbors: [], raw: { snmp: false }, suggestedTypeKey: 'other', ...extra });
+
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  if (hasDb) restoreConfigRules = await relaxConfigRules();
+});
 
 describe.skipIf(!hasDb)('discovery overview, runs, cancel, findings (database)', () => {
   const suffix = Math.random().toString(36).slice(2, 8);
@@ -68,6 +76,8 @@ describe.skipIf(!hasDb)('discovery overview, runs, cancel, findings (database)',
 
   afterAll(async () => {
     if (customerId) await withSystem((tx) => tx.delete(schema.customers).where(eq(schema.customers.id, customerId)));
+    // The restore runs here, inside the describe that owns the pool: a top-level afterAll would run after this closeDb.
+    await restoreConfigRules();
     await closeDb();
   });
 
@@ -212,5 +222,23 @@ describe.skipIf(!hasDb)('discovery overview, runs, cancel, findings (database)',
     const stats = await as((ctx) => disc.findingStats(ctx, { customerId }));
     expect(stats.byStatus).toEqual({ pending: 2, applied: 2 });
     expect((await as((ctx) => disc.discoveryOverview(ctx, customerId))).findings).toMatchObject({ pending: 2, pendingNew: 2, applied7d: 2 });
+  });
+
+  it('a discovered configuration item needs no owner team while the owner rule (commit 6) is on; Administration → Overview counts it apart from the ones made by hand', async () => {
+    await withSetting('enforcement.ci_owner_required', true, async () => {
+      const [source] = await withSystem((tx) => tx.insert(schema.discoverySources).values({ customerId, siteId, name: `owner rule ${suffix}`, config: {} }).returning());
+      const [run] = await withSystem((tx) => tx.insert(schema.discoveryRuns).values({ sourceId: source.id, customerId, status: 'running' }).returning());
+      const { finding } = await withSystem((tx) => reconcileFinding(tx, { sourceId: source.id, runId: run.id, customerId, siteId }, rawOf('10.50.0.88', `unowned-host-${suffix}`)));
+      const applied = await withSystem((tx) => applyFinding(tx, finding, SYSTEM));
+      expect(applied.created).toBe(true);
+      expect(applied.ci.ownerTeamId).toBeNull();
+      expect(applied.ci.discoverySource).toBe('network_scan');
+      const counts = await as((ctx) => configurationCounts(ctx));
+      expect(counts.cisDiscoveredUnowned).toBeGreaterThanOrEqual(1);
+      const discovered = await as((ctx) => cmdb.listCis(ctx, { page: 1, pageSize: 100, customerId, unowned: true, discovered: true, live: true, sort: 'name', order: 'asc' }));
+      expect(discovered.items.map((c) => c.name)).toContain(`unowned-host-${suffix}`);
+      const byHand = await as((ctx) => cmdb.listCis(ctx, { page: 1, pageSize: 100, customerId, unowned: true, discovered: false, live: true, sort: 'name', order: 'asc' }));
+      expect(byHand.items.map((c) => c.name)).not.toContain(`unowned-host-${suffix}`);
+    });
   });
 });

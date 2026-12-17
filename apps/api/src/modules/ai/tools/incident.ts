@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { listMajor, getMajor, declareMajor, demoteMajor, updateMajor, postMajorUpdate, addChild, type MajorPatch } from '@/modules/tickets/major';
+import { listMajor, getMajor, declareMajor, demoteMajor, updateMajor, postMajorUpdate, addChild, majorRow, type MajorPatch } from '@/modules/tickets/major';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 import { define, type PreviewDetail } from './types';
 import { ticketRef } from './core';
 import { ticketLink, iso, trunc, resolveTicket, resolveCustomerId, resolveEngineer, resolveTeam } from '../helpers';
@@ -79,7 +80,7 @@ export const INCIDENT: ReturnType<typeof define>[] = [
   define({
     name: 'declare_major',
     toolset: 'incident',
-    description: 'Declare an incident a major incident: opens the bridge programme (commander, communications lead, stakeholder update cadence, optional portal banner). Use only on explicit instruction naming the ticket.',
+    description: 'Declare an incident a major incident: opens the bridge programme (commander, communications lead, stakeholder update cadence, optional portal banner). Name the incident commander: the declare is refused without one unless an administrator relaxed that rule. Use only on explicit instruction naming the ticket.',
     inputSchema: z.object({ ticket: ticketRef, reason: z.string().max(1000).optional(), bridgeUrl: z.string().max(500).optional(), commander: z.string().max(200).optional().describe('Engineer name or email'), commsLead: z.string().max(200).optional(), updateIntervalMinutes: z.number().int().min(5).max(1440).optional(), portalBanner: z.boolean().optional() }),
     requires: ['tickets:major'],
     portal: null,
@@ -95,6 +96,8 @@ export const INCIDENT: ReturnType<typeof define>[] = [
     preview: async (ctx, input) => {
       const t = await resolveTicket(ctx, input.ticket);
       const [commander, commsLead] = await Promise.all([resolveEngineer(ctx, input.commander), resolveEngineer(ctx, input.commsLead)]);
+      // 39. Refused here, before the confirmation, as the declare would be: no commander named and none on an earlier record.
+      if (!commander && !(await majorRow(ctx.tx, t.id))?.commanderUserId && (await loadEnforcement(ctx.tx))['enforcement.major_commander_required']) refuseMissing('enforcement.major_commander_required', ['commanderUserId'], { number: t.number });
       const parts = [commander ? `${commander.name} as commander` : null, commsLead ? `${commsLead.name} as communications lead` : null, input.updateIntervalMinutes ? `updates every ${input.updateIntervalMinutes} min` : null, input.portalBanner ? 'a portal banner' : null].filter(Boolean);
       return `Declare ${short(t)} a major incident${parts.length ? ` with ${parts.join(', ')}` : ''}${input.reason ? ` (reason: ${input.reason.slice(0, 120)})` : ''}; the usual roles are notified`;
     },

@@ -4,14 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Link2, Unlink, Plus, Trash2, ChevronDown, MessageSquare, Info, Server, Ticket, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { get, post, del } from '@/api/client';
-import { Button, Card, Badge, LoadingBlock, ErrorBlock, Dialog, Field, Select, ConfirmDialog, EmptyState, Textarea } from '@/components/ui';
+import { Button, Card, Badge, LoadingBlock, ErrorBlock, Dialog, Field, Select, ConfirmDialog, EmptyState, Textarea, MissingLine } from '@/components/ui';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { RecordLayout, RecordHeader, RecordRibbon, RecordForm, RecordAttention, RelatedTabs, ActivityStream, useAuditStream, RailTabs, RailCard, RailRows, type FormSection } from '@/components/record';
 import { assetAttention } from '@/components/record/attention';
 import { useAuthStore } from '@/stores/auth';
-import { useLookups } from '@/hooks/useLookups';
+import { useLookups, useEnforcement } from '@/hooks/useLookups';
 import { fmtDate, fmtMoney, relativeTime } from '@/lib/format';
-import { ASSET_LIFECYCLE } from '@itsm/shared';
+import { ASSET_LIFECYCLE, enforcementIsRelaxed } from '@itsm/shared';
 import { AssetForm, type AssetRecord } from '@/components/assets/AssetForm';
 import { CoverageBadge, LifecycleBadge, type Coverage } from '@/components/assets/CoverageBadge';
 import { CiPicker, type CiMin } from '@/components/cmdb/CiPicker';
@@ -66,6 +66,8 @@ export default function AssetDetailPage() {
   const [lifecycle, setLifecycle] = useState<{ stage: string; notes: string } | null>(null);
   const [pickedCi, setPickedCi] = useState<CiMin | null>(null);
   const [ciTypeId, setCiTypeId] = useState('');
+  const [ciOwnerTeamId, setCiOwnerTeamId] = useState('');
+  const enf = useEnforcement();
   const canManage = !!a && can('assets:manage');
 
   const invalidate = () => {
@@ -77,7 +79,7 @@ export default function AssetDetailPage() {
     useMutation({ mutationFn: fn, onSuccess: () => { toast.success(ok); invalidate(); after?.(); }, onError: (e) => toast.error(errorMessage(e)) });
   const linkCi = act(() => post(`/assets/${id}/link-ci`, { ciId: pickedCi!.id }), 'CI linked', () => { setLinkOpen(false); setPickedCi(null); });
   const unlinkCi = act(() => post(`/assets/${id}/unlink-ci`), 'CI unlinked');
-  const createCi = act(() => post(`/assets/${id}/create-ci`, { typeId: ciTypeId }), 'CI created from asset', () => setCreateCiOpen(false));
+  const createCi = act(() => post(`/assets/${id}/create-ci`, { typeId: ciTypeId, ownerTeamId: ciOwnerTeamId || null }), 'CI created from asset', () => setCreateCiOpen(false));
   const changeLifecycle = act(() => post(`/assets/${id}/lifecycle`, { stage: lifecycle!.stage, notes: lifecycle!.notes || undefined }), 'Lifecycle updated', () => setLifecycle(null));
   const remove = useMutation({ mutationFn: () => del(`/assets/${id}`), onSuccess: () => { toast.success('Asset deleted'); invalidate(); navigate('/assets'); }, onError: (e) => toast.error(errorMessage(e)) });
 
@@ -85,6 +87,9 @@ export default function AssetDetailPage() {
   if (error || !a) return <ErrorBlock error={error} retry={() => refetch()} />;
 
   const transitions = TRANSITIONS[a.lifecycleStage] ?? [...ASSET_LIFECYCLE];
+  // `enforcement.ci_owner_required`, as the API reads it: the new CI is made by hand, so unless it starts retired it has an owner team.
+  const ciOwnerRequired = !enforcementIsRelaxed('enforcement.ci_owner_required', enf['enforcement.ci_owner_required']) && a.lifecycleStage !== 'retired' && a.lifecycleStage !== 'disposed';
+  const ciMissing = ciOwnerRequired && !ciOwnerTeamId ? ['an owner team'] : [];
   const mono = (v?: string | null) => (v ? <span className="font-mono text-[12.5px]">{v}</span> : null);
   // What needs attention (MSP staff only): coverage running out, lifecycle/status mismatch, no CI.
   const attention = isCustomer ? [] : assetAttention(a, { onLinkCi: canManage ? () => setLinkOpen(true) : undefined });
@@ -303,9 +308,12 @@ export default function AssetDetailPage() {
           <CiPicker customerId={a.customerId} value={pickedCi} onChange={setPickedCi} autoFocus />
         </Field>
       </Dialog>
-      <Dialog open={createCiOpen} onClose={() => setCreateCiOpen(false)} title="Create CI from asset" footer={<><Button variant="ghost" onClick={() => setCreateCiOpen(false)}>Cancel</Button><Button disabled={!ciTypeId} loading={createCi.isPending} onClick={() => createCi.mutate()}>Create</Button></>}>
-        <Field label="CI type" required hint={`Creates "${a.name}" with this asset's serial, manufacturer and model, linked both ways.`}>
+      <Dialog open={createCiOpen} onClose={() => setCreateCiOpen(false)} title="Create CI from asset" footer={<><MissingLine items={ciMissing} className="sm:mr-auto" /><Button variant="ghost" onClick={() => setCreateCiOpen(false)}>Cancel</Button><Button disabled={!ciTypeId || ciMissing.length > 0} loading={createCi.isPending} onClick={() => createCi.mutate()}>Create</Button></>}>
+        <Field label="CI type" required /* ui-lint: schema-required (a configuration item has a type) */ hint={`Creates "${a.name}" with this asset's serial, manufacturer and model, linked both ways.`}>
           <Select value={ciTypeId} onChange={(e) => setCiTypeId(e.target.value)} placeholder="Select type…" options={(lookups?.ciTypes ?? []).map((t) => ({ value: t.id, label: t.name }))} />
+        </Field>
+        <Field label="Owner team" rule="enforcement.ci_owner_required" required={ciOwnerRequired} testId="field-ownerTeamId">
+          <Select value={ciOwnerTeamId} onChange={(e) => setCiOwnerTeamId(e.target.value)} placeholder="—" options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))} />
         </Field>
       </Dialog>
       <Dialog open={!!lifecycle} onClose={() => setLifecycle(null)} title={`Move to ${lifecycle?.stage.replace(/_/g, ' ')}`} footer={<><Button variant="ghost" onClick={() => setLifecycle(null)}>Cancel</Button><Button loading={changeLifecycle.isPending} onClick={() => changeLifecycle.mutate()}>Confirm</Button></>}>

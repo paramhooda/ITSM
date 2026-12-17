@@ -9,15 +9,18 @@ import { AiUpstreamError, systemText, type AiProvider, type ChatOptions, type Ch
 import { availableTools, toolAvailable, toolByName, toolJsonSchema, ALL_TOOLS, ACTION_TOOLS } from '../src/modules/ai/tools';
 import * as ai from '../src/modules/ai/service';
 import * as sug from '../src/modules/ai/suggestions';
-import { relaxCreationRules, relaxStateRules } from './_settings';
+import { relaxCreationRules, relaxStateRules, relaxConfigRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The per-state rules (commit 4) as well: the fixtures resolve and close bare tickets; state-rules.test.ts and the guard test them.
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
   restoreStateRules = await relaxStateRules();
 });
 
@@ -440,6 +443,7 @@ describe('tool loop with a fake provider', () => {
 });
 
 afterAll(async () => {
+  await restoreConfigRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

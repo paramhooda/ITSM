@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { h } from '@/core/context';
 import { paginationSchema } from '@/core/pagination';
+import { boolQ } from '@/modules/tickets/schemas';
 import * as svc from './service';
 import { revokeNumber } from '@/modules/whatsapp/link';
 
@@ -14,7 +15,7 @@ export default async function routes(app: FastifyInstance) {
   // ---- users
   r.get('/iam/users', {
     preHandler: app.auth('admin:users', 'portal:manage_users'),
-    schema: { tags: ['iam'], querystring: paginationSchema.extend({ q: z.string().optional(), userType: z.enum(['msp', 'customer']).optional(), customerId: z.string().uuid().optional(), status: z.string().optional(), teamId: z.string().uuid().optional(), roleKey: z.string().optional(), sort: z.string().optional(), order: z.enum(['asc', 'desc']).optional() }) },
+    schema: { tags: ['iam'], querystring: paginationSchema.extend({ q: z.string().optional(), userType: z.enum(['msp', 'customer']).optional(), customerId: z.string().uuid().optional(), status: z.string().optional(), teamId: z.string().uuid().optional(), roleKey: z.string().max(500).optional(), withoutRole: boolQ, withoutTeam: boolQ, sort: z.string().optional(), order: z.enum(['asc', 'desc']).optional() }) },
   }, h((ctx, req) => svc.listUsers(ctx, req.query as svc.UserFilters)));
 
   r.get('/iam/users/:id', { preHandler: app.auth('admin:users', 'portal:manage_users'), schema: { tags: ['iam'], params: idParam } }, h((ctx, req) => svc.getUser(ctx, (req.params as { id: string }).id)));
@@ -68,9 +69,12 @@ export default async function routes(app: FastifyInstance) {
 
   r.put('/iam/users/:id/roles', {
     preHandler: app.auth('admin:users', 'portal:manage_users'),
-    schema: { tags: ['iam'], params: idParam, body: z.object({ assignments: z.array(z.object({ roleId: z.string().uuid(), customerId: z.string().uuid().nullable().optional() })) }) },
+    // `teamIds` (staff administrators only) writes the teams in the same transaction, so a queue role and its team are checked together.
+    schema: { tags: ['iam'], params: idParam, body: z.object({ assignments: z.array(z.object({ roleId: z.string().uuid(), customerId: z.string().uuid().nullable().optional() })), teamIds: z.array(z.string().uuid()).optional() }) },
   }, h(async (ctx, req) => {
-    await svc.setUserRoles(ctx, (req.params as { id: string }).id, (req.body as { assignments: { roleId: string; customerId?: string | null }[] }).assignments);
+    const body = req.body as { assignments: { roleId: string; customerId?: string | null }[]; teamIds?: string[] };
+    if (body.teamIds) ctx.require('admin:users');
+    await svc.setUserRoles(ctx, (req.params as { id: string }).id, body.assignments, { audit: true, teamIds: body.teamIds });
     return svc.getUser(ctx, (req.params as { id: string }).id);
   }));
 
@@ -107,11 +111,11 @@ export default async function routes(app: FastifyInstance) {
   }));
 
   // ---- teams
-  r.get('/iam/teams', { preHandler: app.auth(), schema: { tags: ['iam'] } }, h((ctx) => svc.listTeams(ctx)));
+  r.get('/iam/teams', { preHandler: app.auth(), schema: { tags: ['iam'], querystring: z.object({ withoutManager: boolQ }) } }, h((ctx, req) => svc.listTeams(ctx, req.query as svc.TeamFilters)));
   r.get('/iam/teams/directory', { preHandler: app.auth('tickets:read', 'admin:users'), schema: { tags: ['iam'] } }, h((ctx) => svc.teamDirectory(ctx)));
   r.post('/iam/teams', {
     preHandler: app.auth('admin:users'),
-    schema: { tags: ['iam'], body: z.object({ key: z.string().regex(/^[a-z0-9_]+$/).max(64), name: z.string().min(1).max(120), description: z.string().max(500).optional(), teamType: z.string().max(64).optional(), email: z.string().email().optional(), managerUserId: z.string().uuid().nullable().optional(), escalationPolicyId: z.string().uuid().nullable().optional() }) },
+    schema: { tags: ['iam'], body: z.object({ key: z.string().regex(/^[a-z0-9_]+$/).max(64), name: z.string().min(1).max(120), description: z.string().max(500).optional(), teamType: z.string().max(64).optional(), email: z.string().email().optional(), managerUserId: z.string().uuid().nullable().optional(), escalationPolicyId: z.string().uuid().nullable().optional(), isActive: z.boolean().optional() }) },
   }, h((ctx, req) => svc.createTeam(ctx, req.body as never)));
   r.patch('/iam/teams/:id', {
     preHandler: app.auth('admin:users'),

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { enforcementIsRelaxed, type Enforcement, type EnforcementKey } from '@itsm/shared';
-import { Button, Dialog, Drawer, Field, Input, Select, Textarea, Toggle } from '@/components/ui';
+import { ENFORCEMENT_RULES, enforcementFieldLabel, enforcementIsRelaxed, type Enforcement, type EnforcementKey } from '@itsm/shared';
+import { Button, Dialog, Drawer, Field, Input, MissingLine, Select, Textarea, Toggle } from '@/components/ui';
 import { useEnforcement } from '@/hooks/useLookups';
 import { cn } from '@/lib/utils';
 import { errorMessage } from './api';
@@ -23,6 +23,15 @@ export interface FieldSpec<V extends Values = Values> {
    * `useEnforcement`, and the field is rendered with `data-rule` for the web's mark check); `required` given overrides it.
    */
   rule?: EnforcementKey;
+  /**
+   * When the rule reads this row at all (an active catalog item, a rule that is switched on, a staff user in a queue
+   * role): false leaves the field optional although the rule is on, and the row is counted on Administration → Overview instead.
+   */
+  ruleApplies?: (values: V) => boolean;
+  /** The field's words on the missing line under Save ("a fulfilment team"); defaults to the registry's label for the key. */
+  missingLabel?: string;
+  /** How a custom field reads as empty for its rule (a list of role rows with no role chosen); defaults to `isEmptyValue`. */
+  isEmpty?: (value: unknown) => boolean;
   placeholder?: string;
   hint?: ReactNode;
   /** Grid columns the field spans (the form has 2 columns). */
@@ -44,10 +53,32 @@ export function isEmptyValue(v: unknown) {
   return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 }
 
-/** Whether a field is required: its own flag, else the enforcement rule it names (relaxed → optional). */
-export function fieldRequired<V extends Values>(f: Pick<FieldSpec<V>, 'required' | 'rule'>, enf: Enforcement): boolean {
+/** Whether a field is required: its own flag, else the enforcement rule it names (relaxed, or not reading this row → optional). */
+export function fieldRequired<V extends Values>(f: Pick<FieldSpec<V>, 'required' | 'rule' | 'ruleApplies'>, enf: Enforcement, values?: V): boolean {
   if (f.required !== undefined) return f.required;
-  return f.rule ? !enforcementIsRelaxed(f.rule, enf[f.rule]) : false;
+  if (!f.rule) return false;
+  if (values && f.ruleApplies && !f.ruleApplies(values)) return false;
+  return !enforcementIsRelaxed(f.rule, enf[f.rule]);
+}
+
+const RULE_ORDER = Object.keys(ENFORCEMENT_RULES);
+
+/**
+ * The words of the rule-required fields still empty ("a team", "a ticket category"), in the registry's rule order (the
+ * order the API reports them in when one save breaks two rules), then field order: the `MissingLine` under Save, which
+ * stays disabled while the list is not empty, so the form refuses in the words the API refuses with (`details.missing`).
+ * A field required by its own flag (a name, a key) is validated on submit instead.
+ */
+export function ruleMissing<V extends Values>(fields: readonly FieldSpec<V>[], values: V, enf: Enforcement): string[] {
+  const out: { label: string; rank: number }[] = [];
+  fields.forEach((f, i) => {
+    if (!f.rule || f.required !== undefined) return;
+    if (f.visible && !f.visible(values)) return;
+    if (f.type === 'boolean' || !fieldRequired(f, enf, values) || !(f.isEmpty ?? isEmptyValue)(values[f.key])) return;
+    const label = f.missingLabel ?? enforcementFieldLabel(f.key);
+    if (!out.some((o) => o.label === label)) out.push({ label, rank: RULE_ORDER.indexOf(f.rule) * 1000 + i });
+  });
+  return out.sort((a, b) => a.rank - b.rank).map((o) => o.label);
 }
 
 function validate<V extends Values>(fields: FieldSpec<V>[], values: V, enf: Enforcement) {
@@ -55,7 +86,7 @@ function validate<V extends Values>(fields: FieldSpec<V>[], values: V, enf: Enfo
   for (const f of fields) {
     if (f.visible && !f.visible(values)) continue;
     const v = values[f.key];
-    if (fieldRequired(f, enf) && f.type !== 'boolean' && isEmptyValue(v)) errors[f.key] = 'Required';
+    if (fieldRequired(f, enf, values) && f.type !== 'boolean' && isEmptyValue(v)) errors[f.key] = 'Required';
     if (f.type === 'json' && typeof v === 'string' && v.trim()) {
       try {
         JSON.parse(v);
@@ -80,7 +111,7 @@ export function FormFields<V extends Values>({ fields, values, setValues, errors
         const value = values[f.key];
         const set = (v: unknown) => setValues({ [f.key]: v } as Partial<V>);
         const opts = typeof f.options === 'function' ? f.options(values) : f.options ?? [];
-        const required = fieldRequired(f, enf);
+        const required = fieldRequired(f, enf, values);
         const span = f.span ?? (['textarea', 'json', 'multiselect', 'lines', 'custom', 'color'].includes(f.type) ? 2 : 1);
         let control: ReactNode;
         switch (f.type) {
@@ -134,7 +165,7 @@ export function FormFields<V extends Values>({ fields, values, setValues, errors
         return (
           <div key={f.key} className={cn(span === 2 && 'sm:col-span-2')}>
             {f.section && <div className="text-[11.5px] uppercase tracking-wide text-subtle font-semibold mb-2 mt-1">{f.section}</div>}
-            <Field label={f.label} hint={f.hint} error={errors[f.key]} required={required} rule={f.rule}>
+            <Field label={f.label} hint={f.hint} error={errors[f.key]} required={required} rule={f.rule} testId={`field-${f.key}`}>
               {control}
             </Field>
           </div>
@@ -162,13 +193,18 @@ export interface FormDialogProps<V extends Values> {
   extraActions?: ReactNode;
   /** Additional validation; return field errors. */
   validate?: (values: V) => Record<string, string> | undefined;
+  /**
+   * What a bespoke form (one that renders its own `FormFields`) still lacks under the enforcement rules, in the API's
+   * words; the dialog adds what its own `fields` lack, prints the line under Save and keeps Save disabled while any remain.
+   */
+  missing?: (values: V) => readonly string[];
 }
 
 /**
  * Generic create/edit form rendered from a field spec in a Dialog or Drawer.
  * Handles local state, required-field validation, submission and error toasts.
  */
-export function FormDialog<V extends Values>({ open, onClose, title, description, fields, initial, onSubmit, submitLabel = 'Save', variant = 'dialog', width, columns = 2, children, extraActions, validate: extraValidate }: FormDialogProps<V>) {
+export function FormDialog<V extends Values>({ open, onClose, title, description, fields, initial, onSubmit, submitLabel = 'Save', variant = 'dialog', width, columns = 2, children, extraActions, validate: extraValidate, missing: extraMissing }: FormDialogProps<V>) {
   const [values, setValuesState] = useState<V>(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -181,8 +217,11 @@ export function FormDialog<V extends Values>({ open, onClose, title, description
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const setValues = (patch: Partial<V>) => setValuesState((v) => ({ ...v, ...patch }));
+  // The rule-required fields still empty: Save is held with their words (the same words the API refuses with).
+  const missing = [...ruleMissing(fields, values, enf), ...(extraMissing?.(values) ?? [])].filter((m, i, all) => all.indexOf(m) === i);
 
   async function submit() {
+    if (missing.length) return;
     const errs = { ...validate(fields, values, enf), ...(extraValidate?.(values) ?? {}) };
     setErrors(errs);
     if (Object.keys(errs).length) {
@@ -222,11 +261,16 @@ export function FormDialog<V extends Values>({ open, onClose, title, description
   );
   const footer = (
     <>
-      {extraActions && <div className="mr-auto flex items-center gap-2">{extraActions}</div>}
+      {(extraActions || missing.length > 0) && (
+        <div className="basis-full sm:basis-auto sm:mr-auto flex flex-wrap items-center gap-2 min-w-0">
+          {extraActions}
+          <MissingLine items={missing} testId="form-missing" />
+        </div>
+      )}
       <Button variant="ghost" type="button" onClick={onClose} disabled={saving}>
         Cancel
       </Button>
-      <Button type="button" onClick={() => void submit()} loading={saving}>
+      <Button type="button" onClick={() => void submit()} loading={saving} disabled={missing.length > 0} title={missing.length ? `Missing: ${missing.join(', ')}` : undefined} data-testid="form-submit">
         {submitLabel}
       </Button>
     </>

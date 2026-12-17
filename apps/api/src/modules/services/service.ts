@@ -1,10 +1,11 @@
-import { eq, and, or, ilike, inArray, asc, sql, type SQL } from 'drizzle-orm';
+import { eq, and, or, ilike, inArray, isNull, asc, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { DOMAINS } from '@itsm/shared';
 import type { Tx } from '@/db/client';
 import { schema } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { NotFoundError, ConflictError, ValidationError } from '@/core/errors';
+import { loadEnforcement, refuseMissing } from '@/modules/config/enforcement';
 import { diffChanges } from '@/core/audit';
 import { optionLabels, userNames, contractStatusOptions, statusDisplay, uuidList, sequential } from '@/modules/contracts/common';
 import { COVERING_STATUSES } from '@/modules/contracts/schemas';
@@ -38,6 +39,8 @@ export const serviceListQuery = z.object({
   domain: z.enum(DOMAINS).optional(),
   includeInactive: z.enum(['true', 'false']).optional(),
   customerId: uuid.optional(),
+  /** Services without a default team (the door of Administration → Overview). */
+  withoutTeam: z.enum(['true', 'false']).optional(),
 });
 export type ServiceListQuery = z.infer<typeof serviceListQuery>;
 
@@ -111,9 +114,10 @@ async function decorate(tx: Tx, rows: (typeof s.$inferSelect)[]) {
 export type ServiceView = Awaited<ReturnType<typeof decorate>>[number];
 
 /** WHERE clauses shared by the flat list and the grouped catalog. */
-function listConditions(ctx: Ctx, q: Pick<ServiceListQuery, 'q' | 'domain' | 'includeInactive' | 'customerId'>) {
+function listConditions(ctx: Ctx, q: Pick<ServiceListQuery, 'q' | 'domain' | 'includeInactive' | 'customerId' | 'withoutTeam'>) {
   const conds: SQL[] = [];
   if (q.includeInactive !== 'true') conds.push(eq(s.isActive, true));
+  if (q.withoutTeam === 'true') conds.push(isNull(s.defaultTeamId));
   if (q.domain) conds.push(eq(s.domain, q.domain));
   if (q.q) conds.push(or(ilike(s.name, `%${q.q}%`), ilike(s.key, `%${q.q}%`), ilike(s.description, `%${q.q}%`))!);
   if (q.customerId) {
@@ -242,6 +246,17 @@ function values(input: Partial<ServiceInput>): Partial<typeof s.$inferInsert> {
   return v;
 }
 
+/**
+ * An active service has a default team (`enforcement.service_team_required`), so its tickets route somewhere other than
+ * the fallback; an inactive service may be saved without one (and is counted on Administration → Overview). `merged` is
+ * the row as it will stand: the input on create, before + patch on update.
+ */
+async function assertActiveServiceComplete(tx: Tx, merged: { name: string; isActive?: boolean | null; defaultTeamId?: string | null }) {
+  if (merged.isActive === false) return;
+  const enf = await loadEnforcement(tx);
+  if (enf['enforcement.service_team_required'] && !merged.defaultTeamId) refuseMissing('enforcement.service_team_required', ['defaultTeamId'], { name: merged.name });
+}
+
 async function option(tx: Tx, id: string) {
   const [row] = await tx.select({ id: schema.configOptions.id, type: schema.configOptions.type, parentId: schema.configOptions.parentId }).from(schema.configOptions).where(eq(schema.configOptions.id, id)).limit(1);
   return row;
@@ -280,6 +295,7 @@ export async function createService(ctx: Ctx, input: ServiceInput) {
   const key = await uniqueKey(ctx.tx, input.key?.trim() || slugify(input.name));
   if (input.key && key !== input.key) throw new ConflictError(`Service key ${input.key} already exists`);
   const v = await resolveCategories(ctx.tx, values(input));
+  await assertActiveServiceComplete(ctx.tx, { name: input.name, isActive: input.isActive ?? true, defaultTeamId: input.defaultTeamId });
   const [row] = await ctx.tx
     .insert(s)
     .values({ ...v, key, name: input.name, statusId: input.statusId === undefined ? await defaultStatus(ctx.tx) : input.statusId, domain: input.domain ?? 'general', isActive: input.isActive ?? true })
@@ -293,6 +309,7 @@ export async function updateService(ctx: Ctx, id: string, patch: Partial<Service
   const [before] = await ctx.tx.select().from(s).where(eq(s.id, id)).limit(1);
   if (!before) throw new NotFoundError('Service');
   const v = { ...(await resolveCategories(ctx.tx, values(patch), before)), updatedAt: new Date() };
+  await assertActiveServiceComplete(ctx.tx, { name: v.name ?? before.name, isActive: v.isActive ?? before.isActive, defaultTeamId: v.defaultTeamId !== undefined ? v.defaultTeamId : before.defaultTeamId });
   if (v.key && v.key !== before.key) {
     const unique = await uniqueKey(ctx.tx, v.key, id);
     if (unique !== v.key) throw new ConflictError(`Service key ${v.key} already exists`);

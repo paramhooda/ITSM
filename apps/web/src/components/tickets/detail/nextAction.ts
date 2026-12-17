@@ -56,7 +56,10 @@ export type ActionKey =
   | 'create-ci'
   | 'open-tasks'
   // The change plan (plans, window, CAB, review) and the problem analysis (root cause, workaround, fix): the folded section that holds the fields.
-  | 'open-plan';
+  | 'open-plan'
+  // Incident command (the major incident section): the remedy of the review-before-close rule, and the chip's Confirm on a commander in place by default.
+  | 'open-major'
+  | 'confirm-commander';
 
 export interface Action {
   key: ActionKey;
@@ -186,7 +189,7 @@ export interface StateRequirement {
  * pins the two lists equal): the lifecycle rows of commit 4 and the change and problem rows of commit 5 (plans, a window and
  * approval before Scheduled and Implementing, the CAB before Implementing, the implementation record to mark implemented, the
  * review before Closed, the root cause before Root Cause Identified and Known Error, the workaround before Known Error, the
- * fix before a problem is resolved). Written as string literals so `enforcement-marks.test.ts` finds each shipped key's mark here.
+ * fix before a problem is resolved) and the major-incident row of commit 6 (the post-incident review before Closed). Written as string literals so `enforcement-marks.test.ts` finds each shipped key's mark here.
  */
 export const STATE_RULES: readonly EnforcementKey[] = [
   'enforcement.team_before_work',
@@ -206,6 +209,7 @@ export const STATE_RULES: readonly EnforcementKey[] = [
   'enforcement.change_cab_before_implementing',
   'enforcement.problem_root_cause_required',
   'enforcement.problem_workaround_required',
+  'enforcement.major_review_before_close',
 ];
 
 /** The rules met on the change record itself (the plan section): the remedy opens it. */
@@ -225,7 +229,7 @@ const WAIT_BY_KEY: Record<string, WaitingOn> = { pending_customer: 'customer', p
 const reasonRequired = (s: LifecycleSettings, waitingOn: WaitingOn | null) => s.pendingReasonRequired === 'always' || (s.pendingReasonRequired === 'customer' && waitingOn === 'customer');
 
 /** The slice of the detail payload the per-state rules read. */
-export type StateTicket = Pick<TicketDetail, 'type' | 'status' | 'pending' | 'assignedTeamId' | 'assigneeId' | 'categoryId' | 'categoryIsArea' | 'subcategoryId' | 'priority' | 'primaryCiId' | 'primaryAssetId' | 'cis' | 'assets' | 'customerHasRegister' | 'tasks' | 'approvalStatus' | 'change' | 'problem' | 'resolutionNotes' | 'resolutionCode' | 'closureCode' | 'permissions'>;
+export type StateTicket = Pick<TicketDetail, 'type' | 'status' | 'pending' | 'assignedTeamId' | 'assigneeId' | 'categoryId' | 'categoryIsArea' | 'subcategoryId' | 'priority' | 'primaryCiId' | 'primaryAssetId' | 'cis' | 'assets' | 'customerHasRegister' | 'tasks' | 'approvalStatus' | 'change' | 'problem' | 'resolutionNotes' | 'resolutionCode' | 'closureCode' | 'permissions' | 'isMajor' | 'major'>;
 
 /**
  * The ticket as the shared per-state rules read it, from the detail payload (the API builds the same view from the row and
@@ -273,6 +277,9 @@ export function stateViewOf(t: StateTicket): TicketStateView {
     workaround: t.problem?.workaround ?? null,
     permanentFix: t.problem?.permanentFix ?? null,
     fixChangeId: t.problem?.fixChangeId ?? null,
+    // The major incident record, for the row of commit 6 (the review before closing).
+    isMajor: t.isMajor,
+    majorReviewDone: t.major?.status === 'review_done',
   };
 }
 
@@ -454,12 +461,14 @@ export function nextAction(ticket: TicketDetail, viewer: NextActionViewer, setti
       // The change record holds the plans, the window, the CAB row and the review; the problem record the root cause, the workaround and the fix: one link to the folded section, once.
       else if (CHANGE_RECORD_RULES.includes(r.rule) && !out.some((a) => a.key === 'open-plan')) out.push(...list(act('open-plan', 'Change plan', !viewer.isCustomer && !!on['open-plan'])));
       else if (PROBLEM_RECORD_RULES.includes(r.rule) && !out.some((a) => a.key === 'open-plan')) out.push(...list(act('open-plan', 'Problem analysis', !viewer.isCustomer && !!on['open-plan'])));
+      // The post-incident review lives on the Incident command section: one link to it.
+      else if (r.rule === 'enforcement.major_review_before_close') out.push(...list(act('open-major', 'Incident command', !viewer.isCustomer && !!on['open-major'])));
     }
     return out;
   };
   const chips = viewer.isCustomer
     ? []
-    : ticketAttention(ticket, now, { onAssignMe: on['assign-me'], onEscalate: on.escalate, onNudge: on.nudge ?? on.reply, onScope: on.scope, onDeclareMajor: on['declare-major'], onPostUpdate: on['post-update'] } satisfies TicketAttentionActions, { inBanner: true });
+    : ticketAttention(ticket, now, { onAssignMe: on['assign-me'], onEscalate: on.escalate, onNudge: on.nudge ?? on.reply, onScope: on.scope, onDeclareMajor: on['declare-major'], onPostUpdate: on['post-update'], onConfirmCommander: on['confirm-commander'] } satisfies TicketAttentionActions, { inBanner: true });
   // A known error with a workaround: the match arrives with the payload and reads as one chip (the Knowledge group has the detail).
   const ke = ticket.knownError;
   if (ke?.linked) {

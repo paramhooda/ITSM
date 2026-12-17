@@ -20,15 +20,18 @@ import { createTask, updateTask } from '../src/modules/tickets/activity';
 import * as handover from '../src/modules/handover/service';
 import * as boards from '../src/modules/boards/service';
 import { toolByName, availableTools } from '../src/modules/ai/tools';
-import { relaxCreationRules, relaxStateRules, withSetting } from './_settings';
+import { relaxCreationRules, relaxStateRules, withSetting, relaxConfigRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
 let restoreCreationRules: () => Promise<void> = async () => undefined;
 // The per-state rules too: the fixtures resolve bare tickets; the drop refusal case switches one rule back on with withSetting.
 let restoreStateRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
   restoreStateRules = await relaxStateRules();
 });
 
@@ -516,6 +519,7 @@ describe('settings', () => {
 });
 
 afterAll(async () => {
+  await restoreConfigRules();
   await restoreStateRules();
   await restoreCreationRules();
 });

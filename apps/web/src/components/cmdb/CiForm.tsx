@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { post, patch } from '@/api/client';
-import { Button, Drawer, Field, Input, Select, Textarea } from '@/components/ui';
-import { useLookups, useCustomersLookup } from '@/hooks/useLookups';
+import { enforcementIsRelaxed } from '@itsm/shared';
+import { Button, Drawer, Field, Input, MissingLine, Select, Textarea } from '@/components/ui';
+import { useLookups, useCustomersLookup, useEnforcement } from '@/hooks/useLookups';
 import { AttributeFields } from './AttributeFields';
 import { CI_STATUSES, CRITICALITIES, ENVIRONMENTS } from './CiTypeBadge';
 import { useSites, errorMessage } from './hooks';
@@ -33,6 +34,8 @@ export interface CiRecord {
   siemRef?: string | null;
   attributes: Record<string, unknown>;
   tags?: string[];
+  /** Set when discovery wrote the row; such an item is exempt from the owner-team rule and counted on the Overview instead. */
+  discoverySource?: string | null;
 }
 
 const TEXT_FIELDS = ['name', 'hostname', 'fqdn', 'ipAddress', 'macAddress', 'serialNumber', 'manufacturer', 'model', 'osName', 'osVersion', 'firmwareVersion', 'description', 'monitoringRef', 'siemRef'] as const;
@@ -52,6 +55,7 @@ function toForm(ci?: CiRecord | null): Record<string, string> {
 export function CiForm({ open, onClose, ci, defaultCustomerId, onSaved }: { open: boolean; onClose: () => void; ci?: CiRecord | null; defaultCustomerId?: string; onSaved?: (ci: CiRecord) => void }) {
   const qc = useQueryClient();
   const { lookups } = useLookups();
+  const enf = useEnforcement();
   const customers = useCustomersLookup();
   const [customerId, setCustomerId] = useState(ci?.customerId ?? defaultCustomerId ?? '');
   const [form, setForm] = useState(toForm(ci));
@@ -66,6 +70,10 @@ export function CiForm({ open, onClose, ci, defaultCustomerId, onSaved }: { open
   }, [open, ci, defaultCustomerId]);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const type = useMemo(() => lookups?.ciTypes.find((t) => t.id === form.typeId), [lookups, form.typeId]);
+  // `enforcement.ci_owner_required`, as the API reads it: an item made by hand (no discovery source) that is not retired has an
+  // owner team. The mark follows the rule and the row; Create/Save is held with the missing line until a team is chosen.
+  const ownerRequired = !enforcementIsRelaxed('enforcement.ci_owner_required', enf['enforcement.ci_owner_required']) && !ci?.discoverySource && form.status !== 'retired';
+  const missing = ownerRequired && !form.ownerTeamId ? ['an owner team'] : [];
 
   const save = useMutation({
     mutationFn: () => {
@@ -99,8 +107,9 @@ export function CiForm({ open, onClose, ci, defaultCustomerId, onSaved }: { open
       width="max-w-2xl"
       footer={
         <>
+          <MissingLine items={missing} className="sm:mr-auto" />
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!form.name || !form.typeId || !customerId}>{ci ? 'Save changes' : 'Create CI'}</Button>
+          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!form.name || !form.typeId || !customerId || missing.length > 0} data-testid="ci-form-submit">{ci ? 'Save changes' : 'Create CI'}</Button>
         </>
       }
     >
@@ -115,7 +124,7 @@ export function CiForm({ open, onClose, ci, defaultCustomerId, onSaved }: { open
           <Field label="Type" required>
             <Select value={form.typeId ?? ''} onChange={(e) => set('typeId', e.target.value)} placeholder="Select type…" options={(lookups?.ciTypes ?? []).map((t) => ({ value: t.id, label: t.name }))} />
           </Field>
-          <Field label="Name" required>
+          <Field label="Name" required testId="field-name">
             <Input value={form.name ?? ''} onChange={(e) => set('name', e.target.value)} />
           </Field>
           {text('hostname', 'Hostname')}
@@ -137,7 +146,7 @@ export function CiForm({ open, onClose, ci, defaultCustomerId, onSaved }: { open
           <Field label="Status">
             <Select value={form.status} onChange={(e) => set('status', e.target.value)} options={CI_STATUSES.map((v) => ({ value: v, label: v }))} />
           </Field>
-          <Field label="Owner team">
+          <Field label="Owner team" rule="enforcement.ci_owner_required" required={ownerRequired} hint={ci?.discoverySource ? 'Discovered item: an owner can be set later; until then it is counted on Administration → Overview' : undefined} testId="field-ownerTeamId">
             <Select value={form.ownerTeamId ?? ''} onChange={(e) => set('ownerTeamId', e.target.value)} placeholder="—" options={(lookups?.teams ?? []).map((t) => ({ value: t.id, label: t.name }))} />
           </Field>
           {text('monitoringRef', 'Monitoring reference', { placeholder: 'PRTG device id / sensor' })}

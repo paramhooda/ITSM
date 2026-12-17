@@ -12,6 +12,7 @@ import { expandTargets, suggestType, manufacturerFromSysObjectId, parseSysDescr 
 import { isCronDue } from '../src/modules/discovery/runner';
 import { parseCsv } from '../src/modules/assets/csv';
 import type { RawFinding } from '../src/modules/discovery/providers/types';
+import { relaxConfigRules, withSetting } from './_settings';
 
 // ---------------------------------------------------------------- pure unit tests (no DB)
 
@@ -111,6 +112,12 @@ describe('scheduler + csv + attribute validation (pure)', () => {
 
 const hasDb = !!process.env.DATABASE_URL && !process.env.DATABASE_URL.startsWith('x');
 
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  if (hasDb) restoreConfigRules = await relaxConfigRules();
+});
+
 describe.skipIf(!hasDb)('cmdb + assets + discovery (database)', () => {
   let customerId: string;
   let siteId: string;
@@ -155,6 +162,8 @@ describe.skipIf(!hasDb)('cmdb + assets + discovery (database)', () => {
 
   afterAll(async () => {
     if (customerId) await withSystem((tx) => tx.delete(schema.customers).where(eq(schema.customers.id, customerId)));
+    // The restore runs here, inside the describe that owns the pool: a top-level afterAll would run after this closeDb.
+    await restoreConfigRules();
     await closeDb();
   });
 
@@ -328,5 +337,48 @@ describe.skipIf(!hasDb)('cmdb + assets + discovery (database)', () => {
     await as((ctx) => cmdb.deleteRelationship(ctx, vm.relationships.outbound[0].id));
     const [tmp] = await withSystem((tx) => tx.insert(schema.cis).values({ customerId, typeId: types.other, name: 'tmp' }).returning());
     await expect(as((ctx) => cmdb.deleteCi(ctx, tmp.id))).resolves.toEqual({ deleted: true });
+  });
+
+  it('33. a configuration item made by hand is saved only with an owner team; a retired one is past owning; clearing the owner of a live item is refused; relaxed, the bare item is saved; the list filter finds it', async () => {
+    const [team] = await withSystem((tx) => tx.select({ id: schema.teams.id }).from(schema.teams).where(eq(schema.teams.key, 'infra')).limit(1));
+    await withSetting('enforcement.ci_owner_required', true, async () => {
+      const err = (await as((ctx) => cmdb.createCi(ctx, { customerId, siteId, typeId: types.virtual_machine, name: `unowned-${suffix}` })).catch((e: unknown) => e)) as Error & { details?: Record<string, unknown> };
+      expect(err.message).toBe(`Name the owner team of unowned-${suffix}`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.ci_owner_required', missing: ['an owner team'], fields: ['ownerTeamId'] });
+      const owned = await as((ctx) => cmdb.createCi(ctx, { customerId, siteId, typeId: types.virtual_machine, name: `owned-${suffix}`, ownerTeamId: team!.id }));
+      expect(owned.ownerTeamId).toBe(team!.id);
+      await expect(as((ctx) => cmdb.updateCi(ctx, owned.id, { ownerTeamId: null }))).rejects.toThrow(/owner team/);
+      const retired = await as((ctx) => cmdb.createCi(ctx, { customerId, siteId, typeId: types.virtual_machine, name: `retired-${suffix}`, status: 'retired' }));
+      expect(retired.ownerTeamId).toBeNull();
+      const released = await as((ctx) => cmdb.updateCi(ctx, owned.id, { status: 'retired', ownerTeamId: null }));
+      expect(released.ownerTeamId).toBeNull();
+    });
+    const relaxed = await withSetting('enforcement.ci_owner_required', false, () => as((ctx) => cmdb.createCi(ctx, { customerId, siteId, typeId: types.virtual_machine, name: `relaxed-${suffix}` })));
+    expect(relaxed.ownerTeamId).toBeNull();
+    // The door of Administration → Overview: live, hand-made, unowned.
+    const unowned = await as((ctx) => cmdb.listCis(ctx, { page: 1, pageSize: 100, customerId, unowned: true, discovered: false, live: true, sort: 'name', order: 'asc' }));
+    expect(unowned.items.map((c) => c.name)).toContain(`relaxed-${suffix}`);
+    expect(unowned.items.map((c) => c.name)).not.toContain(`retired-${suffix}`);
+    expect(unowned.items.map((c) => c.name)).not.toContain(`owned-${suffix}`);
+  });
+
+  it('33. the other doors to a hand-made item hold the same rule: Create CI from asset, the CSV import and the bulk owner action', async () => {
+    const [team] = await withSystem((tx) => tx.select({ id: schema.teams.id, key: schema.teams.key }).from(schema.teams).where(eq(schema.teams.key, 'infra')).limit(1));
+    await withSetting('enforcement.ci_owner_required', true, async () => {
+      // Create CI from asset: refused without an owner team, saved with one.
+      const asset = await as((ctx) => assets.createAsset(ctx, { customerId, name: `Asset fw ${suffix}`, lifecycleStage: 'deployed' } as never));
+      await expect(as((ctx) => assets.createCiFromAsset(ctx, asset.id, types.firewall))).rejects.toThrow(`Name the owner team of Asset fw ${suffix}`);
+      const linked = await as((ctx) => assets.createCiFromAsset(ctx, asset.id, types.firewall, { ownerTeamId: team!.id }));
+      expect((await as((ctx) => cmdb.getCi(ctx, linked.ci!.id))).ownerTeamId).toBe(team!.id);
+      // CSV import: a row without an owner team fails with the rule's words; with the ownerTeam column it is created.
+      const csv = Buffer.from(`name,type,ownerTeam\nimp-bare-${suffix},server,\nimp-owned-${suffix},server,${team!.key}\nimp-bad-${suffix},server,no-such-team\n`);
+      const res = await as((ctx) => cmdb.importCis(ctx, customerId, csv));
+      expect(res.created).toBe(1);
+      expect(res.errors.map((e) => e.message)).toEqual([`Name the owner team of imp-bare-${suffix}`, 'Unknown team "no-such-team"']);
+      // Bulk: clearing the owner of a live hand-made item is refused per row.
+      const bulk = await as((ctx) => cmdb.bulkUpdateCis(ctx, { ids: [linked.ci!.id], action: 'ownerTeam', payload: { ownerTeamId: null } } as never));
+      expect(bulk).toMatchObject({ succeeded: 0, failed: 1 });
+      expect(bulk.errors[0].message).toMatch(/Name the owner team of/);
+    });
   });
 });

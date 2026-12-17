@@ -39,7 +39,7 @@ const TABS: { value: Tab; label: string }[] = [
   { value: 'performance', label: 'Performance' },
 ];
 const DEFAULTS = { tab: 'schedule', status: 'planned,scheduled,rescheduled,missed', sort: 'plannedDate', order: 'asc' };
-const FILTER_KEYS = ['q', 'customerId', 'status', 'from', 'to', 'engineerId', 'teamId', 'overdue', 'mine', 'frequency', 'isActive', 'siteId', 'programId'];
+const FILTER_KEYS = ['q', 'customerId', 'status', 'from', 'to', 'engineerId', 'teamId', 'overdue', 'mine', 'frequency', 'isActive', 'siteId', 'programId', 'incomplete'];
 const LEGEND: Record<string, string> = { planned: 'bg-slate-400', scheduled: 'bg-blue-400', rescheduled: 'bg-indigo-400', completed: 'bg-emerald-400', missed: 'bg-red-400', cancelled: 'bg-gray-300' };
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -89,7 +89,7 @@ export default function MaintenancePage() {
 
   const statuses = (state.status ?? '').split(',').filter(Boolean);
   const toggleStatus = (key: string) => set({ status: (statuses.includes(key) ? statuses.filter((s) => s !== key) : [...statuses, key]).join(',') });
-  const activeFilterCount = ['q', 'customerId', 'from', 'to', 'engineerId', 'teamId', 'overdue', 'mine', 'frequency', 'isActive', 'siteId', 'programId'].filter((k) => state[k]).length + (state.status !== DEFAULTS.status ? 1 : 0);
+  const activeFilterCount = ['q', 'customerId', 'from', 'to', 'engineerId', 'teamId', 'overdue', 'mine', 'frequency', 'isActive', 'siteId', 'programId', 'incomplete'].filter((k) => state[k]).length + (state.status !== DEFAULTS.status ? 1 : 0);
   const clearFilters = () => set(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])));
   const canManage = can('pm:manage');
   const teams = lookups?.teams ?? [];
@@ -125,6 +125,8 @@ export default function MaintenancePage() {
     if (state.teamId) p.assignedTeamId = state.teamId;
     if (state.engineerId) p.assignedEngineerId = state.engineerId;
     if (state.isActive) p.isActive = state.isActive;
+    // The Overview's "Maintenance programmes without a site or a checklist" door: the server's `incomplete` filter.
+    if (state.incomplete === 'true') p.incomplete = 'true';
     return p;
   }, [state, page, pageSize]);
   const programs = useQuery({ queryKey: pmKeys.programs(progParams), queryFn: () => pmApi.programs(progParams), enabled: tab === 'programs', placeholderData: (prev) => prev });
@@ -150,6 +152,7 @@ export default function MaintenancePage() {
   if (state.teamId) applied.push({ key: 'teamId', label: `Team: ${teams.find((t) => t.id === state.teamId)?.name ?? '…'}`, onRemove: () => set({ teamId: undefined }) });
   if (tab === 'programs' && state.frequency) applied.push({ key: 'frequency', label: `Frequency: ${FREQUENCY_LABELS[state.frequency as PmFrequency] ?? state.frequency}`, onRemove: () => set({ frequency: undefined }) });
   if (tab === 'programs' && state.isActive) applied.push({ key: 'isActive', label: state.isActive === 'true' ? 'Active programs' : 'Inactive programs', onRemove: () => set({ isActive: undefined }) });
+  if (tab === 'programs' && state.incomplete === 'true') applied.push({ key: 'incomplete', label: 'Without a site or a checklist', onRemove: () => set({ incomplete: undefined }) });
   if (listView && (state.from || state.to)) applied.push({ key: 'dates', label: `Due ${state.from ? `from ${fmtDate(state.from)}` : ''}${state.from && state.to ? ' ' : ''}${state.to ? `to ${fmtDate(state.to)}` : ''}`, onRemove: () => set({ from: undefined, to: undefined }) });
   if (listView && state.overdue === 'true') applied.push({ key: 'overdue', label: 'Overdue', onRemove: () => set({ overdue: undefined }) });
   if (tab === 'schedule' && state.mine === 'true') applied.push({ key: 'mine', label: 'Assigned to me', onRemove: () => set({ mine: undefined }) });
@@ -185,6 +188,9 @@ export default function MaintenancePage() {
           </FilterGroup>
           <FilterGroup label="Active">
             <FilterOptions options={[{ value: 'true', label: 'Active only' }, { value: 'false', label: 'Inactive only' }]} value={state.isActive} onChange={(v) => set({ isActive: v as string | undefined })} />
+          </FilterGroup>
+          <FilterGroup label="Completeness" hint="Programmes whose visits have no site to go to, or no checklist to work through" defaultOpen={state.incomplete === 'true'}>
+            <FilterToggle label="Without a site or a checklist" checked={state.incomplete === 'true'} onChange={(v) => set({ incomplete: v ? 'true' : undefined })} />
           </FilterGroup>
         </>
       )}

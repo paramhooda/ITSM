@@ -75,6 +75,8 @@ export interface ArticleFilters extends Pagination {
   updatedTo?: string;
   expiring?: boolean;
   needsReview?: boolean;
+  /** Articles in no category. */
+  withoutCategory?: boolean;
   sort?: string;
   order?: 'asc' | 'desc';
 }
@@ -101,6 +103,7 @@ export async function listArticles(ctx: Ctx, f: ArticleFilters) {
   if (f.updatedTo) conds.push(sql`${a.updatedAt} < ${f.updatedTo}::date + interval '1 day'`);
   if (f.expiring) conds.push(sql`${a.expiresAt} IS NOT NULL AND ${a.expiresAt} <= now() + interval '30 days'`);
   if (f.needsReview) conds.push(and(eq(a.status, 'published'), sql`coalesce(${a.reviewedAt}, ${a.publishedAt}, ${a.updatedAt}) < now() - interval '12 months'`)!);
+  if (f.withoutCategory) conds.push(sql`${a.categoryId} IS NULL`);
   const where = and(...conds.filter((c): c is SQL => !!c));
   const [{ count }] = await ctx.tx.select({ count: sql<number>`count(*)::int` }).from(a).where(where);
   const term = f.q?.trim();

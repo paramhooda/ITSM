@@ -23,7 +23,7 @@ import * as portal from '../src/modules/portal/service';
 import { createConfig, updateConfig, deleteConfig, customersWithoutApproverCount } from '../src/modules/config/service';
 import { customerUsers, listCustomers } from '../src/modules/customers/service';
 import { customerListQuery } from '../src/modules/customers/schemas';
-import { withSetting, relaxCreationRules, relaxStateRules, relaxChangeRules } from './_settings';
+import { withSetting, relaxCreationRules, relaxStateRules, relaxChangeRules, relaxConfigRules } from './_settings';
 
 // The creation rules (Administration → Settings → Enforcement) are relaxed for this file alone: it builds bare tickets to test something else; tickets.test.ts and enforcement-registry.test.ts test the rules.
 // The restore hook sits at the end of the file so it runs before the file's own afterAll closes the pool (after hooks run in reverse order).
@@ -32,8 +32,11 @@ let restoreCreationRules: () => Promise<void> = async () => undefined;
 let restoreStateRules: () => Promise<void> = async () => undefined;
 // The change, problem and approval rules (commit 5) as well: the fixtures request approval on bare changes and decide steps as the administrator; the cases at the end of this file turn each rule on where they test it.
 let restoreChangeRules: () => Promise<void> = async () => undefined;
+// The configuration completeness rules (commit 6) are relaxed for this file alone: it builds bare services, items, configuration items or teams to test something else; the per-module tests and enforcement-registry.test.ts test the rules.
+let restoreConfigRules: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   restoreCreationRules = await relaxCreationRules();
+  restoreConfigRules = await relaxConfigRules();
   restoreChangeRules = await relaxChangeRules();
   // The expiry sweep of this file reaches every overdue approval in the database, the demo's changes included: the change approval gate stays on so those land on Draft, waiting for approval, as the rules say.
   restoreStateRules = await relaxStateRules({ except: ['enforcement.change_approval_before_scheduled'] });
@@ -1109,6 +1112,7 @@ describe('the approval rules (Administration → Settings → Enforcement, commi
 });
 
 afterAll(async () => {
+  await restoreConfigRules();
   await restoreChangeRules();
   await restoreStateRules();
   await restoreCreationRules();

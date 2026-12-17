@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ticketAttention } from './attention';
+import { catalogItemAttention, ciAttention, teamAttention, ticketAttention } from './attention';
 import type { OptionLabel, SlaMetricSummary, TicketDetail, TicketPermissions } from '@/components/tickets/types';
 
 /** The ticket rules that changed with the state banner: the awaiting-customer flag from the first minute, its suppression inside the banner, the low rating. */
@@ -64,5 +64,31 @@ describe('ticketAttention: the low rating', () => {
   it('the rating flag is also carried by a reopened working ticket', () => {
     const items = ticketAttention(ticket({ survey: rated(1) }), NOW);
     expect(items.map((i) => i.key)).toContain('low-rating');
+  });
+});
+
+describe('the configuration twins: the record says what the Overview counts', () => {
+  it('an active team without a manager reads "No manager" with Edit (a link or a handler); a manager, or an inactive team, is quiet', () => {
+    expect(teamAttention({ isActive: true, managerUserId: null }, { editTo: '/admin/teams?edit=t1' })).toEqual([{ key: 'no-manager', tone: 'warn', text: 'No manager', action: { label: 'Edit', to: '/admin/teams?edit=t1' } }]);
+    const onEdit = () => {};
+    expect(teamAttention({ isActive: true, manager: null }, { onEdit })[0]?.action).toEqual({ label: 'Edit', onClick: onEdit });
+    expect(teamAttention({ isActive: true, manager: { id: 'u1' } })).toEqual([]);
+    expect(teamAttention({ isActive: false, managerUserId: null })).toEqual([]);
+  });
+  it('an active catalog item without a fulfilment team or a ticket category reads one chip per gap, each with Edit; an inactive item is quiet', () => {
+    const onEdit = () => {};
+    expect(catalogItemAttention({ isActive: true, teamId: null, ticketCategoryId: null }, { onEdit }).map((i) => [i.key, i.tone, i.text, i.action?.label])).toEqual([
+      ['no-team', 'warn', 'No fulfilment team', 'Edit'],
+      ['no-category', 'warn', 'No ticket category', 'Edit'],
+    ]);
+    expect(catalogItemAttention({ isActive: true, teamId: 'team1', ticketCategoryId: 'cat1' })).toEqual([]);
+    expect(catalogItemAttention({ isActive: false, teamId: null, ticketCategoryId: null })).toEqual([]);
+  });
+  it('a configuration item without an owner: a hand-made one warns (the rule refuses it), a discovered one is noted (the rule exempts it), a retired one is past owning', () => {
+    const base = { status: 'active', environment: 'production', relationshipCount: 1, openTickets: [] };
+    expect(ciAttention({ ...base, ownerTeamId: null }, NOW).map((i) => [i.key, i.tone, i.text])).toEqual([['no-owner', 'warn', 'No owner team']]);
+    expect(ciAttention({ ...base, ownerTeamId: null, discoverySource: 'nmap', lastSeenAt: hoursAgo(1) }, NOW).map((i) => [i.key, i.tone, i.text])).toEqual([['no-owner', 'info', 'No owner team (discovered; set one)']]);
+    expect(ciAttention({ ...base, status: 'retired', ownerTeamId: null }, NOW).some((i) => i.key === 'no-owner')).toBe(false);
+    expect(ciAttention({ ...base, ownerTeamId: 'team1' }, NOW)).toEqual([]);
   });
 });

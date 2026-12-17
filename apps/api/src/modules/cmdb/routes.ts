@@ -31,7 +31,7 @@ export default async function routes(app: FastifyInstance) {
   }));
   r.get('/cmdb/import/template.csv', { preHandler: read, schema: { tags: ['cmdb'] } }, async (_req, reply) => {
     reply.header('Content-Type', 'text/csv; charset=utf-8').header('Content-Disposition', 'attachment; filename="cis-import-template.csv"');
-    const example = { name: 'core-sw-01', type: 'network_switch', hostname: 'core-sw-01', ipAddress: '10.0.0.2', macAddress: '00:11:22:33:44:55', serialNumber: 'FOC1234X0AB', manufacturer: 'Cisco', model: 'C9300-48P', osName: 'IOS-XE 17.9', site: 'HQ', environment: 'production', criticality: 'high', status: 'active', description: '' };
+    const example = { name: 'core-sw-01', type: 'network_switch', hostname: 'core-sw-01', ipAddress: '10.0.0.2', macAddress: '00:11:22:33:44:55', serialNumber: 'FOC1234X0AB', manufacturer: 'Cisco', model: 'C9300-48P', osName: 'IOS-XE 17.9', site: 'HQ', environment: 'production', criticality: 'high', status: 'active', ownerTeam: 'network', description: '' };
     return reply.send(stringify([example], { header: true, columns: [...CI_IMPORT_COLUMNS] }));
   });
   r.post('/cmdb/import', { preHandler: manage, schema: { tags: ['cmdb'], querystring: z.object({ customerId: z.string().uuid().optional() }) } }, h(async (ctx, req) => {

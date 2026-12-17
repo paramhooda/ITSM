@@ -1,8 +1,10 @@
-import { eq, and, asc, sql, inArray, getTableColumns, type SQL } from 'drizzle-orm';
+import { eq, and, asc, sql, inArray, isNull, getTableColumns, type SQL } from 'drizzle-orm';
+import { enforcementFieldLabels } from '@itsm/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Ctx } from '@/core/context';
 import { schema } from '@/db/client';
 import { NotFoundError, ValidationError, ConflictError, ForbiddenError } from '@/core/errors';
+import { loadEnforcement, refuseRules } from '@/modules/config/enforcement';
 import { diffChanges } from '@/core/audit';
 import { isCustomerUser } from '@/core/authz';
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
@@ -80,6 +82,9 @@ export interface ListFilters {
   /** The assignment group of the request master the item was loaded from (`metadata.assignmentGroup`), the Source group pill. */
   sourceGroup?: string;
   teamId?: string;
+  /** Items without a fulfilment team / without a ticket category (the doors of Administration → Overview). */
+  withoutTeam?: boolean;
+  withoutCategory?: boolean;
   active?: boolean;
   q?: string;
   /** Only these rows (the portal's item route narrows the fenced list to the one picked); an empty array matches nothing. */
@@ -166,6 +171,21 @@ async function assertRefs(ctx: Ctx, input: Partial<CatalogItemInput>) {
     const rows = await ctx.tx.select({ id: schema.customers.id }).from(schema.customers).where(inArray(schema.customers.id, ids));
     if (rows.length !== ids.length) throw new ValidationError('One or more customers were not found');
   }
+}
+
+/**
+ * An active item is complete (`enforcement.catalog_item_team_required`, `enforcement.catalog_item_category_required`): a
+ * fulfilment team and a ticket category, which satisfies the classification rule for every request raised from it. An
+ * inactive item may be saved half-built (and is counted on Administration → Overview). `merged` is the row as it will
+ * stand: the input on create, before + patch on update. Both rules are reported in one refusal.
+ */
+async function assertActiveItemComplete(tx: Ctx['tx'], merged: { name: string; isActive?: boolean | null; teamId?: string | null; ticketCategoryId?: string | null }) {
+  if (merged.isActive === false) return;
+  const enf = await loadEnforcement(tx);
+  const missing: Parameters<typeof refuseRules>[0] = [];
+  if (enf['enforcement.catalog_item_team_required'] && !merged.teamId) missing.push({ rule: 'enforcement.catalog_item_team_required', fields: ['teamId'], labels: enforcementFieldLabels(['teamId']) });
+  if (enf['enforcement.catalog_item_category_required'] && !merged.ticketCategoryId) missing.push({ rule: 'enforcement.catalog_item_category_required', fields: ['ticketCategoryId'], labels: enforcementFieldLabels(['ticketCategoryId']) });
+  refuseRules(missing, { name: merged.name });
 }
 
 /** The ticket category (activity sub) joined for the root filter and the path. */
@@ -260,6 +280,9 @@ function listConditions(ctx: Ctx, f: ListFilters): SQL[] {
   // A root names every sub under it; a parentless category is its own root.
   if (f.rootId) conds.push(sql`(${ticketCategory.parentId} = ${f.rootId}::uuid OR (${ticketCategory.parentId} IS NULL AND ${ticketCategory.id} = ${f.rootId}::uuid))`);
   if (f.teamId) conds.push(eq(schema.catalogItems.teamId, f.teamId));
+  // The doors of Administration → Overview: items without a fulfilment team, items without a ticket category.
+  if (f.withoutTeam) conds.push(isNull(schema.catalogItems.teamId));
+  if (f.withoutCategory) conds.push(isNull(schema.catalogItems.ticketCategoryId));
   if (f.ids) conds.push(f.ids.length ? inArray(schema.catalogItems.id, f.ids) : sql`false`);
   if (f.sourceGroup?.trim()) conds.push(sql`${schema.catalogItems.metadata}->>'assignmentGroup' = ${f.sourceGroup.trim()}`);
   if (f.q?.trim()) {
@@ -346,6 +369,14 @@ export async function bulkSetTeam(ctx: Ctx, filter: ListFilters, teamId: string 
     .where(conds.length ? and(...conds) : undefined);
   const ids = matched.map((r) => r.id);
   if (!ids.length) return { updated: 0, ids, teamId, teamName };
+  if (!teamId) {
+    // 30. Clearing the team leaves an active item without a fulfilment team: refused with the first such item's name (deactivate them first, or relax the rule).
+    const enf = await loadEnforcement(ctx.tx);
+    if (enf['enforcement.catalog_item_team_required']) {
+      const [active] = await ctx.tx.select({ name: schema.catalogItems.name }).from(schema.catalogItems).where(and(inArray(schema.catalogItems.id, ids), eq(schema.catalogItems.isActive, true))).orderBy(asc(schema.catalogItems.name)).limit(1);
+      if (active) refuseRules([{ rule: 'enforcement.catalog_item_team_required', fields: ['teamId'], labels: enforcementFieldLabels(['teamId']) }], { name: active.name });
+    }
+  }
   const rows = await ctx.tx.update(schema.catalogItems).set({ teamId, updatedAt: new Date() }).where(inArray(schema.catalogItems.id, ids)).returning({ id: schema.catalogItems.id });
   await ctx.audit({ entityType: 'catalog_item', action: 'bulk_set_team', entityLabel: teamName ?? 'No team', metadata: { teamId, teamName, count: rows.length, filter: scope, ...(onlyIds ? { requested: onlyIds.length } : {}), ids: rows.map((r) => r.id) } });
   return { updated: rows.length, ids: rows.map((r) => r.id), teamId, teamName };
@@ -360,6 +391,7 @@ export async function createItem(ctx: Ctx, input: CatalogItemInput) {
   if (exists) throw new ConflictError(`A catalog item with key "${key}" already exists`);
   const formSchema = validateFormSchema(input.formSchema);
   await assertRefs(ctx, input);
+  await assertActiveItemComplete(ctx.tx, { name: input.name.trim(), isActive: input.isActive ?? true, teamId: input.teamId, ticketCategoryId: input.ticketCategoryId });
   // Re-creating a deleted default by hand (same key) lifts its tombstone, so the seed treats the row as the administrator's.
   await clearTombstone(ctx.tx, 'catalog_items', key);
   const [row] = await ctx.tx
@@ -412,6 +444,7 @@ export async function updateItem(ctx: Ctx, id: string, patch: Partial<CatalogIte
   for (const k of ['description', 'categoryId', 'icon', 'slaPolicyId', 'teamId', 'approvalWorkflowId', 'ticketCategoryId', 'defaultPriorityId', 'serviceId', 'fulfilmentInstructions', 'fulfilmentClassId', 'portalVisible', 'isActive', 'sortOrder'] as const) {
     if (patch[k] !== undefined) (values as Record<string, unknown>)[k] = patch[k];
   }
+  await assertActiveItemComplete(ctx.tx, { name: values.name ?? before.name, isActive: values.isActive ?? before.isActive, teamId: values.teamId !== undefined ? values.teamId : before.teamId, ticketCategoryId: values.ticketCategoryId !== undefined ? values.ticketCategoryId : before.ticketCategoryId });
   // `system` stays what the row had: a loaded default keeps its lock, an administrator's row never gains one.
   const metadata = mergeMetadata(patch.metadata, before.metadata as Record<string, unknown> | null);
   if (metadata !== undefined) values.metadata = metadata;

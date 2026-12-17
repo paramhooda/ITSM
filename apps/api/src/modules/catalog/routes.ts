@@ -54,6 +54,8 @@ const listQuery = z.object({
   rootId: z.string().uuid().optional(),
   ticketCategoryId: z.string().uuid().optional(),
   teamId: z.string().uuid().optional(),
+  withoutTeam: boolQ,
+  withoutCategory: boolQ,
   sourceGroup: z.string().max(200).optional(),
   active: boolQ,
   q: z.string().max(200).optional(),

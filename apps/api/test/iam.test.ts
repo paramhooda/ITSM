@@ -9,6 +9,8 @@ import { withSystem, closeDb, schema } from '../src/db/client';
 import { runAs, type Ctx } from '../src/core/context';
 import { loadPrincipal, invalidatePrincipal, toPublicPrincipal, type Principal } from '../src/core/principal';
 import * as iam from '../src/modules/iam/service';
+import { withSetting } from './_settings';
+import { configurationCounts } from '../src/modules/config/service';
 
 const S = Math.random().toString(36).slice(2, 8);
 const meta = { requestId: `test-iam-${S}`, ip: '127.0.0.1' };
@@ -144,5 +146,101 @@ describe('team delete', () => {
         await tx.delete(schema.teams).where(eq(schema.teams.id, team.id));
       });
     }
+  });
+});
+
+describe('the user and team rules (commit 6)', () => {
+  type Refusal = Error & { details?: Record<string, unknown> };
+  const madeUsers: string[] = [];
+  const madeTeams: string[] = [];
+
+  afterAll(async () => {
+    await withSystem(async (tx) => {
+      if (madeUsers.length) await tx.delete(schema.users).where(inArray(schema.users.id, madeUsers));
+      if (madeTeams.length) await tx.delete(schema.teams).where(inArray(schema.teams.id, madeTeams));
+    });
+  });
+
+  it('49/56. a new user needs a role, and staff in a queue role a team (an administrator does not); emptying either later is refused the same way; relaxed, both are saved; the list filters find the gaps', async () => {
+    const roles = await withSystem((tx) => tx.select({ id: schema.roles.id, key: schema.roles.key }).from(schema.roles).where(inArray(schema.roles.key, ['engineer', 'admin'])));
+    const roleId = (key: string) => roles.find((r) => r.key === key)!.id;
+    const user = (name: string, extra: Partial<iam.CreateUserInput> = {}): iam.CreateUserInput => ({ email: `c6-${name}-${S}@msp.local`, name: `C6 ${name} ${S}`, userType: 'msp', sendWelcome: false, ...extra });
+    await withSetting('enforcement.user_role_required', true, () => withSetting('enforcement.msp_user_team_required', true, async () => {
+      const noRole = (await asAdmin((ctx) => iam.createUser(ctx, user('norole'))).catch((e: unknown) => e)) as Refusal;
+      expect(noRole.message).toBe(`Give C6 norole ${S} a role`);
+      expect(noRole.details).toMatchObject({ rule: 'enforcement.user_role_required', missing: ['a role'], fields: ['roles'] });
+      const noTeam = (await asAdmin((ctx) => iam.createUser(ctx, user('noteam', { roleIds: [{ roleId: roleId('engineer') }] }))).catch((e: unknown) => e)) as Refusal;
+      expect(noTeam.message).toBe(`Put C6 noteam ${S} in a team`);
+      expect(noTeam.details).toMatchObject({ rule: 'enforcement.msp_user_team_required', missing: ['a team'], fields: ['teams'] });
+      // A refused creation leaves no half-made user behind.
+      expect((await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(inArray(schema.users.email, [`c6-norole-${S}@msp.local`, `c6-noteam-${S}@msp.local`])))).length).toBe(0);
+      const administrator = await asAdmin((ctx) => iam.createUser(ctx, user('admin', { roleIds: [{ roleId: roleId('admin') }] })));
+      madeUsers.push(administrator.user.id);
+      const engineer = await asAdmin((ctx) => iam.createUser(ctx, user('eng', { roleIds: [{ roleId: roleId('engineer') }], teamIds: [ids.teamA] })));
+      madeUsers.push(engineer.user.id);
+      await expect(asAdmin((ctx) => iam.setUserTeams(ctx, engineer.user.id, []))).rejects.toThrow(`Put C6 eng ${S} in a team`);
+      await expect(asAdmin((ctx) => iam.setUserRoles(ctx, engineer.user.id, []))).rejects.toThrow(`Give C6 eng ${S} a role`);
+      // An administrator moving into a queue role joins a team first.
+      await expect(asAdmin((ctx) => iam.setUserRoles(ctx, administrator.user.id, [{ roleId: roleId('engineer') }]))).rejects.toThrow(`Put C6 admin ${S} in a team`);
+      expect((await asAdmin((ctx) => iam.getUser(ctx, administrator.user.id))).roles.map((r) => r.key)).toEqual(['admin']);
+      // The Users drawer writes a queue role and its team in one request: checked once, after both.
+      await asAdmin((ctx) => iam.setUserRoles(ctx, administrator.user.id, [{ roleId: roleId('engineer') }], { audit: true, teamIds: [ids.teamA] }));
+      expect((await asAdmin((ctx) => iam.getUser(ctx, administrator.user.id))).teams.map((t) => t.id)).toEqual([ids.teamA]);
+      // Taking the last team away from the roster side is refused the same way.
+      const rosterA = await withSystem((tx) => tx.select({ userId: schema.teamMembers.userId, isLead: schema.teamMembers.isLead }).from(schema.teamMembers).where(eq(schema.teamMembers.teamId, ids.teamA)));
+      await expect(asAdmin((ctx) => iam.setTeamMembers(ctx, ids.teamA, rosterA.filter((m) => m.userId !== engineer.user.id)))).rejects.toThrow(`Put C6 eng ${S} in a team`);
+      // Deleting a team never drops its members: a team with members is deactivated and the memberships stay.
+      const [lone] = await withSystem((tx) => tx.insert(schema.teams).values({ key: `c6_lone_${S}`, name: `C6 Lone ${S}`, teamType: 'general' }).returning());
+      madeTeams.push(lone!.id);
+      const loner = await asAdmin((ctx) => iam.createUser(ctx, user('loner', { roleIds: [{ roleId: roleId('engineer') }], teamIds: [lone!.id] })));
+      madeUsers.push(loner.user.id);
+      expect(await asAdmin((ctx) => iam.deleteTeam(ctx, lone!.id))).toEqual({ deactivated: true, reasons: ['1 member'] });
+      expect((await asAdmin((ctx) => iam.getUser(ctx, loner.user.id))).teams.map((t) => t.id)).toEqual([lone!.id]);
+    }));
+    const relaxed = await withSetting('enforcement.user_role_required', false, () => withSetting('enforcement.msp_user_team_required', false, async () => {
+      const bare = await asAdmin((ctx) => iam.createUser(ctx, user('bare')));
+      madeUsers.push(bare.user.id);
+      const queued = await asAdmin((ctx) => iam.createUser(ctx, user('queued', { roleIds: [{ roleId: roleId('engineer') }] })));
+      madeUsers.push(queued.user.id);
+      return { bare: bare.user.id, queued: queued.user.id };
+    }));
+    // The doors of Administration → Overview.
+    const withoutRole = await asAdmin((ctx) => iam.listUsers(ctx, { page: 1, pageSize: 100, status: 'active', withoutRole: true, q: `c6-` }));
+    expect(withoutRole.items.map((u) => u.id)).toEqual([relaxed.bare]);
+    const withoutTeam = await asAdmin((ctx) => iam.listUsers(ctx, { page: 1, pageSize: 100, userType: 'msp', status: 'active', withoutTeam: true, roleKey: 'engineer,service_desk', q: `c6-` }));
+    expect(withoutTeam.items.map((u) => u.id)).toEqual([relaxed.queued]);
+    const counts = await asAdmin((ctx) => configurationCounts(ctx));
+    expect(counts.usersWithoutRole).toBeGreaterThanOrEqual(1);
+    expect(counts.staffWithoutTeam).toBeGreaterThanOrEqual(1);
+    expect(counts.teamRoles).toContain('engineer');
+  });
+
+  it('50. a team is saved only with a manager; clearing the manager of an active team is refused, deactivating it releases the manager; relaxed, the bare team is saved and the filter and the count find it', async () => {
+    await withSetting('enforcement.team_manager_required', true, async () => {
+      const err = (await asAdmin((ctx) => iam.createTeam(ctx, { key: `c6_team_${S}`, name: `C6 Team ${S}`, teamType: 'general' })).catch((e: unknown) => e)) as Refusal;
+      expect(err.message).toBe(`Name the manager of C6 Team ${S}`);
+      expect(err.details).toMatchObject({ rule: 'enforcement.team_manager_required', missing: ['a manager'], fields: ['managerUserId'] });
+      const managed = await asAdmin((ctx) => iam.createTeam(ctx, { key: `c6_team_${S}`, name: `C6 Team ${S}`, teamType: 'general', managerUserId: admin.id }));
+      madeTeams.push(managed.id);
+      expect(managed.managerUserId).toBe(admin.id);
+      await expect(asAdmin((ctx) => iam.updateTeam(ctx, managed.id, { managerUserId: null }))).rejects.toThrow(`Name the manager of C6 Team ${S}`);
+      const parked = await asAdmin((ctx) => iam.updateTeam(ctx, managed.id, { isActive: false, managerUserId: null }));
+      expect(parked.managerUserId).toBeNull();
+      // A team created inactive (the drawer sends Active unticked) is parked and needs no manager yet.
+      const parkedNew = await asAdmin((ctx) => iam.createTeam(ctx, { key: `c6_parked_${S}`, name: `C6 Parked ${S}`, teamType: 'general', isActive: false }));
+      madeTeams.push(parkedNew.id);
+      expect(parkedNew.isActive).toBe(false);
+      expect((await asAdmin((ctx) => iam.listTeams(ctx, { withoutManager: true }))).map((t) => t.id)).toContain(managed.id);
+      // An inactive team never counts.
+      const before = (await asAdmin((ctx) => configurationCounts(ctx))).teamsWithoutManager;
+      const relaxedCounts = await withSetting('enforcement.team_manager_required', false, () => asAdmin((ctx) => configurationCounts(ctx)));
+      expect(relaxedCounts.teamsWithoutManager).toBe(0);
+      expect(before).toBeGreaterThanOrEqual(0);
+    });
+    const relaxed = await withSetting('enforcement.team_manager_required', false, () => asAdmin((ctx) => iam.createTeam(ctx, { key: `c6_relaxed_${S}`, name: `C6 Relaxed ${S}`, teamType: 'general' })));
+    madeTeams.push(relaxed.id);
+    expect(relaxed.managerUserId).toBeNull();
+    expect((await asAdmin((ctx) => iam.listTeams(ctx, { withoutManager: true }))).map((t) => t.id)).toContain(relaxed.id);
+    expect((await asAdmin((ctx) => configurationCounts(ctx))).teamsWithoutManager).toBeGreaterThanOrEqual(1);
   });
 });

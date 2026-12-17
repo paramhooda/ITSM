@@ -5,7 +5,7 @@ import { logger } from '@/core/logger';
 import { loadEnforcement } from '@/modules/config/enforcement';
 import { systemCtx, optionByKey, reloadTicket } from '@/modules/tickets/common';
 import { changeStatusCore, loadTicketStateView } from '@/modules/tickets/status';
-import { openTasksSql, pirHeldSql } from '@/modules/tickets/closable';
+import { openTasksSql, pirHeldSql, majorReviewHeldSql } from '@/modules/tickets/closable';
 
 /**
  * Auto-closes tickets that have been in a `resolved` status for longer than
@@ -17,9 +17,10 @@ import { openTasksSql, pirHeldSql } from '@/modules/tickets/closable';
  * The job is exempt from the closure code rule alone (it carries its own code)
  * and meets the other per-state rules like a person would: a ticket a person
  * could not close (open tasks, a change without its post-implementation
- * review) is left out of the batch in SQL and counted (`resolved_not_closable`
- * and `resolved_pir_missing` on Administration → Overview), never thrown at on
- * every run; any other refusal is skipped with one log line.
+ * review, a major incident without its post-incident review) is left out of the
+ * batch in SQL and counted (`resolved_not_closable`, `resolved_pir_missing` and
+ * `resolved_major_review_missing` on Administration → Overview), never thrown at
+ * on every run; any other refusal is skipped with one log line.
  */
 export async function autoCloseResolved(now = new Date()) {
   const settings = await withSystem(async (tx) => {
@@ -33,11 +34,12 @@ export async function autoCloseResolved(now = new Date()) {
     if (!resolvedStatuses.length) return [];
     const enf = settings.enforcement;
     const pir = pirHeldSql(enf, schema.tickets.id, schema.tickets.type);
-    const held = [enf['enforcement.open_tasks_block_resolve'] ? not(openTasksSql(schema.tickets.id)) : null, pir ? not(pir) : null].filter((c): c is NonNullable<typeof c> => !!c);
+    const review = majorReviewHeldSql(enf, schema.tickets.id, schema.tickets.isMajor);
+    const held = [enf['enforcement.open_tasks_block_resolve'] ? not(openTasksSql(schema.tickets.id)) : null, pir ? not(pir) : null, review ? not(review) : null].filter((c): c is NonNullable<typeof c> => !!c);
     return tx
       .select({ id: schema.tickets.id })
       .from(schema.tickets)
-      // Tickets the rules hold for everyone (open tasks, a change without its review) stay out of the batch, so they never
+      // Tickets the rules hold for everyone (open tasks, a change or a major incident without its review) stay out of the batch, so they never
       // fill it and stall the closure of the rest; Administration → Overview counts them. The check below stays as the backstop.
       .where(and(inArray(schema.tickets.statusId, resolvedStatuses.map((s) => s.id)), lt(schema.tickets.resolvedAt, cutoff), ...held))
       .orderBy(schema.tickets.resolvedAt)
