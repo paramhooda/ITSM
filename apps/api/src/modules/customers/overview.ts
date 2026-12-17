@@ -8,6 +8,7 @@ import { entitlementSummary } from '@/modules/contracts/entitlements';
 import { slaPredicates } from '@/modules/sla/predicates';
 import { resolutionComplianceByCustomer } from '@/modules/sla/compliance';
 import { socCond } from '@/modules/dashboards/common';
+import { isCustomerLive, loadOnboarding } from './onboarding';
 
 const cu = schema.customers;
 
@@ -23,6 +24,8 @@ export interface CustomerAttention {
   slaCompliance30d: number | null;
   contractsExpiring60d: number;
   entitlementsOverThreshold: number;
+  /** Required setup items still missing on a customer being set up or parked as a prospect (0 once live); the door is the record's Setup strip. */
+  setupMissing: number;
 }
 
 /**
@@ -39,14 +42,16 @@ export async function customersOverview(ctx: Ctx) {
   const slaWindow = { days: 30, from: addDays(today, -29), to: today };
   const count = sql<number>`count(*)::int`;
   const open = sql`EXISTS (SELECT 1 FROM config_options o WHERE o.id = t.status_id AND o.status_category IN ('new', 'open', 'pending'))`;
+  const prospect = sql`exists (select 1 from config_options o where o.id = ${cu.statusId} and o.key = 'prospect')`;
   const breached = slaPredicates(sql`t.id`).breached;
 
   const [[totals], statusRows, typeRows, industryRows, customersList, ticketRows, slaRows, contractRows, ents] = await sequential([
-    () => ctx.tx.select({ total: count, active: sql<number>`count(*) filter (where ${cu.isActive})::int`, inactive: sql<number>`count(*) filter (where not ${cu.isActive})::int`, newLast90d: sql<number>`count(*) filter (where ${cu.createdAt} >= now() - interval '90 days')::int` }).from(cu),
+    // Prospects are not "new in 90 days": they are not customers yet.
+    () => ctx.tx.select({ total: count, active: sql<number>`count(*) filter (where ${cu.isActive})::int`, inactive: sql<number>`count(*) filter (where not ${cu.isActive})::int`, newLast90d: sql<number>`count(*) filter (where ${cu.createdAt} >= now() - interval '90 days' and not ${prospect})::int`, onboarding: sql<number>`count(*) filter (where ${cu.isActive} and ${cu.onboardingCompletedAt} is null and not ${prospect})::int`, prospects: sql<number>`count(*) filter (where ${cu.isActive} and ${prospect})::int` }).from(cu),
     () => ctx.tx.select({ id: cu.statusId, count }).from(cu).groupBy(cu.statusId),
     () => ctx.tx.select({ id: cu.typeId, count }).from(cu).groupBy(cu.typeId),
     () => ctx.tx.select({ id: cu.industryId, count }).from(cu).groupBy(cu.industryId),
-    () => ctx.tx.select({ id: cu.id, name: cu.name, code: cu.code }).from(cu).where(eq(cu.isActive, true)),
+    () => ctx.tx.select({ id: cu.id, name: cu.name, code: cu.code, onboardingCompletedAt: cu.onboardingCompletedAt, statusKey: sql<string | null>`(select o.key from config_options o where o.id = ${cu.statusId})` }).from(cu).where(eq(cu.isActive, true)),
     async () =>
       (await ctx.tx.execute(sql`
         SELECT t.customer_id AS id, count(*)::int AS open, count(*) FILTER (WHERE pr.level = 1)::int AS p1, count(*) FILTER (WHERE pr.level <= 2)::int AS p12, count(*) FILTER (WHERE ${breached})::int AS breached
@@ -71,6 +76,9 @@ export async function customersOverview(ctx: Ctx) {
   const contracts = new Map(contractRows.map((r) => [String(r.id), num(r.expiring)]));
   const hotEntitlements = new Map<string, number>();
   for (const e of ents.items) if (e.utilization.overThreshold || e.utilization.exhausted) hotEntitlements.set(e.customerId, (hotEntitlements.get(e.customerId) ?? 0) + 1);
+  // The required setup items still missing on the customers not yet live (few rows; each checklist computed once).
+  const setupMissing = new Map<string, number>();
+  for (const c of customersList) if (!isCustomerLive(c)) setupMissing.set(c.id, (await loadOnboarding(ctx, c.id)).missingRequired.length);
 
   const rows = customersList.map((c) => {
     const t = tickets.get(c.id);
@@ -90,12 +98,13 @@ export async function customersOverview(ctx: Ctx) {
       slaCompliance30d: s?.compliancePct ?? null,
       contractsExpiring60d: contracts.get(c.id) ?? 0,
       entitlementsOverThreshold: hotEntitlements.get(c.id) ?? 0,
+      setupMissing: setupMissing.get(c.id) ?? 0,
     };
   });
 
   const attention: CustomerAttention[] = rows
-    .filter((r) => r.openTickets > 0 || r.breached > 0 || r.contractsExpiring60d > 0 || r.entitlementsOverThreshold > 0)
-    .sort((a, b) => b.openP12 - a.openP12 || b.breached - a.breached || b.openTickets - a.openTickets || b.contractsExpiring60d - a.contractsExpiring60d || b.entitlementsOverThreshold - a.entitlementsOverThreshold || a.name.localeCompare(b.name))
+    .filter((r) => r.openTickets > 0 || r.breached > 0 || r.contractsExpiring60d > 0 || r.entitlementsOverThreshold > 0 || r.setupMissing > 0)
+    .sort((a, b) => b.openP12 - a.openP12 || b.breached - a.breached || b.openTickets - a.openTickets || b.contractsExpiring60d - a.contractsExpiring60d || b.entitlementsOverThreshold - a.entitlementsOverThreshold || b.setupMissing - a.setupMissing || a.name.localeCompare(b.name))
     .slice(0, 10)
     .map(({ openP12: _p, met: _m, slaBreached: _b, ...r }) => r);
 
@@ -109,6 +118,9 @@ export async function customersOverview(ctx: Ctx) {
     active: totals?.active ?? 0,
     inactive: totals?.inactive ?? 0,
     newLast90d: totals?.newLast90d ?? 0,
+    /** Customers still being set up and prospects (the doors `?onboarding=incomplete` and `?onboarding=prospect` on Accounts). */
+    onboarding: totals?.onboarding ?? 0,
+    prospects: totals?.prospects ?? 0,
     byStatus: bucket(statusRows),
     byType: bucket(typeRows),
     byIndustry: bucket(industryRows),

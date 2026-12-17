@@ -9,6 +9,7 @@ import { useListState } from '@/hooks/useListState';
 import { PORTAL_ASSET_MODULES } from '@/layouts/modules';
 import { fmtDate, fmtNumber, relativeTime } from '@/lib/format';
 import { COMPLIANCE_COLORS, LICENCE_STATUS_COLORS } from '@/lib/statusColors';
+import { usePortalMutationsRefused } from '@/components/portal/useOnboarding';
 import { portalApi, pk, type PortalPosition, type PortalLicence, type PortalInstallation } from '@/components/portal/api';
 
 type View = 'titles' | 'licences' | 'installations';
@@ -27,6 +28,7 @@ const countdown = (d: number | null) => (d === null ? '' : d < 0 ? `ended ${Math
  * staff with every customer may preview with ?customerId=.
  */
 export default function PortalSoftwarePage() {
+  const notLive = usePortalMutationsRefused();
   const navigate = useNavigate();
   const { state, set, page, setPage } = useListState({ view: 'titles' });
   const view = (['titles', 'licences', 'installations'].includes(state.view) ? state.view : 'titles') as View;
@@ -77,7 +79,7 @@ export default function PortalSoftwarePage() {
       <PageHeader
         title="Software"
         subtitle={`The titles we track for your organisation and how their licences are used${d?.preview ? ' · preview' : ''}`}
-        actions={<Button size="sm" variant="outline" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: 'Problem with software' })}`)}>Report an issue</Button>}
+        actions={notLive ? undefined : <Button size="sm" variant="outline" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: 'Problem with software' })}`)}>Report an issue</Button>}
       />
       <ModuleNav items={PORTAL_ASSET_MODULES} />
       {summary.isError && <ErrorBlock error={summary.error} retry={() => summary.refetch()} />}
@@ -129,7 +131,7 @@ export default function PortalSoftwarePage() {
       </div>
 
       {/* Report an issue arrives with the title filled in ("Problem with <publisher> <product>"); a software title is not one device, so no device is prefilled. */}
-      <Drawer open={!!selected} onClose={() => setSelected(null)} title={selected ? titleOf(selected) : ''} footer={<Button variant="outline" size="sm" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-title-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: `Problem with ${selected ? titleOf(selected) : 'software'}` })}`)}>Report an issue</Button>}>
+      <Drawer open={!!selected} onClose={() => setSelected(null)} title={selected ? titleOf(selected) : ''} footer={notLive ? undefined : <Button variant="outline" size="sm" icon={<LifeBuoy className="h-4 w-4" />} data-testid="software-title-report-issue" onClick={() => navigate(`/portal/tickets/new?${new URLSearchParams({ title: `Problem with ${selected ? titleOf(selected) : 'software'}` })}`)}>Report an issue</Button>}>
         {selected && (
           <div className="flex flex-col gap-4">
             <KeyValue

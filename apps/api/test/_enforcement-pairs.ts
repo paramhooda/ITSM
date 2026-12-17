@@ -15,6 +15,9 @@ import { createCi } from '../src/modules/cmdb/service';
 import { createVisit, completeVisit } from '../src/modules/field/service';
 import { createProgram } from '../src/modules/pm/service';
 import { createUser, createTeam } from '../src/modules/iam/service';
+import { createCustomer } from '../src/modules/customers/service';
+import { completeOnboarding } from '../src/modules/customers/onboarding';
+import { activateContract, createContract } from '../src/modules/contracts/service';
 import type { CreateTicketInput } from '../src/modules/tickets/schemas';
 
 /**
@@ -81,6 +84,13 @@ export interface PairFixture {
   createdUserIds: string[];
   createdTeamIds: string[];
   createdRuleIds: string[];
+  // ---- what the onboarding pairs (commit 7) need and leave behind
+  /** A 24x7 policy (needs no support hours) and a business-hours one (needs them), and the Customer User portal role. */
+  policy24x7Id: string;
+  policy9x5Id: string;
+  customerUserRoleId: string;
+  /** Customers the go-live and contract pairs created (dropped with the fixture, after their tickets). */
+  createdCustomerIds: string[];
 }
 
 async function optionId(tx: Tx, type: string, key: string) {
@@ -108,7 +118,17 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
     if (!desk) throw new Error('team service_desk missing (seed not applied?)');
     const [engineerRole] = await tx.select({ id: schema.roles.id }).from(schema.roles).where(eq(schema.roles.key, 'engineer')).limit(1);
     if (!engineerRole) throw new Error('role engineer missing (seed not applied?)');
+    const [customerUserRole] = await tx.select({ id: schema.roles.id }).from(schema.roles).where(eq(schema.roles.key, 'customer_user')).limit(1);
+    if (!customerUserRole) throw new Error('role customer_user missing (seed not applied?)');
+    const policy = async (key: string) => {
+      const [row] = await tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.key, key)).limit(1);
+      if (!row) throw new Error(`SLA policy ${key} missing (seed not applied?)`);
+      return row.id;
+    };
     return {
+      policy24x7Id: await policy('gold_24x7'),
+      policy9x5Id: await policy('standard_9x5'),
+      customerUserRoleId: customerUserRole.id,
       ciId: ci.id,
       deskTeamId: desk.id,
       ciTypeId: ciType.id,
@@ -138,7 +158,7 @@ export async function createPairFixture(suffix: string): Promise<PairFixture> {
   const admin = await loadPrincipal(fx.adminId);
   if (!admin) throw new Error('could not load the admin principal');
   const { adminId: _adminId, ...rest } = fx;
-  return { ...rest, admin, createdTicketIds: [], createdWorkflowIds: [], createdItemIds: [], createdServiceIds: [], createdUserIds: [], createdTeamIds: [], createdRuleIds: [] };
+  return { ...rest, admin, createdTicketIds: [], createdWorkflowIds: [], createdItemIds: [], createdServiceIds: [], createdUserIds: [], createdTeamIds: [], createdRuleIds: [], createdCustomerIds: [] };
 }
 
 export async function dropPairFixture(fx: PairFixture) {
@@ -151,7 +171,7 @@ export async function dropPairFixture(fx: PairFixture) {
     if (fx.createdTeamIds.length) await tx.delete(schema.teams).where(inArray(schema.teams.id, fx.createdTeamIds));
     // A completed pair visit logs time against the customer; `time_entries.customer_id` carries no foreign key, so the rows are removed by hand or the day's rollup meets a customer that no longer exists.
     await tx.delete(schema.timeEntries).where(eq(schema.timeEntries.customerId, fx.customerId));
-    await tx.delete(schema.customers).where(eq(schema.customers.id, fx.customerId));
+    await tx.delete(schema.customers).where(inArray(schema.customers.id, [fx.customerId, ...fx.createdCustomerIds]));
     await tx.delete(schema.services).where(inArray(schema.services.id, [fx.serviceId, fx.socServiceId, ...fx.createdServiceIds]));
   });
 }
@@ -265,6 +285,42 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
   // ---- the configuration rules (commit 6): the same call refuses and, relaxed, saves; the template names the row.
   const unique = (prefix: string) => `${prefix}_${fx.suffix}_${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
   const namedPair = (refuse: () => Promise<unknown>, expectMissing: string[], name: string): EnforcementPair => ({ refuse, relaxed: refuse, expectMissing, messageVars: () => ({ name }) });
+  // ---- the onboarding rules (commit 7): go-live on a customer complete but for one item refuses with that item's rule; relaxed, the same customer goes live.
+  type Gap = 'accountManager' | 'team' | 'site' | 'primaryContact' | 'approver' | 'contract';
+  /** A customer begun with `onboarding: 'start'`, complete for go-live but for `gap`: the account manager, a serving team, an active site, a primary contact, a covering contract (services and a 24x7 policy) and, with `approver`, a portal user who may not approve. */
+  const onboardingCustomer = async (gap: Gap | null, name: string) => {
+    const customer = await asAdmin((ctx) => createCustomer(ctx, { name, accountManagerId: gap === 'accountManager' ? undefined : fx.admin.id, onboarding: 'start' }));
+    fx.createdCustomerIds.push(customer.id);
+    await withSystem(async (tx) => {
+      if (gap !== 'team') await tx.insert(schema.customerTeams).values({ customerId: customer.id, teamId: fx.deskTeamId }).onConflictDoNothing();
+      if (gap !== 'site') await tx.insert(schema.sites).values({ customerId: customer.id, code: 'HQ', name: 'HQ', isPrimary: true });
+      if (gap !== 'primaryContact') await tx.insert(schema.contacts).values({ customerId: customer.id, name: `Primary ${name}`, email: `primary.${unique('c')}@example.test`, isPrimary: true });
+    });
+    if (gap !== 'contract') await asAdmin((ctx) => createContract(ctx, { customerId: customer.id, name: `Pair contract ${fx.suffix}`, status: 'active', startDate: '2026-01-01', endDate: '2099-12-31', slaPolicyId: fx.policy24x7Id, services: [{ serviceId: fx.serviceId }] }));
+    if (gap === 'approver') {
+      // A portal user who may not approve: rule 46 bites only once the customer has portal users (its welcome waits: the customer is not live).
+      const r = await asAdmin((ctx) => createUser(ctx, { email: `pair.portal.${unique('u')}@example.test`, name: `Pair portal user ${fx.suffix}`, userType: 'customer', customerId: customer.id, roleIds: [{ roleId: fx.customerUserRoleId, customerId: customer.id }] }));
+      fx.createdUserIds.push(r.user.id);
+    }
+    return customer;
+  };
+  const goLivePair = (gap: Gap, expectMissing: string[]): EnforcementPair => {
+    const name = `Pair go-live ${gap} ${fx.suffix}`;
+    return namedPair(async () => {
+      const customer = await onboardingCustomer(gap, name);
+      return asAdmin((ctx) => completeOnboarding(ctx, customer.id));
+    }, expectMissing, name);
+  };
+  /** A draft on a live customer of its own (so the fixture customer keeps no contract for rule 44), activated: 47, 48 and 60 read what the draft lacks. */
+  const activationPair = (draft: { slaPolicyId?: string; services?: { serviceId: string }[] }, expectMissing: string[]): EnforcementPair => {
+    const name = `Pair draft ${expectMissing[0]} ${fx.suffix}`;
+    return namedPair(async () => {
+      const customer = await asAdmin((ctx) => createCustomer(ctx, { name: `Pair contract customer ${fx.suffix}`, onboarding: 'skip' }));
+      fx.createdCustomerIds.push(customer.id);
+      const contract = await asAdmin((ctx) => createContract(ctx, { customerId: customer.id, name, status: 'draft', startDate: '2026-01-01', endDate: '2099-12-31', ...draft }));
+      return asAdmin((ctx) => activateContract(ctx, contract.id));
+    }, expectMissing, name);
+  };
   const engineerWithoutTeam = namedPair(async () => {
     const r = await asAdmin((ctx) => createUser(ctx, { email: `pair.engineer.${unique('u')}@example.test`, name: `Pair engineer ${fx.suffix}`, userType: 'msp', roleIds: [{ roleId: fx.engineerRoleId }], sendWelcome: false }));
     fx.createdUserIds.push(r.user.id);
@@ -482,5 +538,35 @@ export function pairsFor(fx: PairFixture): Partial<Record<EnforcementKey, Enforc
     // 56. An engineer (a role in `enforcement.msp_user_team_roles`) created in no team; 57 registers through it: an empty roles list reaches nobody.
     'enforcement.msp_user_team_required': engineerWithoutTeam,
     'enforcement.msp_user_team_roles': engineerWithoutTeam,
+    // 41, 42, 43, 58, 46, 61. Go-live on a customer complete but for the one item; the refusal carries that item's rule and names the customer.
+    'enforcement.customer_account_manager_required': goLivePair('accountManager', ['an account manager']),
+    'enforcement.customer_site_required': goLivePair('site', ['a site']),
+    'enforcement.customer_contact_required': goLivePair('primaryContact', ['a primary contact']),
+    'enforcement.customer_team_required': goLivePair('team', ['a team']),
+    'enforcement.customer_approver_required': goLivePair('approver', ['someone who may approve']),
+    'enforcement.customer_contract_required': goLivePair('contract', ['an active contract']),
+    // 47, 48, 60. Activating a draft: no services; services but no policy anywhere; a business-hours policy with no support hours (a 24x7 policy needs none).
+    'enforcement.contract_services_required': activationPair({ slaPolicyId: fx.policy24x7Id }, ['covered services']),
+    'enforcement.contract_sla_required': activationPair({ services: [{ serviceId: fx.serviceId }] }, ['an SLA policy']),
+    'enforcement.contract_support_hours_required': activationPair({ slaPolicyId: fx.policy9x5Id, services: [{ serviceId: fx.serviceId }] }, ['support hours']),
+    // 44. A staff incident on the (live) fixture customer, which has no contract: `warn` (the default) creates it flagged; `refuse` refuses; `none` creates it plain.
+    'enforcement.customer_contract_before_tickets': { ...pair({}, ['an active contract'], 'refuse'), messageVars: () => ({ name: `Enforcement Customer ${fx.suffix}` }) },
+    // 59. A staff incident on a customer still being set up: `portal` (the default) creates it flagged; `all` refuses it; `none` creates it plain.
+    'enforcement.customer_live_before_tickets': {
+      refuse: async () => {
+        const name = `Pair not live ${fx.suffix}`;
+        const customer = await onboardingCustomer(null, name);
+        const [site] = await withSystem((tx) => tx.select({ id: schema.sites.id }).from(schema.sites).where(eq(schema.sites.customerId, customer.id)).limit(1));
+        const [contact] = await withSystem((tx) => tx.select({ id: schema.contacts.id }).from(schema.contacts).where(eq(schema.contacts.customerId, customer.id)).limit(1));
+        last = { number: name };
+        return create({ ...completeIncident(fx, 'Pair not live'), customerId: customer.id, siteId: site!.id, requesterContactId: contact!.id });
+      },
+      relaxed() {
+        return this.refuse();
+      },
+      expectMissing: ['a completed setup'],
+      under: 'all',
+      messageVars: () => ({ name: last.number }),
+    },
   };
 }

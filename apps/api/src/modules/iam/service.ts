@@ -152,6 +152,38 @@ export interface CreateUserInput {
   teamIds?: string[];
   customerAccess?: string[];
   sendWelcome?: boolean;
+  /** Initial `users.preferences` (the stepper marks `welcomePending`; the deferral below sets it itself for a customer not yet live). */
+  preferences?: Record<string, unknown>;
+}
+
+/** The flag under which a portal user's welcome waits for the organisation's go-live (`users.preferences.welcomePending`). */
+export const WELCOME_PENDING = 'welcomePending';
+
+/**
+ * Whether a customer organisation is live (set up or skipped, and not parked as a prospect); a staff user has no
+ * organisation and is always "live". The welcome mail of a portal user is deferred while this is false, whichever door
+ * created the user, so nobody receives a password to a portal that refuses them.
+ */
+export async function customerIsLive(tx: Tx, customerId: string | null | undefined): Promise<boolean> {
+  if (!customerId) return true;
+  const [row] = await tx
+    .select({ completedAt: schema.customers.onboardingCompletedAt, statusKey: schema.configOptions.key })
+    .from(schema.customers)
+    .leftJoin(schema.configOptions, eq(schema.configOptions.id, schema.customers.statusId))
+    .where(eq(schema.customers.id, customerId))
+    .limit(1);
+  if (!row) return true;
+  return !!row.completedAt && row.statusKey !== 'prospect';
+}
+
+async function queueWelcome(tx: Tx, user: { id: string; email: string; name: string; customerId: string | null }, temporaryPassword: string | undefined) {
+  await queueNotification(tx, {
+    event: 'user.welcome',
+    recipients: [{ email: user.email, userId: user.id, name: user.name }],
+    data: { user: { name: user.name, email: user.email }, temporaryPassword, appUrl: config.APP_URL },
+    customerId: user.customerId,
+    channels: ['email'],
+  });
 }
 
 export async function createUser(ctx: Ctx, input: CreateUserInput) {
@@ -161,6 +193,10 @@ export async function createUser(ctx: Ctx, input: CreateUserInput) {
   const [exists] = await ctx.tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email)).limit(1);
   if (exists) throw new ConflictError('A user with this email already exists');
   const temporaryPassword = input.password ?? `Tmp-${randomToken(9)}`;
+  const customerId = input.userType === 'customer' ? input.customerId ?? null : null;
+  // The welcome waits for go-live while the organisation is not live (the stepper's users, Administration → Users and the API alike); go-live sends it with a fresh temporary password.
+  const deferWelcome = input.sendWelcome !== false && !(await customerIsLive(ctx.tx, customerId));
+  const preferences = { ...(input.preferences ?? {}), ...(deferWelcome ? { [WELCOME_PENDING]: true } : {}) };
   const [user] = await ctx.tx
     .insert(schema.users)
     .values({
@@ -169,11 +205,12 @@ export async function createUser(ctx: Ctx, input: CreateUserInput) {
       phone: input.phone,
       title: input.title,
       userType: input.userType,
-      customerId: input.userType === 'customer' ? input.customerId : null,
+      customerId,
       timezone: input.timezone ?? 'Asia/Kolkata',
       passwordHash: await hashPassword(temporaryPassword),
       status: 'active',
       passwordChangedAt: input.password ? new Date() : null,
+      preferences,
     })
     .returning();
   await setUserRoles(ctx, user.id, input.roleIds ?? [], { audit: false, enforce: false });
@@ -181,17 +218,35 @@ export async function createUser(ctx: Ctx, input: CreateUserInput) {
   // 49, 56: a role, and a team for the staff roles that work from a queue; checked once the roles and teams are both written.
   await assertUserComplete(ctx.tx, user.id);
   if (input.customerAccess?.length) await setUserCustomerAccess(ctx, user.id, input.customerAccess, { audit: false });
-  await ctx.audit({ entityType: 'user', entityId: user.id, entityLabel: user.email, action: 'create', customerId: user.customerId, metadata: { roles: input.roleIds, teams: input.teamIds } });
-  if (input.sendWelcome !== false) {
-    await queueNotification(ctx.tx, {
-      event: 'user.welcome',
-      recipients: [{ email: user.email, userId: user.id, name: user.name }],
-      data: { user: { name: user.name, email: user.email }, temporaryPassword: input.password ? undefined : temporaryPassword, appUrl: config.APP_URL },
-      customerId: user.customerId,
-      channels: ['email'],
-    });
-  }
-  return { user: await getUser(ctx, user.id), temporaryPassword: input.password ? undefined : temporaryPassword };
+  await ctx.audit({ entityType: 'user', entityId: user.id, entityLabel: user.email, action: 'create', customerId: user.customerId, metadata: { roles: input.roleIds, teams: input.teamIds, welcome: input.sendWelcome === false ? 'none' : deferWelcome ? 'deferred' : 'sent' } });
+  if (input.sendWelcome !== false && !deferWelcome) await queueWelcome(ctx.tx, user, input.password ? undefined : temporaryPassword);
+  return { user: await getUser(ctx, user.id), temporaryPassword: input.password || deferWelcome ? undefined : temporaryPassword, welcomeDeferred: deferWelcome };
+}
+
+/**
+ * Sends the deferred welcome of one user now: a fresh temporary password (unless the user's password was set by someone), `user.welcome` queued, the pending flag
+ * cleared. Called by the customer's go-live for every portal user whose welcome waited; idempotent on the flag (a user
+ * who was already welcomed is not mailed again unless `force`).
+ */
+export async function sendWelcomeNow(ctx: Ctx, userId: string, opts: { force?: boolean } = {}) {
+  const [user] = await ctx.tx.select({ id: schema.users.id, email: schema.users.email, name: schema.users.name, customerId: schema.users.customerId, status: schema.users.status, preferences: schema.users.preferences, passwordChangedAt: schema.users.passwordChangedAt }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user) throw new NotFoundError('User');
+  if (user.customerId) ctx.requireCustomer(user.customerId);
+  const pending = (user.preferences as Record<string, unknown>)[WELCOME_PENDING] === true;
+  if (!pending && !opts.force) return { queued: false };
+  if (user.status !== 'active') return { queued: false };
+  // A password someone chose (given at creation, or set by the user while the welcome waited) is kept: the welcome then
+  // carries no temporary password, as an immediate welcome to a user created with a password does. `force` re-issues one.
+  const keepPassword = !!user.passwordChangedAt && !opts.force;
+  const temporaryPassword = keepPassword ? undefined : `Tmp-${randomToken(9)}`;
+  await ctx.tx
+    .update(schema.users)
+    .set({ ...(temporaryPassword ? { passwordHash: await hashPassword(temporaryPassword), passwordChangedAt: null, failedLoginCount: 0, lockedUntil: null } : {}), preferences: sql`${schema.users.preferences} - ${WELCOME_PENDING}`, updatedAt: new Date() })
+    .where(eq(schema.users.id, userId));
+  await queueWelcome(ctx.tx, user, temporaryPassword);
+  invalidatePrincipal(userId);
+  await ctx.audit({ entityType: 'user', entityId: userId, entityLabel: user.email, action: 'welcome.sent', customerId: user.customerId, metadata: { temporaryPassword: !!temporaryPassword } });
+  return { queued: true };
 }
 
 export async function updateUser(ctx: Ctx, id: string, patch: Partial<Pick<CreateUserInput, 'name' | 'phone' | 'title' | 'timezone' | 'customerId'>> & { status?: 'active' | 'disabled'; whatsappOptIn?: boolean }) {

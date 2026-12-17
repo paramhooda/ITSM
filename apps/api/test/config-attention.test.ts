@@ -8,6 +8,7 @@ import * as iam from '../src/modules/iam/service';
 import { listItems } from '../src/modules/catalog/service';
 import { listTickets } from '../src/modules/tickets/list';
 import { listPrograms } from '../src/modules/pm/service';
+import { listCustomers } from '../src/modules/customers/service';
 import { withSetting } from './_settings';
 
 /**
@@ -154,6 +155,33 @@ describe.skipIf(!hasDb)('admin attention feed (database)', () => {
         await tx.delete(schema.teams).where(eq(schema.teams.id, team!.id));
       });
     }
+  });
+
+  it('commit 7: the onboarding counters are doors: the demo\'s customer still being set up is counted behind ?onboarding=incomplete, and every onboarding counter that shows reproduces on its list', async () => {
+    const params = (to: string) => Object.fromEntries(new URL(to, 'http://x').searchParams);
+    const res = await as((ctx) => config.attention(ctx));
+    const onboarding = res.items.find((i) => i.key === 'customers_onboarding');
+    expect(onboarding).toMatchObject({ tone: 'info', to: '/customers/accounts?onboarding=incomplete' });
+    expect(onboarding!.count).toBeGreaterThanOrEqual(1);
+    const counts = await as((ctx) => config.onboardingCounts(ctx));
+    expect(counts.customersOnboarding).toBe(onboarding!.count);
+    for (const key of ['customers_onboarding', 'customers_without_contract'] as const) {
+      const row = res.items.find((i) => i.key === key);
+      if (!row) continue;
+      const { page: _p, ...filters } = params(row.to);
+      expect((await as((ctx) => listCustomers(ctx, { page: 1, pageSize: 1, ...filters } as never))).total, key).toBe(row.count);
+    }
+    for (const key of ['tickets_on_onboarding_customers', 'tickets_without_contract', 'alert_tickets_without_contract'] as const) {
+      const row = res.items.find((i) => i.key === key);
+      if (!row) continue;
+      expect(row.to, key).toMatch(/^\/tickets\?statusCategory=new,open,pending&/);
+      expect((await as((ctx) => listTickets(ctx, { page: 1, pageSize: 1, ...params(row.to) } as never))).total, key).toBe(row.count);
+    }
+    // Relaxed to `none`, the contract counters are silent (the customers still being set up are counted regardless: no rule, a fact).
+    const relaxed = await withSetting('enforcement.customer_contract_before_tickets', 'none', () => as((ctx) => config.attention(ctx)));
+    expect(relaxed.items.map((i) => i.key)).not.toContain('tickets_without_contract');
+    expect(relaxed.items.map((i) => i.key)).not.toContain('customers_without_contract');
+    expect(relaxed.items.find((i) => i.key === 'customers_onboarding')?.count).toBe(onboarding!.count);
   });
 
   it('commit 6: the alert and programme counters reproduce on their doors: SOC alerts stay behind the SOC fence, and an inactive programme is counted by neither', async () => {

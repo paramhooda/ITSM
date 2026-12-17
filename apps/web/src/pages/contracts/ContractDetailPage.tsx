@@ -10,6 +10,9 @@ import { RecordLayout, RecordHeader, RecordRibbon, RecordForm, RecordAttention, 
 import { contractAttention } from '@/components/record/attention';
 import { humanizeAction } from '@/components/audit/AuditTrail';
 import { useListState } from '@/hooks/useListState';
+import { useEnforcement } from '@/hooks/useLookups';
+import { useSlaPolicies } from '@/components/sla/api';
+import { activationMissing } from '@/components/contracts/activation';
 import { useAuthStore } from '@/stores/auth';
 import { useUiStore } from '@/stores/ui';
 import { fmtDate, fmtDateTime, fmtDuration, fmtNumber, titleCase } from '@/lib/format';
@@ -46,6 +49,8 @@ export default function ContractDetailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
+  const enforcement = useEnforcement();
+  const policies = useSlaPolicies();
   const isCustomer = useAuthStore((s) => s.user?.userType === 'customer');
   const setAssistantContext = useUiStore((s) => s.setAssistantContext);
   const { set: setParams } = useListState();
@@ -89,6 +94,9 @@ export default function ContractDetailPage() {
   if (contract.isLoading) return <LoadingBlock />;
   if (contract.isError || !c) return <ErrorBlock error={contract.error} retry={() => contract.refetch()} />;
   const canActivate = ['draft', 'expired', 'terminated'].includes(c.status);
+  // What `POST /contracts/:id/activate` would refuse on (services, SLA policy, support hours under a business-hours policy), so the button says it before the API does.
+  const policy = (policies.data?.items ?? []).find((p) => p.id === c.slaPolicyId);
+  const toActivate = canActivate ? activationMissing({ slaPolicyId: c.slaPolicyId, supportHoursCalendarId: c.supportHoursCalendarId, services: c.services, policyIs24x7: policy ? policy.calendarIs24x7 : null }, enforcement) : [];
   const canRenew = ['active', 'expiring', 'expired'].includes(c.status);
   const canTerminate = !['terminated', 'renewed'].includes(c.status);
   const goTo = (tab: string) => setParams({ tab }, false);
@@ -99,7 +107,7 @@ export default function ContractDetailPage() {
   const primary = canManage ? (
     <>
       {canActivate ? (
-        <Button size="sm" icon={<Play className="h-3.5 w-3.5" />} onClick={() => activate.mutate()} loading={activate.isPending}>Activate</Button>
+        <Button size="sm" icon={<Play className="h-3.5 w-3.5" />} onClick={() => activate.mutate()} loading={activate.isPending} disabled={toActivate.length > 0} title={toActivate.length ? `Needed to activate: ${toActivate.join(', ')}` : undefined} data-testid="contract-activate">Activate</Button>
       ) : canRenew ? (
         <Button size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => setRenewing(true)}>Renew</Button>
       ) : null}
@@ -527,8 +535,8 @@ function RenewForm({ c, onSubmit, onCancel, submitting }: { c: ContractDetail; o
     <form onSubmit={submit} className="space-y-4">
       <div className="text-[13px] text-muted">Creates a draft successor copying services, sites and scope. This contract is marked as renewed.</div>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Start date" required><Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required /></Field>
-        <Field label="End date" required error={endDate < startDate ? 'Must be after start' : undefined}><Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required /></Field>
+        <Field label="Start date" required /* ui-lint: schema-required */><Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required /></Field>
+        <Field label="End date" required /* ui-lint: schema-required */ error={endDate < startDate ? 'Must be after start' : undefined}><Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required /></Field>
         <Field label="Number" hint="Blank = generated" className="col-span-2"><Input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="CTR-2027-0001" /></Field>
       </div>
       <Checkbox label="Carry entitlements over (quantities reset for the new term)" checked={carry} onChange={(e) => setCarry(e.target.checked)} />

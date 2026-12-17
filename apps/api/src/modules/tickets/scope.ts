@@ -5,6 +5,9 @@ import type { Ctx } from '@/core/context';
 import { evaluateScope, selectContractForTicket, type ScopeEvaluation } from '@/modules/contracts/scope';
 import { ancestorIdsOf } from './classification';
 import { logger } from '@/core/logger';
+import { NotFoundError } from '@/core/errors';
+import { loadEnforcement } from '@/modules/config/enforcement';
+import { loadLiveCustomer, ticketGuardPreview } from '@/modules/customers/onboarding';
 
 export type { ScopeEvaluation };
 
@@ -49,10 +52,16 @@ export async function contractForTicket(tx: Tx, input: { customerId: string; ser
   }
 }
 
-/** `POST /tickets/scope-preview`: what the classification would be for a customer/service/site/category combination. */
-export async function scopePreview(ctx: Ctx, input: ScopeInput) {
+/**
+ * `POST /tickets/scope-preview`: what the classification would be for a customer/service/site/category combination, and what
+ * the onboarding guards would do with the ticket (`customerLive`, the contract's start date, the Onboarding and No covering
+ * contract outcomes with their sentences), so the staff form explains the customer's state before Create. The portal has its
+ * own preview; this one speaks for the staff door.
+ */
+export async function scopePreview(ctx: Ctx, input: ScopeInput & { type?: string }) {
   ctx.requireCustomer(input.customerId);
-  const [scope, contract] = await Promise.all([classifyScope(ctx.tx, input), contractForTicket(ctx.tx, input)]);
+  const [scope, contract, customer, enforcement] = await Promise.all([classifyScope(ctx.tx, input), contractForTicket(ctx.tx, input), loadLiveCustomer(ctx.tx, input.customerId), loadEnforcement(ctx.tx)]);
+  if (!customer) throw new NotFoundError('Customer');
   let contractInfo: { id: string; number: string; name: string; slaPolicyName: string | null } | null = null;
   const contractId = scope.contractId ?? contract?.contractId ?? null;
   if (contractId) {
@@ -63,5 +72,17 @@ export async function scopePreview(ctx: Ctx, input: ScopeInput) {
       contractInfo = { id: c.id, number: c.number, name: c.name, slaPolicyName: p?.name ?? null };
     }
   }
-  return { ...scope, contract: contractInfo, teamId: contract?.teamId ?? null };
+  const guards = await ticketGuardPreview(ctx.tx, customer, enforcement, { door: 'staff', exempt: ctx.source === 'integration', type: input.type ?? 'incident' });
+  return {
+    ...scope,
+    contract: contractInfo,
+    teamId: contract?.teamId ?? null,
+    customerLive: guards.customerLive,
+    customerStatusKey: guards.customerStatusKey,
+    customerActive: guards.customerActive,
+    /** The start date of the customer's live contract that has not started yet, when nothing covers today. */
+    contractStartsOn: guards.contract.startsOn,
+    guards: { live: guards.live, contract: guards.contract },
+    explanations: guards.explanations,
+  };
 }

@@ -182,7 +182,10 @@ export interface DemoState {
   admin: Principal;
   users: Map<string, DemoUser>;
   principals: Map<string, Principal>;
+  /** The ten live customers every later phase (inventory, tickets, visits, knowledge, surveys) seeds work for. */
   customers: DemoCustomer[];
+  /** The customer being set up and the prospect: real rows on the product path (details, sites, contacts, portal users, a draft contract) that no later phase touches, so they read as the stepper left them. */
+  onboardingCustomers: DemoCustomer[];
   services: Map<string, DemoService>;
   counts: Record<string, number>;
   /** Ticket ids by plan key, filled by the ticket phase; `rootKey`/`categoryKey` are the classification option keys (empty when unclassified), `templateKey` the demo template. */
@@ -221,7 +224,7 @@ export function principalOf(state: DemoState, key: string): Principal {
 }
 
 export function customer(state: DemoState, key: string): DemoCustomer {
-  const c = state.customers.find((x) => x.key === key);
+  const c = state.customers.find((x) => x.key === key) ?? state.onboardingCustomers.find((x) => x.key === key);
   if (!c) throw new Error(`demo customer ${key} missing`);
   return c;
 }

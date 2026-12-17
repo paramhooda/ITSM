@@ -1,6 +1,6 @@
 import { resetWhatsAppSettingsCache, assertWebhookUrl } from '@/modules/notifications/channels';
 import { resetNotificationCategoryCache } from '@/modules/notifications/preferences';
-import { eq, and, or, asc, sql, inArray, lt, lte, gte, isNull, isNotNull, ne, ilike, getTableName } from 'drizzle-orm';
+import { eq, and, or, asc, sql, inArray, notInArray, lt, lte, gte, isNull, isNotNull, ne, ilike, getTableName } from 'drizzle-orm';
 import { OPTION_TYPES, OPTION_PARENT_TYPES, OPTIONAL_PARENT_TYPES, HEAVY_OPTION_TYPES, PORTAL_LOOKUP_OPTION_TYPES, PORTAL_LOOKUP_SETTING_PREFIXES, IMPACT_DIRECTIONS, NOTIFICATION_CATEGORIES, TICKET_TYPES, type OptionType } from '@itsm/shared';
 import { workingDayMinutes } from '@/lib/calendar';
 import type { Ctx } from '@/core/context';
@@ -12,7 +12,8 @@ import { classificationPath, CLASSIFICATION_TYPES, type ClassificationNode } fro
 import { tombstone, clearTombstone } from '@/seed/catalog/tombstones';
 import { enforcementResetValues, loadEnforcement, refuse, refuseMissing, validateEnforcementSetting, validateOpenListSetting } from '@/modules/config/enforcement';
 import { customerHasApproverSql } from '@/modules/customers/approvers';
-import { openTasksSql, pirHeldSql, majorReviewHeldSql } from '@/modules/tickets/closable';
+import { CUSTOMER_LIVE_SQL, CUSTOMER_PROSPECT_SQL, customerHasCoveringContractSql, ticketCustomerNotLiveSql } from '@/modules/customers/onboarding';
+import { openTasksSql, pirHeldSql, majorReviewHeldSql, ticketFlagSql } from '@/modules/tickets/closable';
 import { programIncompleteSql } from '@/modules/pm/service';
 import { ENFORCEMENT_FLIPPED_DEFAULTS, ENFORCEMENT_SHIPPED_THROUGH, enforcementIsDefault, shippedEnforcementRules } from '@itsm/shared';
 
@@ -576,21 +577,26 @@ export async function resolvedPirMissingCount(ctx: Ctx): Promise<{ count: number
   return { count: Number(rows[0]?.n ?? 0), highRiskOnly: enf['enforcement.change_pir_required'] === 'high_risk' };
 }
 
-/** Active customers with no configuration item and no asset: `enforcement.ci_before_resolve` passes their incidents, so the gap is shown here rather than hidden. Zero while the rule is relaxed. */
+/**
+ * Active, live customers with no configuration item and no asset: `enforcement.ci_before_resolve` passes their incidents, so the gap
+ * is shown here rather than hidden. Zero while the rule is relaxed. A customer still being set up (or a prospect) is left to its
+ * Setup strip, like every other gap of a customer that is not live yet; the door filters the same way (`onboarding=complete`).
+ */
 export async function customersWithoutCmdbCount(tx: Ctx['tx']): Promise<number> {
   const enf = await loadEnforcement(tx);
   if (enf['enforcement.ci_before_resolve'] === 'none') return 0;
   const rows = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(schema.customers)
-    .where(and(eq(schema.customers.isActive, true), sql`not exists (select 1 from ${schema.cis} c where c.customer_id = ${schema.customers.id})`, sql`not exists (select 1 from ${schema.assets} a where a.customer_id = ${schema.customers.id})`));
+    .where(and(eq(schema.customers.isActive, true), CUSTOMER_LIVE_SQL, sql`not exists (select 1 from ${schema.cis} c where c.customer_id = ${schema.customers.id})`, sql`not exists (select 1 from ${schema.assets} a where a.customer_id = ${schema.customers.id})`));
   return Number(rows[0]?.n ?? 0);
 }
 
 /**
- * Active customers with nobody who may approve: a staff request for their approval is refused with the remedy under
+ * Active, live customers with nobody who may approve: a staff request for their approval is refused with the remedy under
  * `enforcement.approval_customer_approver_required`, and a catalog request falls back to the staff workflow with a note,
- * so the gap is shown here. Zero while the rule is relaxed. The same predicate as `canApproveFor`.
+ * so the gap is shown here. Zero while the rule is relaxed. The same predicate as `canApproveFor`. A customer still being
+ * set up shows the gap on its Setup strip instead (the go-live item of `enforcement.customer_approver_required`).
  */
 export async function customersWithoutApproverCount(tx: Ctx['tx']): Promise<number> {
   const enf = await loadEnforcement(tx);
@@ -598,7 +604,7 @@ export async function customersWithoutApproverCount(tx: Ctx['tx']): Promise<numb
   const rows = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(schema.customers)
-    .where(and(eq(schema.customers.isActive, true), sql`not ${customerHasApproverSql(schema.customers.id)}`));
+    .where(and(eq(schema.customers.isActive, true), CUSTOMER_LIVE_SQL, sql`not ${customerHasApproverSql(schema.customers.id)}`));
   return Number(rows[0]?.n ?? 0);
 }
 
@@ -664,6 +670,35 @@ export async function configurationCounts(ctx: Ctx) {
   return { catalogItemsWithoutTeam, catalogItemsWithoutCategory, servicesWithoutTeam, cisWithoutOwner, cisDiscoveredUnowned, usersWithoutRole, staffWithoutTeam, teamRoles, teamsWithoutManager, assignmentRulesWithoutTeam, slaPoliciesWithoutTargets, programsIncomplete, escalationRulesWithoutAction, articlesUncategorised, alertTicketsUnclassified, alertSourceIds: sources };
 }
 
+/**
+ * The onboarding counters of commit 7 (Administration → Overview): the customers still being set up, the live customers with
+ * no active contract, and the tickets the two ticket guards flagged instead of refusing (`customer_live_before_tickets` under
+ * `portal`, `customer_contract_before_tickets` under `warn`, and the integration exemption of both). Open tickets only (a
+ * closed flagged ticket is history); the alert tickets are split out like the classification counter, so the staff number and
+ * the alert number are disjoint and each reproduces on its door. A counter whose rule is relaxed to `none` reads zero.
+ */
+export async function onboardingCounts(ctx: Ctx) {
+  const tx = ctx.tx;
+  const enf = await loadEnforcement(tx);
+  const n = sql<number>`count(*)::int`;
+  const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
+  const alerts = await alertSourceIds(tx);
+  const staffSources = (await tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_source'), alerts.length ? notInArray(schema.configOptions.id, alerts) : sql`true`))).map((r) => r.id);
+  const socFence = ctx.can('soc:read') ? [] : [ne(schema.tickets.domain, 'soc')];
+  const open = sql`${schema.tickets.statusId} in (select id from ${schema.configOptions} where ${schema.configOptions.type} = 'ticket_status' and ${schema.configOptions.statusCategory} in ('new', 'open', 'pending'))`;
+  const liveOn = enf['enforcement.customer_live_before_tickets'] !== 'none';
+  const contractOn = enf['enforcement.customer_contract_before_tickets'] !== 'none';
+  const [customersOnboarding, customersWithoutContract, ticketsOnOnboardingCustomers, ticketsWithoutContract, alertTicketsWithoutContract] = await Promise.all([
+    count(tx.select({ n }).from(schema.customers).where(and(eq(schema.customers.isActive, true), isNull(schema.customers.onboardingCompletedAt), sql`not ${CUSTOMER_PROSPECT_SQL}`))),
+    contractOn ? count(tx.select({ n }).from(schema.customers).where(and(eq(schema.customers.isActive, true), CUSTOMER_LIVE_SQL, sql`not ${customerHasCoveringContractSql(schema.customers.id)}`))) : 0,
+    // Only while the customer is still not live: go-live takes its tickets off the counter (and off the door's list).
+    liveOn ? count(tx.select({ n }).from(schema.tickets).where(and(...socFence, open, ticketFlagSql(schema.tickets.customFields, 'onboarding'), ticketCustomerNotLiveSql(schema.tickets.customerId)))) : 0,
+    contractOn && staffSources.length ? count(tx.select({ n }).from(schema.tickets).where(and(...socFence, open, ticketFlagSql(schema.tickets.customFields, 'noCoveringContract'), inArray(schema.tickets.sourceId, staffSources)))) : 0,
+    contractOn && alerts.length ? count(tx.select({ n }).from(schema.tickets).where(and(...socFence, open, ticketFlagSql(schema.tickets.customFields, 'noCoveringContract'), inArray(schema.tickets.sourceId, alerts)))) : 0,
+  ]);
+  return { customersOnboarding, customersWithoutContract, ticketsOnOnboardingCustomers, ticketsWithoutContract, alertTicketsWithoutContract, staffSourceIds: staffSources, alertSourceIds: alerts };
+}
+
 /** An escalation rule whose `actions` carry nothing that is on: every value false, null, empty text, an empty list or an empty object. */
 const escalationRuleWithoutActionSql = sql`not exists (select 1 from jsonb_each(coalesce(${schema.escalationRules.actions}, '{}'::jsonb)) e where e.value not in ('false'::jsonb, 'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb))`;
 
@@ -674,7 +709,7 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
   const in14Days = new Date(now + 14 * 86_400_000);
   const n = sql<number>`count(*)::int`;
   const count = async (q: PromiseLike<{ n: number }[]>) => Number((await q)[0]?.n ?? 0);
-  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, pirMissing, customersWithoutCmdb, customersWithoutApprover, majorReviewMissing, cfg] = await Promise.all([
+  const [outboxFailed, integrationsSilent, keysExpiring, findingsPending, policiesUnused, usersInvited, usersLocked, assignmentOff, escalationOff, enforcementRelaxed, resolvedNotClosable, pirMissing, customersWithoutCmdb, customersWithoutApprover, majorReviewMissing, cfg, onb] = await Promise.all([
     count(ctx.tx.select({ n }).from(schema.notificationOutbox).where(and(eq(schema.notificationOutbox.status, 'failed'), gte(schema.notificationOutbox.createdAt, dayAgo)))),
     count(ctx.tx.select({ n }).from(schema.integrations).where(and(eq(schema.integrations.isActive, true), or(lt(schema.integrations.lastEventAt, dayAgo), and(isNull(schema.integrations.lastEventAt), lt(schema.integrations.createdAt, dayAgo)))))),
     count(ctx.tx.select({ n }).from(schema.apiKeys).where(and(isNull(schema.apiKeys.revokedAt), isNotNull(schema.apiKeys.expiresAt), lte(schema.apiKeys.expiresAt, in14Days)))),
@@ -691,14 +726,15 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     customersWithoutApproverCount(ctx.tx),
     resolvedMajorReviewMissingCount(ctx),
     configurationCounts(ctx),
+    onboardingCounts(ctx),
   ]);
   const all: AttentionItem[] = [
     { key: 'enforcement_relaxed', label: 'Enforcement rules relaxed from the shipped defaults', count: enforcementRelaxed, tone: 'warn', to: '/admin/settings?group=enforcement&view=changed' },
     { key: 'resolved_not_closable', label: 'Resolved tickets automatic closure cannot close (open tasks)', count: resolvedNotClosable, tone: 'warn', to: '/tickets?statusCategory=resolved&openTasks=true' },
     { key: 'resolved_pir_missing', label: 'Resolved changes automatic closure cannot close (no post-implementation review)', count: pirMissing.count, tone: 'warn', to: `/tickets?statusCategory=resolved&type=change&pirMissing=true${pirMissing.highRiskOnly ? '&riskLevel=high' : ''}` },
     { key: 'resolved_major_review_missing', label: 'Resolved major incidents automatic closure cannot close (no post-incident review)', count: majorReviewMissing, tone: 'warn', to: '/tickets?statusCategory=resolved&type=incident&majorReviewMissing=true' },
-    { key: 'customers_without_cmdb', label: 'Customers with no configuration items and no assets (the CI rule passes them)', count: customersWithoutCmdb, tone: 'info', to: '/customers/accounts?cmdb=none' },
-    { key: 'customers_without_approver', label: 'Customers whose approvals fall back to staff (nobody there may approve)', count: customersWithoutApprover, tone: 'info', to: '/customers/accounts?approver=none' },
+    { key: 'customers_without_cmdb', label: 'Customers with no configuration items and no assets (the CI rule passes them)', count: customersWithoutCmdb, tone: 'info', to: '/customers/accounts?cmdb=none&onboarding=complete' },
+    { key: 'customers_without_approver', label: 'Customers whose approvals fall back to staff (nobody there may approve)', count: customersWithoutApprover, tone: 'info', to: '/customers/accounts?approver=none&onboarding=complete' },
     { key: 'outbox_failed', label: 'Notification deliveries failed in the last 24 hours', count: outboxFailed, tone: 'bad', to: '/admin/outbox' },
     { key: 'integrations_silent', label: 'Active integrations with no events in the last 24 hours', count: integrationsSilent, tone: 'warn', to: '/admin/integrations?tab=integrations' },
     { key: 'api_keys_expiring', label: 'API keys expired or expiring within 14 days', count: keysExpiring, tone: 'warn', to: '/admin/api-keys' },
@@ -723,6 +759,12 @@ export async function attention(ctx: Ctx): Promise<{ items: AttentionItem[] }> {
     { key: 'escalation_rules_without_action', label: 'Active escalation rules that do nothing', count: cfg.escalationRulesWithoutAction, tone: 'warn', to: '/admin/escalation-rules?withoutAction=true' },
     { key: 'articles_published_uncategorised', label: 'Published articles without a category', count: cfg.articlesUncategorised, tone: 'info', to: '/knowledge/articles?status=published&withoutCategory=true' },
     { key: 'alert_tickets_without_classification', label: 'Open alert tickets without a classification', count: cfg.alertTicketsUnclassified, tone: 'info', to: `/tickets?statusCategory=new,open,pending&unclassified=true&sourceId=${cfg.alertSourceIds.join(',')}` },
+    // Commit 7: onboarding.
+    { key: 'customers_onboarding', label: 'Customers still being set up', count: onb.customersOnboarding, tone: 'info', to: '/customers/accounts?onboarding=incomplete' },
+    { key: 'customers_without_contract', label: 'Live customers with no active contract', count: onb.customersWithoutContract, tone: 'warn', to: '/customers/accounts?contract=none&onboarding=complete' },
+    { key: 'tickets_on_onboarding_customers', label: 'Open tickets raised for customers still being set up', count: onb.ticketsOnOnboardingCustomers, tone: 'info', to: '/tickets?statusCategory=new,open,pending&onboarding=true' },
+    { key: 'tickets_without_contract', label: 'Open incidents and requests raised with no covering contract', count: onb.ticketsWithoutContract, tone: 'warn', to: `/tickets?statusCategory=new,open,pending&noCoveringContract=true&sourceId=${onb.staffSourceIds.join(',')}` },
+    { key: 'alert_tickets_without_contract', label: 'Open alert tickets with no covering contract (integrations are exempt from the rule)', count: onb.alertTicketsWithoutContract, tone: 'info', to: `/tickets?statusCategory=new,open,pending&noCoveringContract=true&sourceId=${onb.alertSourceIds.join(',')}` },
   ];
   return { items: all.filter((i) => i.count > 0) };
 }

@@ -47,8 +47,25 @@ export async function seedDefaults(tx: Tx) {
   // Rows from the masters that need workflows, policies, classes and teams (request items, change templates, routing rules).
   await seedCatalogDefaults(tx);
   await seedSystemSettings(tx);
+  // Settings that were seeded but read nowhere leave an upgraded installation once (stamped); the key is gone from the map, so nothing re-inserts it.
+  await applySettingsCleanup(tx);
   // Tickets already in a wait before reasons were recorded get their pending block (idempotent: rows still NULL only).
   await applyTicketUpgrades(tx);
+}
+
+/**
+ * `settings_cleanup_v1`: `tickets.default_sla_policy_fallback` was seeded by every installation and read by nothing
+ * (the platform default policy is the documented fallback), so it was removed from the defaults map and the row is
+ * deleted once where present. Runs after `seedSystemSettings` so the delete is idempotent: the key is never re-inserted.
+ */
+export const SETTINGS_CLEANUP_STAMP = 'settings_cleanup_v1';
+export const REMOVED_SETTING_KEYS = ['tickets.default_sla_policy_fallback'] as const;
+
+export async function applySettingsCleanup(tx: Tx) {
+  return once(tx, SETTINGS_CLEANUP_STAMP, async () => {
+    const deleted = await tx.delete(schema.systemSettings).where(inArray(schema.systemSettings.key, [...REMOVED_SETTING_KEYS])).returning({ key: schema.systemSettings.key });
+    return { removed: deleted.map((r) => r.key) };
+  });
 }
 
 async function seedRoles(tx: Tx) {
@@ -366,7 +383,6 @@ export async function seedSystemSettings(tx: Tx) {
     'platform.brand_accent': { value: '#ee3137', description: 'Hex accent for the cover stripe and section markers on reports (the Progression red by default); never used for text' },
     'tickets.auto_close_days': { value: 5, description: 'Days after resolution before a ticket is automatically closed' },
     'tickets.reopen_window_days': { value: 14, description: 'Days after closure a customer may reopen a ticket' },
-    'tickets.default_sla_policy_fallback': { value: true, description: 'Apply the default SLA policy when no contract policy applies' },
     'tickets.fallback_team_key': { value: 'service_desk', description: 'Key of the team a new ticket lands on when no assignment rule, service default team or contract team applies (the Service Desk by default); empty leaves such tickets unassigned' },
     'tickets.fallback_ticket_types': { value: ['incident', 'request'], description: 'Ticket types the fallback team receives (incident, request, problem, change); the others stay unassigned when nothing routes them' },
     'tickets.request_routing': { value: 'item_team_first', description: 'How a request raised from a catalog item is routed: item_team_first (the item\'s fulfilment team, then the assignment rules for items without one) or rules_first (the assignment rules first, so a customer-scoped rule can beat the item\'s team, which applies only when no rule matches)' },

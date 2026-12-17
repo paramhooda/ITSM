@@ -45,6 +45,7 @@ export default function CustomersOverviewPage() {
     { key: 'sla', header: 'SLA · 30d', className: 'text-right', render: (r) => <span className={cn('tabular-nums', TEXT_TONE[complianceTone(r.slaCompliance30d) ?? 'none'])}>{fmtPct(r.slaCompliance30d, 0)}</span> },
     { key: 'contracts', header: 'Expiring · 60d', className: 'text-right', render: (r) => num(r.contractsExpiring60d, 'warn') },
     { key: 'entitlements', header: 'Over limit', className: 'text-right', render: (r) => num(r.entitlementsOverThreshold, 'warn') },
+    { key: 'setupMissing', header: 'Setup gaps', className: 'text-right', render: (r) => num(r.setupMissing, 'warn') },
   ];
 
   return (

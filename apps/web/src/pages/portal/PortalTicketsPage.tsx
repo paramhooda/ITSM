@@ -15,6 +15,7 @@ import { PriorityBadge } from '@/components/tickets/PriorityBadge';
 import { PORTAL_LIST_DEFAULTS, PORTAL_RATE_CATEGORIES, PORTAL_TICKET_TYPES, toPortalParams } from '@/components/tickets/listQuery';
 import { StatusChips, chipLabel, type PortalStatusChip } from '@/components/portal/StatusChips';
 import { TicketCard, TicketSla } from '@/components/portal/TicketCard';
+import { usePortalMutationsRefused } from '@/components/portal/useOnboarding';
 import { portalApi, pk, type PortalTicketRow } from '@/components/portal/api';
 import { RatingBadge } from '@/components/surveys/RatingBadge';
 
@@ -139,6 +140,7 @@ export default function PortalTicketsPage() {
   const { byId, service } = lookupsQuery;
   const lookupsReady = !lookupsQuery.isPending;
   const me = useQuery({ queryKey: pk.me, queryFn: portalApi.me, staleTime: 5 * 60_000 });
+  const notLive = usePortalMutationsRefused();
   const sites = me.data?.sites ?? [];
   const canServices = me.data?.permissions.includes('portal:contracts') ?? false;
   const services = useQuery({ queryKey: pk.services, queryFn: portalApi.services, enabled: canServices, staleTime: 5 * 60_000 });
@@ -261,7 +263,7 @@ export default function PortalTicketsPage() {
       icon={<Ticket className="h-5 w-5" />}
       title={chip ? EMPTY_TITLES[chip] : 'No tickets here'}
       description={pristine ? 'Everything is in hand. Raise a ticket if something needs our attention.' : chip === 'rate' && applied.length === 1 ? 'Resolved tickets waiting for your rating appear here; you can also rate from the email we send when a ticket is resolved.' : 'Try another filter, or Reset to return to the open tickets.'}
-      action={pristine ? <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>Raise a ticket</Button> : undefined}
+      action={pristine && !notLive ? <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>Raise a ticket</Button> : undefined}
     />
   );
 
@@ -271,9 +273,11 @@ export default function PortalTicketsPage() {
         title="My tickets"
         subtitle={me.data ? `${me.data.customer.name} · issues and requests raised with your service desk` : 'Issues and requests raised with your service desk'}
         actions={
-          <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>
-            New ticket
-          </Button>
+          notLive ? undefined : (
+            <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/portal/tickets/new')}>
+              New ticket
+            </Button>
+          )
         }
       />
       <ListShell

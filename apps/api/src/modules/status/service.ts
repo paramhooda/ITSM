@@ -252,7 +252,7 @@ function publicView(d: StatusData) {
 
 /** The portal's status page: the customer's own services; staff with tenant:all may preview a customer's page. */
 export async function portalStatus(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:status', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:status', requested);
   return { customerId: scope.customerId, ...(await statusFor(ctx.tx, scope.customerId)) };
 }
 

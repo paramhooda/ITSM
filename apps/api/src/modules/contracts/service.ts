@@ -6,6 +6,7 @@ import { NotFoundError, ValidationError, ConflictError } from '@/core/errors';
 import { diffChanges } from '@/core/audit';
 import { orderBy, searchLike } from '@/core/query';
 import { getSetting } from '@/modules/config/service';
+import { loadEnforcement, refuseMissing, type Enforcement } from '@/modules/config/enforcement';
 import { loadContract, todayStr, addDays, daysToExpiry, contractStatusOptions, statusDisplay, optionLabels, userNames, type ContractRow, sequential } from './common';
 import { COVERING_STATUSES, CONTRACT_STATUSES, type ContractCreate, type ContractPatch, type ContractListQuery, type ContractSummaryQuery, type ContractServiceInput, type RenewInput, type EntitlementInput, type ScopeItemInput } from './schemas';
 import { utilizationBatch, decorateEntitlements, entitlementSummary } from './entitlements';
@@ -43,6 +44,48 @@ export function liveStatus(endDate: string, windowDays: number, now = new Date()
   const days = daysToExpiry(endDate, now);
   if (days < 0) return 'expired';
   return days <= windowDays ? 'expiring' : 'active';
+}
+
+/**
+ * Whether a policy (or its absence) runs the clocks on business hours, so a contract under it must name its support
+ * hours: the policy's calendar, else the default calendar, is not 24x7. Without any calendar the engine falls to 24x7.
+ */
+export async function policyNeedsSupportHours(tx: Tx, slaPolicyId: string | null | undefined): Promise<boolean> {
+  let calendarId: string | null = null;
+  if (slaPolicyId) {
+    const [policy] = await tx.select({ calendarId: schema.slaPolicies.calendarId }).from(schema.slaPolicies).where(eq(schema.slaPolicies.id, slaPolicyId)).limit(1);
+    calendarId = policy?.calendarId ?? null;
+  }
+  let cal: { is24x7: boolean } | undefined;
+  if (calendarId) [cal] = await tx.select({ is24x7: schema.businessCalendars.is24x7 }).from(schema.businessCalendars).where(eq(schema.businessCalendars.id, calendarId)).limit(1);
+  if (!cal) [cal] = await tx.select({ is24x7: schema.businessCalendars.is24x7 }).from(schema.businessCalendars).where(eq(schema.businessCalendars.isDefault, true)).limit(1);
+  return cal ? !cal.is24x7 : false;
+}
+
+/**
+ * What a contract needs before it covers anything (rules 47, 48 and 60 plus the fixed end-date check), read from the
+ * rows as they stand: the services it covers; an SLA policy on the contract or on every covered service; and, when the
+ * policy a service runs under (its own, else the contract's, else the default calendar) is not 24x7, support hours named
+ * on the service or the contract. Called by `activateContract` and by `createContract` for a covering status, so the API
+ * bypass closes without narrowing the schema (a complete contract still goes in one call).
+ */
+export async function assertActivatable(ctx: Ctx, contract: Pick<ContractRow, 'id' | 'name' | 'slaPolicyId' | 'supportHoursCalendarId'>, enf?: Enforcement) {
+  const e = enf ?? (await loadEnforcement(ctx.tx));
+  const services = await ctx.tx.select({ slaPolicyId: schema.contractServices.slaPolicyId, supportHoursCalendarId: schema.contractServices.supportHoursCalendarId }).from(schema.contractServices).where(eq(schema.contractServices.contractId, contract.id));
+  const vars = { name: contract.name };
+  if (e['enforcement.contract_services_required'] && services.length === 0) refuseMissing('enforcement.contract_services_required', ['services'], vars);
+  if (e['enforcement.contract_sla_required'] && !contract.slaPolicyId && !(services.length > 0 && services.every((s) => !!s.slaPolicyId))) refuseMissing('enforcement.contract_sla_required', ['slaPolicyId'], vars);
+  if (e['enforcement.contract_support_hours_required']) {
+    const needs = new Map<string | null, boolean>();
+    const needsHours = async (policyId: string | null) => {
+      if (!needs.has(policyId)) needs.set(policyId, await policyNeedsSupportHours(ctx.tx, policyId));
+      return needs.get(policyId)!;
+    };
+    const lines = services.length ? services.map((s) => ({ policyId: s.slaPolicyId ?? contract.slaPolicyId, hours: s.supportHoursCalendarId ?? contract.supportHoursCalendarId })) : [{ policyId: contract.slaPolicyId, hours: contract.supportHoursCalendarId }];
+    for (const line of lines) {
+      if (!line.hours && (await needsHours(line.policyId))) refuseMissing('enforcement.contract_support_hours_required', ['supportHoursCalendarId'], vars);
+    }
+  }
 }
 
 async function assertSitesBelong(tx: Tx, customerId: string, siteIds: string[]) {
@@ -398,6 +441,8 @@ export async function createContract(ctx: Ctx, input: ContractCreate) {
     throw err;
   }
   if (input.services?.length) await replaceServices(ctx.tx, contract, input.services);
+  // A contract created in a covering status meets the same rule as Activate (services, an SLA policy, support hours where the policy needs them).
+  if ((COVERING_STATUSES as string[]).includes(contract.status)) await assertActivatable(ctx, contract);
   if (input.siteIds?.length) await replaceSites(ctx.tx, contract, input.siteIds);
   const ents = await insertEntitlements(ctx.tx, contract, input.entitlements ?? []);
   const scope = await insertScopeItems(ctx.tx, contract, input.scopeItems ?? []);
@@ -473,6 +518,7 @@ export async function activateContract(ctx: Ctx, id: string) {
   ctx.require('contracts:manage', contract.customerId);
   if (!['draft', 'expired', 'terminated'].includes(contract.status)) throw new ValidationError(`Contract is already ${contract.status}`);
   if (contract.endDate < todayStr()) throw new ValidationError('The end date has passed; extend the contract before activating it');
+  await assertActivatable(ctx, contract);
   const status = liveStatus(contract.endDate, await noticeWindowDays(ctx.tx, contract));
   await ctx.tx.update(c).set({ status, updatedAt: new Date() }).where(eq(c.id, id));
   await ctx.audit({ entityType: 'contract', entityId: id, entityLabel: `${contract.number} ${contract.name}`, action: 'activate', customerId: contract.customerId, changes: { status: { old: contract.status, new: status } }, metadata: { contractId: id } });

@@ -47,6 +47,8 @@ export const routes: AppRoute[] = [
   // Customers: Overview · Accounts
   { path: '/customers', component: page(() => import('@/pages/customers/CustomersOverviewPage')), perm: ['customers:read'] },
   { path: '/customers/accounts', component: page(() => import('@/pages/customers/CustomerListPage')), perm: ['customers:read'] },
+  { path: '/customers/new', component: page(() => import('@/pages/customers/CustomerSetupPage')), perm: ['customers:manage'] },
+  { path: '/customers/:id/setup', component: page(() => import('@/pages/customers/CustomerSetupPage')), perm: ['customers:manage'] },
   { path: '/customers/:id', component: page(() => import('@/pages/customers/CustomerDetailPage')), perm: ['customers:read'] },
   // Contracts & scope: Overview · Contracts · Entitlements · Service levels
   { path: '/contracts', component: page(() => import('@/pages/contracts/ContractsOverviewPage')), perm: ['contracts:read'] },

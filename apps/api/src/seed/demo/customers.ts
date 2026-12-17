@@ -48,6 +48,12 @@ interface CustomerSeed {
   industryKey: string;
   typeKey: string;
   statusKey?: string;
+  /**
+   * Where the customer stands on the product path: live (the default; created with `onboarding: 'skip'` like an import),
+   * `onboarding` (the guided setup begun and left before go-live: sites, contacts, portal users whose welcome waits, a
+   * draft contract) or `prospect` (details only). The two that are not live take part in no later phase.
+   */
+  onboarding?: 'onboarding' | 'prospect';
   timezone: string;
   website: string;
   phone: string;
@@ -231,6 +237,29 @@ export const CUSTOMER_SEEDS: CustomerSeed[] = [
     ],
     fieldEngineerKeys: [], teamKeys: ['noc', 'service_desk'],
   },
+  // ---- not yet live: what the stepper leaves behind when someone clicks Finish later, and a prospect parked with details only.
+  {
+    key: 'harbourview', code: 'HARBOURVIEW', name: 'Harbourview Logistics', legalName: 'Harbourview Logistics Pvt. Ltd.', short: 'hbv', emailDomain: 'harbourviewlogistics.example', industryKey: 'logistics', typeKey: 'mid_market', onboarding: 'onboarding', timezone: 'Asia/Kolkata', website: 'https://www.harbourviewlogistics.example', phone: '+91 484 266 1800',
+    tags: ['logistics', 'onboarding', 'south'], notes: 'Signed the proposal in principle; the managed services contract is drafted and waits for the covered services and the signed copy. Port-side warehouse works 06:00-22:00.',
+    domains: { soc: false, amc: false, cloud: false, eus: false },
+    sites: [
+      { key: 'hq', code: 'HQ', name: 'Head Office Kochi', typeKey: 'corporate_hq', size: 'small', city: 'Kochi', state: 'Kerala', line1: 'Willingdon Island, Port Trust Road' },
+      { key: 'whs', code: 'WH-VLD', name: 'Warehouse Vallarpadam', typeKey: 'warehouse', size: 'small', city: 'Kochi', state: 'Kerala', line1: 'ICTT Logistics Zone, Vallarpadam' },
+    ],
+    contacts: [
+      { name: 'Thomas Varghese', title: 'IT Manager', department: 'Information Technology', isPrimary: true, escalationLevel: 1, portal: 'customer_user', siteKey: 'hq' },
+      { name: 'Leena Pillai', title: 'Operations Head', department: 'Operations', portal: 'customer_user', siteKey: 'whs' },
+    ],
+    fieldEngineerKeys: [], teamKeys: ['service_desk', 'noc'],
+  },
+  {
+    key: 'northgate', code: 'NORTHGATE', name: 'Northgate Retail', legalName: 'Northgate Retail Stores Ltd.', short: 'ngr', emailDomain: 'northgateretail.example', industryKey: 'retail', typeKey: 'smb', onboarding: 'prospect', statusKey: 'prospect', timezone: 'Asia/Kolkata', website: 'https://www.northgateretail.example', phone: '+91 11 4155 2200',
+    tags: ['retail', 'prospect'], notes: 'Twelve stores in Delhi NCR; evaluating store network support and end-user support for the coming financial year. Discovery call held; proposal to follow.',
+    domains: { soc: false, amc: false, cloud: false, eus: false },
+    sites: [],
+    contacts: [],
+    fieldEngineerKeys: [], teamKeys: [],
+  },
 ];
 
 const emailOf = (name: string, domain: string) =>
@@ -244,16 +273,23 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
   for (const seed of CUSTOMER_SEEDS) {
     index++;
     const uk = seed.timezone === 'Europe/London';
+    const first = seed.sites[0];
     const addr = uk
-      ? { line1: seed.sites[0]!.line1, city: seed.sites[0]!.city, country: 'United Kingdom', postalCode: 'W1K 3HW' }
-      : IN(seed.sites[0]!.city, seed.sites[0]!.state, seed.sites[0]!.line1, `${rng.int(110000, 699999)}`);
+      ? { line1: first!.line1, city: first!.city, country: 'United Kingdom', postalCode: 'W1K 3HW' }
+      : first
+        ? IN(first.city, first.state, first.line1, `${rng.int(110000, 699999)}`)
+        : IN('New Delhi', 'Delhi', 'Northgate House, Rajouri Garden', `${rng.int(110000, 119999)}`);
+    const live = !seed.onboarding;
+    // The ten live customers are moved in like an import (`onboarding: 'skip'`: stamped and audited); the onboarding customer and the
+    // prospect take the product path (`start`: status Onboarding by default, or the given Prospect status; the stamp stays null).
     const created = await createCustomer(ctx, {
       code: seed.code,
       name: seed.name,
       legalName: seed.legalName,
       industryId: refs.option('customer_industry', seed.industryKey),
       typeId: refs.option('customer_type', seed.typeKey),
-      statusId: refs.option('customer_status', seed.statusKey ?? 'active'),
+      statusId: live ? refs.option('customer_status', seed.statusKey ?? 'active') : seed.onboarding === 'prospect' ? refs.option('customer_status', 'prospect') : undefined,
+      onboarding: live ? 'skip' : 'start',
       accountManagerId: am.id,
       website: seed.website,
       phone: seed.phone,
@@ -262,7 +298,7 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
       timezone: seed.timezone,
       notes: seed.notes,
       tags: seed.tags,
-      customFields: { serviceReviewCadence: seed.typeKey === 'strategic' ? 'monthly' : 'quarterly', onboardedOn: onboardedOn(state, seed.key) },
+      customFields: { serviceReviewCadence: seed.typeKey === 'strategic' ? 'monthly' : 'quarterly', ...(live ? { onboardedOn: onboardedOn(state, seed.key) } : {}) },
     });
     const cust: DemoCustomer = {
       key: seed.key,
@@ -315,9 +351,10 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
       });
       let userId: string | null = null;
       if (c.portal) {
+        // A portal user of a customer not yet live has never signed in: the welcome waits for go-live (`preferences.welcomePending`), as the stepper leaves it.
         const [u] = await tx
           .insert(schema.users)
-          .values({ email, name: c.name, phone: null, title: c.title, userType: 'customer', status: 'active', customerId: cust.id, timezone: seed.timezone, passwordHash, passwordChangedAt: state.now, lastLoginAt: new Date(state.now.getTime() - rng.int(2, 240) * 3_600_000) })
+          .values({ email, name: c.name, phone: null, title: c.title, userType: 'customer', status: 'active', customerId: cust.id, timezone: seed.timezone, passwordHash, passwordChangedAt: live ? state.now : null, lastLoginAt: live ? new Date(state.now.getTime() - rng.int(2, 240) * 3_600_000) : null, preferences: live ? {} : { welcomePending: true } })
           .returning({ id: schema.users.id });
         userId = u!.id;
         await tx.insert(schema.userRoles).values({ userId, roleId: refs.role(c.portal), customerId: cust.id, createdBy: state.admin.id });
@@ -337,21 +374,26 @@ export async function seedCustomers(state: DemoState, tx: Tx, passwordHash: stri
       }
       cust.contacts.push({ id: row.id, name: c.name, email, title: c.title, isPrimary: !!c.isPrimary, escalationLevel: c.escalationLevel ?? null, userId });
     }
-    await tx.insert(schema.customerTeams).values(seed.teamKeys.map((t) => ({ customerId: cust.id, teamId: refs.team(t) }))).onConflictDoNothing();
-    // Every demo customer has an approver (an administrator by role or a user given the right): a request on an item that asks the
+    if (seed.teamKeys.length) await tx.insert(schema.customerTeams).values(seed.teamKeys.map((t) => ({ customerId: cust.id, teamId: refs.team(t) }))).onConflictDoNothing();
+    // Every live demo customer has an approver (an administrator by role or a user given the right): a request on an item that asks the
     // customer's approval must reach the organisation, never the service-manager fallback the product applies when nobody can approve.
-    if (!cust.portalUsers.some((p) => p.approver)) throw new Error(`demo customer ${seed.key} has no portal user who can approve`);
-    state.customers.push(cust);
+    // The onboarding customer is the exception on purpose: its Setup strip shows the missing approver as the go-live item it is.
+    if (live && !cust.portalUsers.some((p) => p.approver)) throw new Error(`demo customer ${seed.key} has no portal user who can approve`);
+    if (live) state.customers.push(cust);
+    else state.onboardingCustomers.push(cust);
   }
-  // Explicit customer visibility for field engineers (engineer role has no tenant:all) and the account manager.
+  // Explicit customer visibility for field engineers (engineer role has no tenant:all) and the account manager (who also continues the setup of the customers not yet live).
   const grants: { userId: string; customerId: string }[] = [];
   for (const c of state.customers) {
     for (const k of c.fieldEngineerKeys) grants.push({ userId: state.users.get(k)!.id, customerId: c.id });
     grants.push({ userId: am.id, customerId: c.id });
   }
+  for (const c of state.onboardingCustomers) grants.push({ userId: am.id, customerId: c.id });
   await tx.insert(schema.userCustomerAccess).values(grants).onConflictDoNothing();
-  state.counts.customers = state.customers.length;
-  state.counts.sites = state.customers.reduce((s, c) => s + c.sites.length, 0);
-  state.counts.contacts = state.customers.reduce((s, c) => s + c.contacts.length, 0);
-  state.counts.portalUsers = state.customers.reduce((s, c) => s + c.portalUsers.length, 0);
+  state.counts.customers = state.customers.length + state.onboardingCustomers.length;
+  state.counts.onboardingCustomers = state.onboardingCustomers.length;
+  const all = [...state.customers, ...state.onboardingCustomers];
+  state.counts.sites = all.reduce((s, c) => s + c.sites.length, 0);
+  state.counts.contacts = all.reduce((s, c) => s + c.contacts.length, 0);
+  state.counts.portalUsers = all.reduce((s, c) => s + c.portalUsers.length, 0);
 }

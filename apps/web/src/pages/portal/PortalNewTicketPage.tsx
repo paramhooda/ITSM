@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, ClipboardList, ChevronDown, ChevronLeft, ChevronRight, Send, Search, ShieldCheck, ShieldOff, Clock, Timer, Star, Check, Info } from 'lucide-react';
-import { PageHeader, Button, Card, Field, Input, Textarea, Select, Badge, LoadingBlock, ErrorBlock } from '@/components/ui';
+import { PageHeader, Button, Card, Field, Input, Textarea, Select, Badge, LoadingBlock, ErrorBlock, EmptyState } from '@/components/ui';
 import { useAuthStore } from '@/stores/auth';
 import { cn } from '@/lib/utils';
 import { CatalogForm } from '@/components/tickets/CatalogForm';
@@ -11,6 +11,7 @@ import { formComplete } from '@/components/tickets/types';
 import { KbSuggestions } from '@/components/knowledge/KbSuggestions';
 import { KnownErrorSuggestions } from '@/components/known-errors/KnownErrorSuggestions';
 import { portalApi, pk, type PortalCatalogItem, type PortalTicketPreviewBody } from '@/components/portal/api';
+import { usePortalMutationsRefused } from '@/components/portal/useOnboarding';
 import { ChoiceCards } from '@/components/portal/ChoiceCards';
 import { DevicePicker, assetDevice, ciDevice, type DeviceValue } from '@/components/portal/DevicePicker';
 import { OTHER_AREA, ISSUE_FIELD_WORDS, IMPACT_WORDS, URGENCY_WORDS, issueFormRules, issueMissing, missingLine, choiceWords, isLowestImpact, categoryChoices, resolvePrefill, chosenPath, coverageNote, priorityLine } from '@/components/portal/issueForm';
@@ -124,6 +125,7 @@ export default function PortalNewTicketPage() {
   const setKind = (k: Kind) => setSearch(k === 'issue' ? {} : { kind: k }, { replace: true });
 
   const me = useQuery({ queryKey: pk.me, queryFn: portalApi.me, staleTime: 5 * 60_000 });
+  const notLive = usePortalMutationsRefused();
   // The form's inputs come from the portal's own endpoints, never from /config/lookups (which serves a customer the labels only).
   const optionsQ = useQuery({ queryKey: pk.options, queryFn: portalApi.options, staleTime: 5 * 60_000 });
   const classification = useQuery({ queryKey: pk.classification, queryFn: portalApi.classification, staleTime: 5 * 60_000, enabled: kind === 'issue' });
@@ -346,6 +348,16 @@ export default function PortalNewTicketPage() {
   const pathWords = chosenPath(roots, areaId, categoryId);
   const p = preview.data;
   const target = (metric: string) => p?.targets.find((t) => t.metric === metric)?.words ?? null;
+
+  // A portal that is not live yet takes no ticket: say so here rather than refuse a filled form on submit.
+  if (notLive) {
+    return (
+      <div className="max-w-5xl" data-testid="portal-new-not-live">
+        <PageHeader title="Raise a ticket" breadcrumb={<button className="inline-flex items-center gap-1 hover:underline" onClick={() => navigate('/portal/tickets')}><ChevronLeft className="h-3 w-3" /> My tickets</button>} />
+        <EmptyState icon={<Clock className="h-5 w-5" />} title="Raising tickets opens at go-live" description="Your organisation's portal is not live yet. Your account manager is completing the setup; contact them for anything urgent." />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-5xl">

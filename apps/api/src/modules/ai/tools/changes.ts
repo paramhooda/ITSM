@@ -9,6 +9,8 @@ import { listTemplates, riskQuestionnaire, assessRisk, assertWindowAllowed, prev
 import { scoreChange, type RiskQuestion } from '@/modules/changes/risk';
 import { windowOf } from '@/modules/changes/conflicts';
 import { portalPlannedChanges } from '@/modules/portal/service';
+import { loadEnforcement } from '@/modules/config/enforcement';
+import { loadLiveCustomer, ticketGuardPreview } from '@/modules/customers/onboarding';
 import { define } from './types';
 import { ticketRef } from './core';
 import { isCustomerUser, ticketLink, iso, trunc, resolveTicket, resolveCustomerId, resolveEngineer, resolveSite, resolveCi, parseWhen, forCustomer, customerName, resolveChangeTemplate, resolveCabMeeting } from '../helpers';
@@ -118,9 +120,12 @@ export const CHANGES: ReturnType<typeof define>[] = [
     invalidates: ['tickets', 'changes'],
     preview: async (ctx, input) => {
       const r = await resolveRaise(ctx, input);
+      // The customer's state, named before the person confirms (a customer still being set up carries the Onboarding chip, or is refused under `all`).
+      const [liveCustomer, enforcement] = await Promise.all([loadLiveCustomer(ctx.tx, r.customerId), loadEnforcement(ctx.tx)]);
+      const guards = liveCustomer ? await ticketGuardPreview(ctx.tx, liveCustomer, enforcement, { door: 'staff', exempt: ctx.source === 'integration', type: 'change' }) : null;
       return {
         text: `Raise the standard change "${r.title}" for ${r.customerLabel} from template "${r.template.name}" (${r.template.changeType}, ${r.template.skipApproval ? 'pre-approved' : 'needs approval'}), window ${iso(r.start)} to ${iso(r.end ?? windowOf(r.start, r.end).end)}${r.assignee ? `, assigned to ${r.assignee.name}` : ''}`,
-        lines: r.conflicts.map((c) => `Warning: ${c.text}`),
+        lines: [...r.conflicts.map((c) => `Warning: ${c.text}`), ...(guards?.explanations.map((e) => `${e}.`) ?? [])],
       };
     },
     run: async (ctx, input) => {

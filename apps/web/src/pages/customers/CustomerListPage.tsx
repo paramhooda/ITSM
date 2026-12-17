@@ -1,21 +1,20 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Building2, Ticket, Timer, FileSignature } from 'lucide-react';
-import { toast } from 'sonner';
-import { PageHeader, Button, DataTable, Pagination, Badge, Dialog, Card, EmptyState, ListShell, FilterGroup, FilterOptions, FilterSelect, type AppliedFilter, type Column } from '@/components/ui';
+import { useQuery } from '@tanstack/react-query';
+import { Plus, Building2, Ticket, Timer, FileSignature, Rocket } from 'lucide-react';
+import { PageHeader, Button, DataTable, Pagination, Badge, Card, EmptyState, ListShell, FilterGroup, FilterOptions, FilterSelect, type AppliedFilter, type Column } from '@/components/ui';
 import { InsightBand } from '@/components/dashboards/InsightBand';
 import { Panel, RowList, Segmented } from '@/components/dashboards/Panel';
 import { BreakdownBar } from '@/components/dashboards/BreakdownBar';
-import { get, post, ApiError } from '@/api/client';
+import { get } from '@/api/client';
 import { useListState } from '@/hooks/useListState';
 import { useLookups, useEngineers } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { fmtNumber } from '@/lib/format';
-import { dotClass } from '@/lib/utils';
+import { cn, dotClass } from '@/lib/utils';
 import { CUSTOMER_MODULES } from '@/layouts/modules';
-import { CustomerForm, type CustomerPayload } from '@/components/customers/CustomerForm';
-import type { CustomerListItem, CustomerDetail } from '@/components/customers/types';
+import { setupCell } from '@/components/customers/onboarding';
+import type { CustomerListItem } from '@/components/customers/types';
 import type { Paginated } from '@/components/contracts/types';
 
 interface CustomerSummary {
@@ -27,10 +26,13 @@ interface CustomerSummary {
   openTickets: number;
   breachedTickets: number;
   contractsExpiring60: number;
+  /** Customers still being set up (stamp null, not a prospect) and parked prospects, over the filters. */
+  onboarding: number;
+  prospect: number;
 }
 
 const DEFAULTS = { sort: 'name', order: 'asc', isActive: 'true' };
-const FILTER_KEYS = ['q', 'statusId', 'typeId', 'industryId', 'accountManagerId', 'tag', 'cmdb', 'approver'];
+const FILTER_KEYS = ['q', 'statusId', 'typeId', 'industryId', 'accountManagerId', 'tag', 'cmdb', 'approver', 'onboarding', 'contract'];
 const CMDB_VIEWS = [
   { value: 'none', label: 'No configuration items and no assets' },
   { value: 'any', label: 'With a register' },
@@ -39,6 +41,17 @@ const APPROVER_VIEWS = [
   { value: 'none', label: 'Nobody who may approve' },
   { value: 'any', label: 'With a customer approver' },
 ];
+/** The setup quick views: the API's `onboarding` filter (`all` is the default and never written to the URL). */
+const SETUP_VIEWS = [
+  { value: 'all', label: 'Everyone' },
+  { value: 'incomplete', label: 'Onboarding' },
+  { value: 'prospect', label: 'Prospects' },
+];
+const CONTRACT_VIEWS = [
+  { value: 'none', label: 'No live contract' },
+  { value: 'any', label: 'With a live contract' },
+];
+const SETUP_TONE = { good: 'text-emerald-700', warn: 'text-amber-700', bad: 'text-red-700', muted: 'text-subtle' } as const;
 const ACTIVE_VIEWS = [
   { value: 'true', label: 'Active' },
   { value: 'false', label: 'Inactive' },
@@ -47,14 +60,12 @@ const ACTIVE_VIEWS = [
 
 export default function CustomerListPage() {
   const navigate = useNavigate();
-  const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
   const { state, set, page, pageSize, setPage } = useListState(DEFAULTS);
   const { options } = useLookups();
   const engineers = useEngineers();
-  const [creating, setCreating] = useState(false);
 
-  const filters = useMemo(() => ({ q: state.q, statusId: state.statusId, typeId: state.typeId, industryId: state.industryId, accountManagerId: state.accountManagerId, isActive: state.isActive, tag: state.tag, cmdb: state.cmdb, approver: state.approver }), [state]);
+  const filters = useMemo(() => ({ q: state.q, statusId: state.statusId, typeId: state.typeId, industryId: state.industryId, accountManagerId: state.accountManagerId, isActive: state.isActive, tag: state.tag, cmdb: state.cmdb, approver: state.approver, onboarding: state.onboarding, contract: state.contract }), [state]);
   const query = useQuery({
     queryKey: ['customers', 'list', state],
     queryFn: () => get<Paginated<CustomerListItem>>('/customers', { page, pageSize, sort: state.sort, order: state.order, ...filters }),
@@ -62,17 +73,6 @@ export default function CustomerListPage() {
   });
   const summary = useQuery({ queryKey: ['customers', 'summary', filters], queryFn: () => get<CustomerSummary>('/customers/summary', filters), placeholderData: (prev) => prev, staleTime: 30_000 });
   const busiest = useQuery({ queryKey: ['customers', 'busiest', filters], queryFn: () => get<Paginated<CustomerListItem>>('/customers', { page: 1, pageSize: 6, sort: 'openTickets', order: 'desc', ...filters }), staleTime: 30_000 });
-
-  const create = useMutation({
-    mutationFn: (body: CustomerPayload) => post<CustomerDetail>('/customers', body),
-    onSuccess: (c) => {
-      qc.invalidateQueries({ queryKey: ['customers'] });
-      toast.success(`Customer ${c.code} created`);
-      setCreating(false);
-      navigate(`/customers/${c.id}`);
-    },
-    onError: (e: ApiError) => toast.error(e.message),
-  });
 
   const opt = (type: string) => options(type).map((o) => ({ value: o.id, label: o.label }));
   const columns: Column<CustomerListItem>[] = [
@@ -94,6 +94,15 @@ export default function CustomerListPage() {
     { key: 'industryLabel', header: 'Industry', render: (r) => <span className="text-muted">{r.industryLabel ?? '—'}</span> },
     { key: 'typeLabel', header: 'Type', render: (r) => <span className="text-muted">{r.typeLabel ?? '—'}</span> },
     { key: 'status', header: 'Status', render: (r) => (r.statusLabel ? <Badge color={r.statusColor ?? undefined} dot>{r.statusLabel}</Badge> : '—') },
+    {
+      key: 'setup',
+      header: 'Setup',
+      width: '90px',
+      render: (r) => {
+        const cell = setupCell(r);
+        return <span className={cn('text-[12.5px] font-medium tabular-nums', SETUP_TONE[cell.tone])} title={r.live ? 'Set up and live' : r.statusKey === 'prospect' ? 'Parked as a prospect, not yet onboarding' : `${r.setupPct}% of the required setup items done`} data-testid="setup-cell">{cell.text}</span>;
+      },
+    },
     { key: 'accountManagerName', header: 'Account manager', render: (r) => r.accountManagerName ?? <span className="text-subtle">Unassigned</span> },
     { key: 'openTickets', header: 'Open tickets', sortable: true, className: 'text-right tabular-nums', render: (r) => (r.openTickets > 0 ? <span className="font-medium">{r.openTickets}</span> : <span className="text-subtle">0</span>) },
     { key: 'activeContracts', header: 'Active contracts', sortable: true, className: 'text-right tabular-nums', render: (r) => (r.activeContracts > 0 ? r.activeContracts : <span className="text-amber-600 font-medium" title="No active contract">0</span>) },
@@ -121,6 +130,8 @@ export default function CustomerListPage() {
   if (state.tag) addApplied('tag', `Tag: ${state.tag}`);
   if (state.cmdb) addApplied('cmdb', `Register: ${CMDB_VIEWS.find((v) => v.value === state.cmdb)?.label ?? state.cmdb}`);
   if (state.approver) addApplied('approver', `Approver: ${APPROVER_VIEWS.find((v) => v.value === state.approver)?.label ?? state.approver}`);
+  if (state.onboarding && state.onboarding !== 'all') addApplied('onboarding', `Setup: ${SETUP_VIEWS.find((v) => v.value === state.onboarding)?.label ?? state.onboarding}`);
+  if (state.contract) addApplied('contract', `Contract: ${CONTRACT_VIEWS.find((v) => v.value === state.contract)?.label ?? state.contract}`);
   const total = query.data?.total;
 
   const rail = (
@@ -136,6 +147,12 @@ export default function CustomerListPage() {
       </FilterGroup>
       <FilterGroup label="Account manager">
         <FilterSelect value={state.accountManagerId ?? ''} onChange={(e) => set({ accountManagerId: e.target.value })} placeholder="Any account manager" options={managers.map((u) => ({ value: u.id, label: u.name }))} />
+      </FilterGroup>
+      <FilterGroup label="Setup" hint="Whether the customer has gone live: the guided setup's stamp, or a parked prospect" defaultOpen={!!state.onboarding}>
+        <FilterOptions options={SETUP_VIEWS.filter((v) => v.value !== 'all')} value={state.onboarding} onChange={(v) => set({ onboarding: v as string | undefined })} />
+      </FilterGroup>
+      <FilterGroup label="Contract" hint="Whether a contract covers the customer today (active or expiring, in term)" defaultOpen={!!state.contract}>
+        <FilterOptions options={CONTRACT_VIEWS} value={state.contract} onChange={(v) => set({ contract: v as string | undefined })} />
       </FilterGroup>
       <FilterGroup label="Register" hint="Whether the customer has configuration items or assets at all; the CI rule on high-priority incidents passes a customer with none" defaultOpen={!!state.cmdb}>
         <FilterOptions options={CMDB_VIEWS} value={state.cmdb} onChange={(v) => set({ cmdb: v as string | undefined })} />
@@ -153,7 +170,7 @@ export default function CustomerListPage() {
         subtitle={sm ? `${fmtNumber(sm.total)} customers · ${fmtNumber(sm.openTickets)} open tickets · ${fmtNumber(sm.contractsExpiring60)} contracts expiring within 60 days` : 'Accounts, sites, contacts and contracts you deliver services to'}
         actions={
           can('customers:manage') && (
-            <Button icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+            <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/customers/new')} data-testid="new-customer">
               New customer
             </Button>
           )
@@ -169,7 +186,12 @@ export default function CustomerListPage() {
         activeCount={applied.length}
         onClear={clear}
         count={total !== undefined ? `${fmtNumber(total)} ${total === 1 ? 'customer' : 'customers'}` : undefined}
-        quick={<Segmented size="sm" options={ACTIVE_VIEWS} value={state.isActive ?? 'true'} onChange={(v) => set({ isActive: v })} />}
+        quick={
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented size="sm" options={ACTIVE_VIEWS} value={state.isActive ?? 'true'} onChange={(v) => set({ isActive: v })} />
+            <Segmented size="sm" options={SETUP_VIEWS} value={state.onboarding ?? 'all'} onChange={(v) => set({ onboarding: v === 'all' ? undefined : v })} />
+          </div>
+        }
         insights={
           <InsightBand
             id="customers"
@@ -182,6 +204,7 @@ export default function CustomerListPage() {
                     { label: 'Open tickets', value: fmtNumber(sm.openTickets), icon: <Ticket className="h-4 w-4" />, hint: 'across the customers shown', to: '/tickets' },
                     { label: 'SLA breached', value: fmtNumber(sm.breachedTickets), tone: sm.breachedTickets > 0 ? 'bad' : 'good', icon: <Timer className="h-4 w-4" />, hint: 'open tickets past an SLA target', to: '/tickets?slaState=breached' },
                     { label: 'Contracts expiring · 60d', value: fmtNumber(sm.contractsExpiring60), tone: sm.contractsExpiring60 > 0 ? 'warn' : 'good', icon: <FileSignature className="h-4 w-4" />, hint: 'renewals to start now', to: '/contracts?expiringWithinDays=60' },
+                    { label: 'Being set up', value: fmtNumber(sm.onboarding ?? 0), tone: (sm.onboarding ?? 0) > 0 ? 'warn' : 'good', icon: <Rocket className="h-4 w-4" />, hint: `${fmtNumber(sm.prospect ?? 0)} ${sm.prospect === 1 ? 'prospect' : 'prospects'} parked`, onClick: () => set({ onboarding: state.onboarding === 'incomplete' ? undefined : 'incomplete' }), active: state.onboarding === 'incomplete' },
                   ]
                 : []
             }
@@ -212,15 +235,12 @@ export default function CustomerListPage() {
             onRowClick={(r) => navigate(`/customers/${r.id}`)}
             sort={{ key: state.sort, order: state.order as 'asc' | 'desc' }}
             onSort={onSort}
-            rowClassName={(r) => (r.isActive && r.activeContracts === 0 ? 'row-rail-warn' : undefined)}
-            empty={<EmptyState icon={<Building2 className="h-5 w-5" />} title="No customers" description={state.q ? 'No customers match your search.' : 'Create your first customer to start onboarding sites, contacts and contracts.'} />}
+            rowClassName={(r) => (r.isActive && r.live && r.activeContracts === 0 ? 'row-rail-warn' : undefined)}
+            empty={<EmptyState icon={<Building2 className="h-5 w-5" />} title="No customers" description={state.q ? 'No customers match your search.' : state.onboarding === 'incomplete' ? 'No customer is being set up right now.' : state.onboarding === 'prospect' ? 'No prospects parked.' : 'Create your first customer: the guided setup takes you through sites, contacts, portal users and the contract.'} action={can('customers:manage') && !state.q ? <Button size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/customers/new')}>New customer</Button> : undefined} />}
           />
           <Pagination page={page} pageSize={pageSize} total={query.data?.total ?? 0} onPage={setPage} />
         </Card>
       </ListShell>
-      <Dialog open={creating} onClose={() => setCreating(false)} title="New customer" width="max-w-2xl">
-        <CustomerForm mode="create" onSubmit={(b) => create.mutate(b)} onCancel={() => setCreating(false)} submitting={create.isPending} />
-      </Dialog>
     </div>
   );
 }

@@ -73,7 +73,7 @@ const ASSIGNEE_VIEWS = [
 ];
 const DOMAIN_LABELS: Record<string, string> = { general: 'General', noc: 'NOC', soc: 'SOC', amc: 'AMC', service_desk: 'Service desk' };
 /** Every filter the page owns; sort/order/page live beside them in the URL but are not filters. */
-const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly', 'openTasks', 'pirMissing', 'majorReviewMissing', 'unclassified', 'sourceId'];
+const FILTER_KEYS = ['q', 'customerId', 'statusCategory', 'statusId', 'waitingOn', 'priorityId', 'assignee', 'teamId', 'serviceId', 'siteId', 'scopeStatus', 'slaState', 'breachRisk', 'sentiment', 'createdFrom', 'createdTo', 'resolvedFrom', 'resolvedTo', 'isMajor', 'type', 'domain', 'categoryId', 'securitySeverityId', 'changeType', 'riskLevel', 'scheduledFrom', 'scheduledTo', 'knownError', 'csat', 'slaOutcome', 'slaEndedFrom', 'slaEndedTo', 'other', 'areaOnly', 'openTasks', 'pirMissing', 'majorReviewMissing', 'unclassified', 'sourceId', 'onboarding', 'noCoveringContract'];
 /** Who an open ticket waits on (`pending_waiting_on`): one word with the dashboards' "Awaiting customer" and the portal's "Waiting on you" (`customer`); the other parties are the desk's own pills. */
 const WAITING_ON_OPTIONS: { value: WaitingOn; label: string; dot: string }[] = [
   { value: 'customer', label: 'Customer', dot: 'amber' },
@@ -426,6 +426,8 @@ export default function TicketListPage() {
       case 'isMajor': return state.isMajor === 'true' && addApplied('isMajor', 'Major incidents');
       case 'knownError': return state.knownError === 'true' && addApplied('knownError', 'Known errors');
       case 'openTasks': return state.openTasks === 'true' && addApplied('openTasks', 'With open tasks');
+      case 'onboarding': return state.onboarding === 'true' && addApplied('onboarding', 'Customer still being set up');
+      case 'noCoveringContract': return state.noCoveringContract === 'true' && addApplied('noCoveringContract', 'No covering contract');
       case 'pirMissing': return state.pirMissing === 'true' && addApplied('pirMissing', 'Review missing');
       // Resolved major incidents whose post-incident review is not complete (the Overview's door; automatic closure leaves them alone).
       case 'majorReviewMissing': return state.majorReviewMissing === 'true' && addApplied('majorReviewMissing', 'Post-incident review missing');
@@ -506,6 +508,10 @@ export default function TicketListPage() {
           <FilterToggle label="Known errors only" checked={state.knownError === 'true'} onChange={(v) => set({ knownError: v ? 'true' : undefined })} />
         </FilterGroup>
       )}
+      <FilterGroup label="Customer setup" hint="Tickets the onboarding guards flagged: raised while the customer was still being set up, or with no covering contract" defaultOpen={state.onboarding === 'true' || state.noCoveringContract === 'true'}>
+        <FilterToggle label="Customer still being set up" checked={state.onboarding === 'true'} onChange={(v) => set({ onboarding: v ? 'true' : undefined })} />
+        <FilterToggle label="No covering contract" checked={state.noCoveringContract === 'true'} onChange={(v) => set({ noCoveringContract: v ? 'true' : undefined })} />
+      </FilterGroup>
       <FilterGroup label="Tasks" hint="Tickets with open or in-progress tasks; such tickets cannot be resolved or closed while the open-tasks rule is on, and automatic closure leaves them alone" defaultOpen={state.openTasks === 'true'}>
         <FilterToggle label="With open tasks" checked={state.openTasks === 'true'} onChange={(v) => set({ openTasks: v ? 'true' : undefined })} />
       </FilterGroup>

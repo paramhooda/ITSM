@@ -17,6 +17,7 @@ import { SlaComplianceDonut, SLA_PANEL_SUBTITLE } from '@/components/dashboards/
 import { useListState } from '@/hooks/useListState';
 import { portalTicketListPath } from '@itsm/shared';
 import { Segmented } from '@/components/dashboards/Panel';
+import { usePortalMutationsRefused } from '@/components/portal/useOnboarding';
 import { portalApi, pk, type PortalContract, type PortalServices } from '@/components/portal/api';
 import { CONTRACT_STATUS_COLORS } from '@/lib/statusColors';
 
@@ -381,6 +382,7 @@ const HEADERS: Record<ServicesSection, { title: string; subtitle: string }> = {
 export default function PortalServicesPage({ section = 'services' }: { section?: ServicesSection } = {}) {
   const can = useAuthStore((s) => s.can);
   const me = useQuery({ queryKey: pk.me, queryFn: portalApi.me, staleTime: 5 * 60_000 });
+  const notLive = usePortalMutationsRefused();
   const view = useQuery({ queryKey: pk.services, queryFn: portalApi.services, staleTime: 60_000 });
   const [contractId, setContractId] = useState<string | null>(null);
   const contracts = useMemo(() => view.data?.contracts ?? [], [view.data]);
@@ -396,7 +398,7 @@ export default function PortalServicesPage({ section = 'services' }: { section?:
       {view.data && (
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start">
           <div className="flex flex-col gap-4 min-w-0">
-            {section === 'services' && <ServicesSection data={view.data} contract={contract} onContract={setContractId} canRaise={can('portal:tickets')} />}
+            {section === 'services' && <ServicesSection data={view.data} contract={contract} onContract={setContractId} canRaise={can('portal:tickets') && !notLive} />}
             {section === 'sla' && <SlaSection data={view.data} contract={contract} onContract={setContractId} />}
             {section === 'contracts' && <ContractsSection data={view.data} contract={contract} onContract={setContractId} />}
           </div>

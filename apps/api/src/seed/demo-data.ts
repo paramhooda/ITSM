@@ -43,6 +43,7 @@ export async function loadDemoData() {
     users: new Map(),
     principals: new Map(),
     customers: [],
+    onboardingCustomers: [],
     services: new Map(),
     counts: {},
     tickets: new Map(),

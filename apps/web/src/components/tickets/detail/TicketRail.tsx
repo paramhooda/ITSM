@@ -104,7 +104,8 @@ export function TicketPropertyGroups({ ticket, settings, isCustomer, aiOn, route
   const opt = (type: string) => options(type).map((o) => ({ value: o.id, label: o.label }));
   const isSoc = ticket.domain === 'soc' || ticket.category?.domain === 'soc';
   const teamEngineers = (engineers.data ?? []).filter((e) => !ticket.assignedTeamId || e.teamIds.includes(ticket.assignedTeamId) || e.id === ticket.assigneeId);
-  const customFields = Object.entries(ticket.customFields ?? {}).filter(([, v]) => customFieldValue(v) !== null);
+  // The onboarding guards' flags read as attention chips in the banner, not as property rows.
+  const customFields = Object.entries(ticket.customFields ?? {}).filter(([k, v]) => k !== 'onboarding' && k !== 'noCoveringContract' && customFieldValue(v) !== null);
   // Details opens while a dispatcher still has triage to do: a new ticket, or one unclassified or classified to an area only.
   const detailsOpen = needsTriage(ticket);
   const detailCount = 5 + (isCustomer ? 0 : 3) + (isSoc ? 1 : 0) + (ticket.externalRef ? 1 : 0) + customFields.length;

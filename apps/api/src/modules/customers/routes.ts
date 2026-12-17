@@ -9,7 +9,8 @@ import * as contacts from './contacts';
 import { customerEntitlements } from '@/modules/contracts/entitlements';
 import { customerScope } from '@/modules/contracts/scope';
 import { listContracts } from '@/modules/contracts/service';
-import { customerCreate, customerPatch, customerListQuery, customerSummaryQuery, siteInput, contactInput, uuid } from './schemas';
+import { completeOnboarding, loadOnboarding, startOnboarding } from './onboarding';
+import { customerCreate, customerPatch, customerListQuery, customerSummaryQuery, siteInput, contactInput, uuid, onboardingCompleteBody, customerUserCreate } from './schemas';
 
 const idParam = z.object({ id: z.string().uuid() });
 const tags = ['customers'];
@@ -26,6 +27,24 @@ export default async function routes(app: FastifyInstance) {
   r.get('/customers/summary', { preHandler: listAuth, schema: { tags, querystring: customerSummaryQuery } }, h((ctx, req) => svc.customerSummary(ctx, req.query as z.infer<typeof customerSummaryQuery>)));
   r.get('/customers/overview', { preHandler: app.auth('customers:read'), schema: { tags } }, h((ctx) => customersOverview(ctx)));
   r.post('/customers', { preHandler: app.auth('customers:manage'), schema: { tags, body: customerCreate } }, h((ctx, req) => svc.createCustomer(ctx, req.body as z.infer<typeof customerCreate>)));
+
+  // ---- onboarding (registered before the generic /:id handlers, as the file does)
+  // The checklist the Setup strip, the list column, the overview counter and the stepper read (one pure computation, `onboardingOf`).
+  r.get('/customers/:id/onboarding', { preHandler: app.auth('customers:read'), schema: { tags, params: idParam } }, h((ctx, req) => loadOnboarding(ctx, (req.params as { id: string }).id)));
+  // Go-live in one transaction: the checks, the named or sole draft activated, the stamp, the status move, the deferred welcomes; `{ skip: true }` stamps without the checks (audited).
+  r.post('/customers/:id/onboarding/complete', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam, body: onboardingCompleteBody.optional() } }, h(async (ctx, req) => {
+    const id = (req.params as { id: string }).id;
+    const result = await completeOnboarding(ctx, id, (req.body as z.infer<typeof onboardingCompleteBody> | undefined) ?? {});
+    return { ...result, customer: await svc.getCustomer(ctx, id) };
+  }));
+  // "Start onboarding" on a prospect: the status moves to Onboarding (audited); refused on a live customer.
+  r.post('/customers/:id/onboarding/start', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam } }, h(async (ctx, req) => {
+    const id = (req.params as { id: string }).id;
+    const result = await startOnboarding(ctx, id);
+    return { ...result, customer: await svc.getCustomer(ctx, id) };
+  }));
+  // The customers:manage door to a customer's portal users (the stepper's step 3, the record's Users tab); POST /iam/users is unchanged.
+  r.post('/customers/:id/users', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam, body: customerUserCreate } }, h((ctx, req) => svc.createCustomerUser(ctx, (req.params as { id: string }).id, req.body as z.infer<typeof customerUserCreate>)));
 
   r.get('/customers/:id', { preHandler: app.auth('customers:read'), schema: { tags, params: idParam } }, h((ctx, req) => svc.getCustomer(ctx, (req.params as { id: string }).id)));
   r.patch('/customers/:id', { preHandler: app.auth('customers:manage'), schema: { tags, params: idParam, body: customerPatch } }, h((ctx, req) => svc.updateCustomer(ctx, (req.params as { id: string }).id, req.body as z.infer<typeof customerPatch>)));

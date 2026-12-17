@@ -1,6 +1,6 @@
 import { eq, and, or, inArray, asc, desc, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import type { Permission } from '@itsm/shared';
+import type { Enforcement, Permission } from '@itsm/shared';
 import { schema, type Tx } from '@/db/client';
 import type { Ctx } from '@/core/context';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/core/errors';
@@ -17,6 +17,8 @@ import { listAttachments } from '@/modules/attachments/service';
 import { customerEntitlements } from '@/modules/contracts/entitlements';
 import { customerScope, selectContractForTicket } from '@/modules/contracts/scope';
 import { classifyScope, contractForTicket } from '@/modules/tickets/scope';
+import { loadEnforcement } from '@/modules/config/enforcement';
+import { assertCustomerLive, isCustomerLive, loadLiveCustomer, LIVE_RULE, type LiveCustomer } from '@/modules/customers/onboarding';
 import { assignmentPreview } from '@/modules/tickets/assignment';
 import { selectPolicy, resolveCalendar } from '@/modules/sla/select';
 import { fulfilmentClassColumns, fulfilmentClassOf, fulfilmentMinutes, type FulfilmentClass } from '@/modules/sla/engine';
@@ -64,18 +66,42 @@ export interface PortalScope {
   preview: boolean;
 }
 
+/** The customer row the portal gate reads, loaded once per request (one select, whichever portal functions the request chains). */
+const portalCustomerCache = new WeakMap<Ctx, Map<string, Promise<{ customer: LiveCustomer | null; enforcement: Enforcement }>>>();
+function portalCustomerOf(ctx: Ctx, customerId: string) {
+  let perCustomer = portalCustomerCache.get(ctx);
+  if (!perCustomer) {
+    perCustomer = new Map();
+    portalCustomerCache.set(ctx, perCustomer);
+  }
+  let p = perCustomer.get(customerId);
+  if (!p) {
+    p = Promise.all([loadLiveCustomer(ctx.tx, customerId), loadEnforcement(ctx.tx)]).then(([customer, enforcement]) => ({ customer, enforcement }));
+    perCustomer.set(customerId, p);
+  }
+  return p;
+}
+
 /**
  * Which customer is this portal call about?
- * - Customer users: always their own customer; `perm` must be held for it.
+ * - Customer users: always their own customer; `perm` must be held for it. The organisation's state gates the call
+ *   (`assertCustomerLive`): a deactivated organisation is refused on every call ("Your organisation's portal is not
+ *   available; contact your provider"); one still being set up, or a prospect, is refused on mutations alone under
+ *   `enforcement.customer_live_before_tickets` = `portal` or `all` ("Your organisation's portal is not live yet"), while
+ *   reads (knowledge, status, the shell, which says so from `me().onboarding`) pass. `login` is untouched.
  * - MSP users holding `tenant:all` (and customers:read) may preview a customer's
  *   portal read-only with `?customerId=` for support purposes. Mutations are refused.
  */
-export function resolvePortalCustomer(ctx: Ctx, perm: Permission, requested?: string | null, opts: { mutation?: boolean } = {}): PortalScope {
+export async function resolvePortalCustomer(ctx: Ctx, perm: Permission, requested?: string | null, opts: { mutation?: boolean } = {}): Promise<PortalScope> {
   if (ctx.user.userType === 'customer') {
     const customerId = ctx.user.customerId;
     if (!customerId) throw new ForbiddenError('Your account is not linked to a customer organisation');
     if (!ctx.can('portal:access', customerId)) throw new ForbiddenError('Missing permission: portal:access');
     if (!ctx.can(perm, customerId)) throw new ForbiddenError(`Missing permission: ${perm}`);
+    const { customer, enforcement } = await portalCustomerOf(ctx, customerId);
+    if (!customer) throw new NotFoundError('Customer');
+    // Reads of a not-live organisation pass: only the inactive refusal applies to them (a relaxed `none` still refuses an inactive organisation).
+    if (opts.mutation || !customer.isActive) assertCustomerLive(customer, enforcement, { door: 'portal' });
     return { customerId, preview: false };
   }
   if (opts.mutation) throw new ForbiddenError('Portal actions are only available to customer users');
@@ -83,6 +109,15 @@ export function resolvePortalCustomer(ctx: Ctx, perm: Permission, requested?: st
   if (!requested) throw new ValidationError('customerId is required to preview a customer portal');
   ctx.requireCustomer(requested);
   return { customerId: requested, preview: true };
+}
+
+/** `me().onboarding`: whether the organisation is live, for the shell's "not live yet" line (reads pass, so the shell can say it). */
+export async function portalOnboardingOf(ctx: Ctx, customerId: string): Promise<{ live: boolean; status: 'live' | 'onboarding' | 'prospect' | 'inactive'; mutationsRefused: boolean }> {
+  const { customer, enforcement } = await portalCustomerOf(ctx, customerId);
+  if (!customer) throw new NotFoundError('Customer');
+  const live = isCustomerLive(customer);
+  const status = !customer.isActive ? 'inactive' : live ? 'live' : customer.statusKey === 'prospect' ? 'prospect' : 'onboarding';
+  return { live, status, mutationsRefused: !customer.isActive || (!live && enforcement[LIVE_RULE] !== 'none') };
 }
 
 const isPortalUser = (ctx: Ctx) => ctx.user.userType === 'customer';
@@ -99,7 +134,7 @@ const firstName = (name: string | null | undefined) => (name ? name.trim().split
 // ---------------------------------------------------------------- me
 
 export async function me(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:access', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:access', requested);
   const cid = scope.customerId;
   const [customer] = await ctx.tx.select({ id: schema.customers.id, code: schema.customers.code, name: schema.customers.name, timezone: schema.customers.timezone, accountManagerId: schema.customers.accountManagerId, isActive: schema.customers.isActive }).from(schema.customers).where(eq(schema.customers.id, cid)).limit(1);
   if (!customer) throw new NotFoundError('Customer');
@@ -133,6 +168,8 @@ export async function me(ctx: Ctx, requested?: string | null) {
   return {
     user: { id: ctx.user.id, name: ctx.user.name, email: ctx.user.email, phone: ctx.user.phone, timezone: ctx.user.timezone, roles: ctx.user.roles.filter((r) => !r.customerId || r.customerId === cid).map((r) => ({ key: r.key, name: r.name })) },
     customer: { id: customer.id, code: customer.code, name: customer.name, timezone: customer.timezone, isActive: customer.isActive },
+    /** The organisation's onboarding state: `live` false while it is being set up or parked as a prospect (the shell says "not live yet"; mutations are refused while `mutationsRefused`). */
+    onboarding: await portalOnboardingOf(ctx, cid),
     sites,
     serviceTeam: {
       accountManager: am && am.status === 'active' ? { name: am.name, email: am.email, phone: am.phone, title: am.title } : null,
@@ -188,7 +225,7 @@ export async function portalStatusOf(ctx: Ctx): Promise<PortalStatusOf> {
  * reproduces and the tiles are one vocabulary.
  */
 export async function portalListParams(ctx: Ctx, q: PortalTicketStatsQuery): Promise<StatsQuery> {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', q.customerId);
   const cid = scope.customerId;
   let statusCategory: string | undefined;
   let statusId: string | undefined;
@@ -245,6 +282,8 @@ export async function portalListParams(ctx: Ctx, q: PortalTicketStatsQuery): Pro
     pirMissing: undefined,
     majorReviewMissing: undefined,
     unclassified: undefined,
+    onboarding: undefined,
+    noCoveringContract: undefined,
     other: undefined,
   };
 }
@@ -301,6 +340,8 @@ export async function listPortalTickets(ctx: Ctx, q: TicketListQuery) {
     pirMissing: undefined,
     majorReviewMissing: undefined,
     unclassified: undefined,
+    onboarding: undefined,
+    noCoveringContract: undefined,
     other: undefined,
     areaOnly: undefined,
   });
@@ -384,7 +425,7 @@ const safeApproval = (a: ApprovalView) => ({
 });
 
 export async function getPortalTicket(ctx: Ctx, id: string, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const t = await getTicket(ctx, id);
   if (t.customerId !== scope.customerId) throw new NotFoundError('Ticket');
   const raw = await loadTicket(ctx, t.id);
@@ -552,7 +593,7 @@ async function assertCoveredService(tx: Tx, covered: Map<string, string>, servic
  * path meets the site rule and the service fence only; its form is the item's.
  */
 export async function createPortalTicket(ctx: Ctx, input: CreateTicketBody) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   const cid = scope.customerId;
   if (input.type === 'request' && !input.catalogItemId && !input.title) throw new ValidationError('Pick a request type or give the request a title');
   const [settings, siteCount, coverage] = [await loadIssueFormSettings(ctx.tx), await activeSiteCount(ctx.tx, cid), await customerScope(ctx, cid)];
@@ -600,7 +641,7 @@ export async function createPortalTicket(ctx: Ctx, input: CreateTicketBody) {
 
 /** `GET /portal/classification`: the customer-safe areas and categories, ordered and annotated by the organisation's scope (a staff preview reads it too). */
 export async function portalClassificationFor(ctx: Ctx, q: ClassificationQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', q.customerId);
   return portalClassification(ctx, scope.customerId, { type: q.type });
 }
 
@@ -616,7 +657,7 @@ const optionLite = (o: { id: string; key: string; label: string; level: number |
  * longer carry them for a customer).
  */
 export async function portalOptions(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const cid = scope.customerId;
   const active = (rows: OptionRowLite[]) => rows.filter((o) => o.isActive).map(optionLite);
   const [impacts, urgencies, priorities, matrix, coverage, settings] = [
@@ -648,7 +689,7 @@ type OptionRowLite = Awaited<ReturnType<typeof optionsOfType>>[number];
  * nothing is stored. The chosen area and service meet the same fences as creation.
  */
 export async function portalTicketPreview(ctx: Ctx, body: PreviewBody) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   const cid = scope.customerId;
   const [settings, coverage, siteCount] = [await loadIssueFormSettings(ctx.tx), await customerScope(ctx, cid), await activeSiteCount(ctx.tx, cid)];
   const covered = coveredServicesOf(coverage);
@@ -696,20 +737,20 @@ export async function portalTicketPreview(ctx: Ctx, body: PreviewBody) {
 }
 
 export async function commentOnTicket(ctx: Ctx, id: string, body: string) {
-  resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   const comment = await addComment(ctx, id, { kind: 'comment', body });
   return { id: comment.id, body: comment.body, createdAt: comment.createdAt, authorName: comment.authorName };
 }
 
 export async function reopenPortalTicket(ctx: Ctx, id: string, reason: string) {
-  resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   await reopenTicket(ctx, id, { comment: reason });
   return getPortalTicket(ctx, id);
 }
 
 /** Customer confirms a resolution: the ticket closes with the `resolved_confirmed` closure code. */
 export async function confirmResolution(ctx: Ctx, id: string, comment?: string | null) {
-  resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   const t = await loadTicket(ctx, id);
   requireAction(ctx, t, 'tickets:resolve', 'portal:tickets');
   const [current] = await ctx.tx.select({ statusCategory: schema.configOptions.statusCategory }).from(schema.configOptions).where(eq(schema.configOptions.id, t.statusId)).limit(1);
@@ -721,7 +762,7 @@ export async function confirmResolution(ctx: Ctx, id: string, comment?: string |
 }
 
 export async function portalTicketAttachments(ctx: Ctx, id: string, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const t = await loadTicket(ctx, id);
   if (t.customerId !== scope.customerId) throw new NotFoundError('Ticket');
   const res = await listAttachments(ctx, 'ticket', t.id);
@@ -731,7 +772,7 @@ export async function portalTicketAttachments(ctx: Ctx, id: string, requested?: 
 // ---------------------------------------------------------------- approvals
 
 export async function listPortalApprovals(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:approve', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:approve', requested);
   const cid = scope.customerId;
   let rows: { approval: typeof schema.approvals.$inferSelect; ticket: { id: string; number: string; title: string; type: string; priorityId: string | null; statusId: string; createdAt: Date; requesterUserId: string | null; description: string | null; catalogItemId: string | null; formData: Record<string, unknown>; pendingWaitingOn: string | null } }[];
   if (scope.preview) {
@@ -795,7 +836,7 @@ export async function listPortalApprovals(ctx: Ctx, requested?: string | null) {
 }
 
 export async function decidePortalApproval(ctx: Ctx, ticketId: string, approvalId: string, decision: 'approved' | 'rejected', comment?: string | null) {
-  resolvePortalCustomer(ctx, 'portal:approve', null, { mutation: true });
+  await resolvePortalCustomer(ctx, 'portal:approve', null, { mutation: true });
   const res = await approvalsSvc.decide(ctx, ticketId, approvalId, decision, comment);
   return { items: res.items.filter((a) => a.status !== 'superseded' && a.customerParty).map(safeApproval), approvalStatus: res.approvalStatus };
 }
@@ -803,7 +844,7 @@ export async function decidePortalApproval(ctx: Ctx, ticketId: string, approvalI
 // ---------------------------------------------------------------- services & contracts
 
 export async function portalServices(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:contracts', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:contracts', requested);
   const cid = scope.customerId;
   const [coverage, entitlements] = [await customerScope(ctx, cid), await customerEntitlements(ctx, cid)];
   const contractIds = coverage.map((c) => c.contract.id);
@@ -920,7 +961,7 @@ export async function portalServices(ctx: Ctx, requested?: string | null) {
  * customer dashboard (the organisation and the caller's security fence).
  */
 export async function portalSla(ctx: Ctx, q: { customerId?: string; days: number }) {
-  const scope = resolvePortalCustomer(ctx, 'portal:contracts', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:contracts', q.customerId);
   const from = new Date(Date.now() - q.days * 86_400_000).toISOString();
   const [byMetric, byPriority] = [await slaCompliance(ctx, { customerId: scope.customerId, from, groupBy: 'metric' }), await slaCompliance(ctx, { customerId: scope.customerId, from, groupBy: 'priority' })];
   const today = todayStr();
@@ -932,7 +973,7 @@ export async function portalSla(ctx: Ctx, q: { customerId?: string; days: number
 // ---------------------------------------------------------------- assets & CIs
 
 export async function portalAssets(ctx: Ctx, q: AssetListQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:assets', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:assets', q.customerId);
   const coverage: Partial<Parameters<typeof listAssetsFull>[1]> =
     q.expiring === 'warranty30' ? { warrantyExpiringDays: 30 }
     : q.expiring === 'warranty90' ? { warrantyExpiringDays: 90 }
@@ -951,7 +992,7 @@ export async function portalAssets(ctx: Ctx, q: AssetListQuery) {
 
 /** GET /portal/assets/overview: the customer's own fleet (never another customer's) for the portal assets page. */
 export async function portalAssetsOverview(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:assets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:assets', requested);
   const o = await assetsOverviewCore(ctx, eq(schema.assets.customerId, scope.customerId));
   return {
     total: o.total,
@@ -966,7 +1007,7 @@ export async function portalAssetsOverview(ctx: Ctx, requested?: string | null) 
 }
 
 export async function portalCis(ctx: Ctx, q: CiListQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:assets', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:assets', q.customerId);
   const res = await listCisFull(ctx, { page: q.page, pageSize: q.pageSize, customerId: scope.customerId, siteId: q.siteId, typeId: q.typeId, status: q.status as never, criticality: q.criticality as never, q: q.q, sort: q.sort ?? 'name', order: q.order ?? 'asc' });
   return {
     items: res.items.map((c) => ({ id: c.id, name: c.name, typeName: c.typeName, typeKey: c.typeKey, typeColor: c.typeColor, hostname: c.hostname, ipAddress: c.ipAddress, siteId: c.siteId, siteName: c.siteName, status: c.status, criticality: c.criticality, environment: c.environment, manufacturer: c.manufacturer, model: c.model, serialNumber: c.serialNumber, assetTag: c.assetTag })),
@@ -1000,7 +1041,7 @@ export interface PortalPosition {
  * keys, paperwork, owners, notes or another customer's rows.
  */
 export async function portalSoftware(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:software', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:software', requested);
   const cid = scope.customerId;
   const today = civilToday();
   const rows = await complianceFor(ctx, { customerId: cid });
@@ -1025,7 +1066,7 @@ export async function portalSoftware(ctx: Ctx, requested?: string | null) {
 }
 
 export async function portalSoftwareLicences(ctx: Ctx, q: PortalLicenceQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:software', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:software', q.customerId);
   const cid = scope.customerId;
   const settings = await loadSoftwareSettings(ctx.tx);
   const today = civilToday();
@@ -1063,7 +1104,7 @@ export async function portalSoftwareLicences(ctx: Ctx, q: PortalLicenceQuery) {
 }
 
 export async function portalSoftwareInstallations(ctx: Ctx, q: PortalInstallationQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:software', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:software', q.customerId);
   const cid = scope.customerId;
   const i = schema.softwareInstallations;
   const p = schema.softwareProducts;
@@ -1094,7 +1135,7 @@ export async function portalSoftwareInstallations(ctx: Ctx, q: PortalInstallatio
  * plan, the risk, the CAB or the clashes.
  */
 export async function portalPlannedChanges(ctx: Ctx, q: PlannedChangesQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:status', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:status', q.customerId);
   // The buckets and their counts are the home's "N changes" (one function, `portal/upcoming.ts`).
   const { window, all, counts } = await plannedChangeBuckets(ctx, scope.customerId, { serviceId: q.serviceId, preview: scope.preview });
   const items = (q.state === 'all' ? all : all.filter((x) => x.bucket === q.state)).map((x) => x.item);
@@ -1104,7 +1145,7 @@ export async function portalPlannedChanges(ctx: Ctx, q: PlannedChangesQuery) {
 // ---------------------------------------------------------------- maintenance & visits
 
 export async function portalMaintenance(ctx: Ctx, q: { customerId?: string; pastDays: number; futureDays: number }) {
-  const scope = resolvePortalCustomer(ctx, 'portal:access', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:access', q.customerId);
   const cid = scope.customerId;
   const today = todayStr();
   const fromDay = addDays(today, -q.pastDays);
@@ -1209,7 +1250,7 @@ export async function portalMaintenance(ctx: Ctx, q: { customerId?: string; past
 }
 
 export async function acknowledgePortalVisit(ctx: Ctx, visitId: string, input: AcknowledgeBody) {
-  const scope = resolvePortalCustomer(ctx, 'portal:access', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:access', null, { mutation: true });
   const [visit] = await ctx.tx.select({ id: schema.fieldVisits.id, customerId: schema.fieldVisits.customerId }).from(schema.fieldVisits).where(eq(schema.fieldVisits.id, visitId)).limit(1);
   if (!visit || visit.customerId !== scope.customerId) throw new NotFoundError('Visit');
   await acknowledgeVisit(ctx, visitId, { name: input.name, title: input.title ?? undefined, notes: input.notes ?? undefined, rating: input.rating ?? undefined });
@@ -1220,7 +1261,7 @@ export async function acknowledgePortalVisit(ctx: Ctx, visitId: string, input: A
 // ---------------------------------------------------------------- reports
 
 export async function portalReports(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:reports', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:reports', requested);
   const r = schema.reportRuns;
   const rows = await ctx.tx
     .select({ id: r.id, name: r.name, reportKey: r.reportKey, parameters: r.parameters, format: r.format, status: r.status, attachmentId: r.attachmentId, rowCount: r.rowCount, startedAt: r.startedAt, finishedAt: r.finishedAt, createdAt: r.createdAt, filename: schema.attachments.filename, size: schema.attachments.size })
@@ -1280,7 +1321,7 @@ function portalCatalogCard(i: PortalCatalogRow, target: PortalFulfilmentTarget |
  * fields when the requester picks it.
  */
 export async function portalCatalog(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const res = await listCatalogItems(ctx, scope.preview ? { portal: true, customerId: scope.customerId } : {});
   const targets = await fulfilmentTargetsFor(ctx, scope.customerId, res.items);
   const visible = new Set(res.items.map((i) => i.id));
@@ -1302,7 +1343,7 @@ export async function portalCatalog(ctx: Ctx, requested?: string | null) {
  * or not-offered item reads as not found.
  */
 export async function portalCatalogItem(ctx: Ctx, id: string, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   // The same fence as the list, narrowed to the one row: a hidden, inactive or not-offered item is simply not in it.
   const res = await listCatalogItems(ctx, { ...(scope.preview ? { portal: true, customerId: scope.customerId } : {}), ids: [id] });
   const item = res.items[0];
@@ -1424,13 +1465,13 @@ async function loadOwnUser(ctx: Ctx, customerId: string, id: string) {
 }
 
 export async function listPortalUsers(ctx: Ctx, q: UserListQuery) {
-  const scope = resolvePortalCustomer(ctx, 'portal:manage_users', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:manage_users', q.customerId);
   const res = await iam.listUsers(ctx, { page: q.page, pageSize: q.pageSize, q: q.q, status: q.status, userType: 'customer', customerId: scope.customerId, sort: 'name', order: 'asc' });
   return { items: res.items.map((u) => safeUser(ctx, u)), total: res.total, page: res.page, pageSize: res.pageSize };
 }
 
 export async function createPortalUser(ctx: Ctx, input: CreateUserBody) {
-  const scope = resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
   const res = await iam.createUser(ctx, {
     email: input.email,
     name: input.name,
@@ -1452,7 +1493,7 @@ export async function createPortalUser(ctx: Ctx, input: CreateUserBody) {
  * or changed, plus the approver role when the right is kept or granted), so a role edit never drops the approval right.
  */
 export async function updatePortalUser(ctx: Ctx, id: string, patch: UpdateUserBody) {
-  const scope = resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
   await loadOwnUser(ctx, scope.customerId, id);
   const fields: Parameters<typeof iam.updateUser>[2] = {};
   if (patch.name !== undefined) fields.name = patch.name;
@@ -1475,7 +1516,7 @@ export async function updatePortalUser(ctx: Ctx, id: string, patch: UpdateUserBo
 }
 
 export async function resetPortalUserPassword(ctx: Ctx, id: string) {
-  const scope = resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
   await loadOwnUser(ctx, scope.customerId, id);
   const res = await iam.adminResetPassword(ctx, id);
   return { temporaryPassword: res.temporaryPassword ?? null };
@@ -1483,7 +1524,7 @@ export async function resetPortalUserPassword(ctx: Ctx, id: string) {
 
 /** A customer administrator revokes a user's WhatsApp number (chat off and verification cleared); a user of another organisation is not found. */
 export async function unlinkPortalUserWhatsApp(ctx: Ctx, id: string) {
-  const scope = resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
+  const scope = await resolvePortalCustomer(ctx, 'portal:manage_users', null, { mutation: true });
   await loadOwnUser(ctx, scope.customerId, id);
   return revokeNumber(ctx, id, { by: 'portal_admin' });
 }
@@ -1499,7 +1540,7 @@ export { COVERING_STATUSES, isPortalUser };
  * caller's customer; the scope check keeps previews honest.
  */
 export async function portalBanners(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:access', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:access', requested);
   const incidents = await majorIncidentBanners(ctx.tx, scope.customerId);
   const announcements = await visibleAnnouncements(ctx.tx, { staff: false, customerId: scope.customerId });
   return { items: [...incidents, ...announcements.map((a) => ({ kind: 'announcement' as const, ...a }))] };

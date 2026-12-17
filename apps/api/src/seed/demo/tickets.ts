@@ -711,11 +711,12 @@ async function runIncident(state: DemoState, tx: Tx, plan: Plan): Promise<Ticket
     r.actorAudit(assignee, 'ticket.resolve', times.resolvedAt);
   }
   // 40. A major incident closes after its post-incident review (`enforcement.major_review_before_close`): the NOC manager
-  // completes it between the resolution and the close, so a closed major incident in the demo always carries one.
+  // (the SOC manager for a security incident, which needs soc:read) completes it between the resolution and the close, so a
+  // closed major incident in the demo always carries one.
   const reviewMajor = async (resolvedAt: Date, closedAt: Date) => {
     if (!ticket.isMajor) return;
     r.mark(new Date(resolvedAt.getTime() + Math.floor((closedAt.getTime() - resolvedAt.getTime()) / 2)));
-    await updateMajor(r.ctx('rajesh'), ticket.id, {
+    await updateMajor(r.ctx(ticket.domain === 'soc' ? 'sneha' : 'rajesh'), ticket.id, {
       status: 'review_done',
       pirWhatHappened: `${t.title(plan.vars)}. ${t.resolution(plan.vars)}`,
       pirImpact: `Service affected at ${plan.vars.site} for ${plan.cust.name} until the restoration; stakeholders updated from the bridge.`,

@@ -21,6 +21,11 @@ export const customers = pgTable('customers', {
   tags: text('tags').array().notNull().default([]),
   customFields: jsonb('custom_fields').$type<Record<string, unknown>>().notNull().default({}),
   isActive: boolean('is_active').notNull().default(true),
+  /**
+   * When the customer went live (go-live or `onboarding: 'skip'`); NULL while it is being set up or parked as a prospect.
+   * The column default grandfathers every row that predates the onboarding flow as complete.
+   */
+  onboardingCompletedAt: timestamp('onboarding_completed_at', { withTimezone: true }).defaultNow(),
   searchVector: tsvector('search_vector').generatedAlwaysAs(searchExpr('code', 'name', 'legal_name', 'email')),
   ...timestamps,
 }, (t) => [

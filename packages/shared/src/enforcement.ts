@@ -35,7 +35,7 @@ export const ENFORCEMENT_GROUPS: { key: EnforcementGroup; label: string }[] = [
 ];
 
 /** The last commit of the batch whose rules the API and the UI enforce; bumped by each commit's gate. */
-export const ENFORCEMENT_SHIPPED_THROUGH = 6;
+export const ENFORCEMENT_SHIPPED_THROUGH = 7;
 
 /** The variables a message template may use (`{what}` on a creation rule, which has no number yet). */
 export const ENFORCEMENT_MESSAGE_VARS = ['what', 'number', 'name', 'count', 'fields', 'customer'] as const;

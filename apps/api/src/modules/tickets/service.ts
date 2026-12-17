@@ -10,8 +10,10 @@ import { applySlas, markAcknowledged, slaSummary, worstSla, fulfilmentView } fro
 import type { RiskLevel } from '@/modules/sla/risk';
 import type { Sentiment } from '@/modules/ai/sentiment';
 import { nextTicketNumber } from './numbers';
+import { withReservedFlags } from './closable';
 import { ticketPathLabels } from './classification';
 import { classifyScope, contractForTicket } from './scope';
+import { assertCustomerLive, customerHasContractInTerm, nextCoveringContractStart } from '@/modules/customers/onboarding';
 import { evaluateAssignment } from './assignment';
 import { declareCore, commanderDefaulted, userNames } from './major';
 import { notifyTicketEvent } from './notify';
@@ -125,10 +127,18 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
     ctx.require('tickets:create', customerId);
   }
   ctx.requireCustomer(customerId);
-  const [cust] = await ctx.tx.select({ id: schema.customers.id, name: schema.customers.name, isActive: schema.customers.isActive }).from(schema.customers).where(eq(schema.customers.id, customerId)).limit(1);
+  const [cust] = await ctx.tx
+    .select({ id: schema.customers.id, name: schema.customers.name, isActive: schema.customers.isActive, onboardingCompletedAt: schema.customers.onboardingCompletedAt, statusKey: schema.configOptions.key })
+    .from(schema.customers)
+    .leftJoin(schema.configOptions, eq(schema.configOptions.id, schema.customers.statusId))
+    .where(eq(schema.customers.id, customerId))
+    .limit(1);
   if (!cust) throw new NotFoundError('Customer');
-  // A fixed rule, not a setting: a deactivated customer takes no ticket on any path; deactivation is the door.
-  if (!cust.isActive) throw new ValidationError(`${cust.name} is deactivated; reactivate it to raise a ticket`, { rule: 'customer_inactive', customerId });
+  const enforcement = await loadEnforcement(ctx.tx);
+  // A fixed rule (a deactivated customer takes no ticket on any path; deactivation is the door) and `customer_live_before_tickets`:
+  // a customer still being set up, or a prospect, is refused on the portal door under `portal` and `all`, on the staff door under
+  // `all`; under `portal` the staff ticket is created flagged (the Onboarding chip and the counter). Integrations and PM are exempt.
+  const liveness = assertCustomerLive(cust, enforcement, { door: customer ? 'portal' : 'staff', exempt: ctx.source === 'integration' || input.raisedBy === 'pm' });
   await assertCustomerEntities(ctx, customerId, input);
 
   const type = input.type;
@@ -219,7 +229,6 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   // computes its marks from, so the refusal names what the form marks. A customer user keeps the portal's own rules; a preventive-maintenance
   // ticket is exempt; an integration is exempt from the classification and the requester (and from impact and urgency when it names a
   // priority); a catalog item satisfies the classification, the priority and the description of a request.
-  const enforcement = await loadEnforcement(ctx.tx);
   const description = input.description ?? detailsAsDescription(catalog, input.formData) ?? template?.descriptionTemplate ?? null;
   const requesterUserId = customer ? ctx.user.id : (input.requesterUserId ?? null);
   const creationMissing = ticketCreationMissing(
@@ -233,6 +242,17 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
   const contractSel = await contractForTicket(ctx.tx, { customerId, serviceId, siteId: input.siteId });
   const contractId = (!customer && input.contractId) || contractSel?.contractId || null;
   const scope = await classifyScope(ctx.tx, { customerId, serviceId, siteId: input.siteId, ticketCategoryId: categoryId, primaryCiId: input.primaryCiId });
+  // `customer_contract_before_tickets` (incidents and requests): the customer has no contract in force today → `warn` creates the ticket
+  // flagged (the "No covering contract" chip and the counter), `refuse` answers 422 naming the start date when the only active contract has
+  // not started; integrations and PM are exempt (alert tickets are counted instead). The rule reads the customer, not this ticket's service
+  // or site: logging the call is the obligation; scope is chargeability.
+  const noCoveringContract = (type === 'incident' || type === 'request') && enforcement['enforcement.customer_contract_before_tickets'] !== 'none' && !(await customerHasContractInTerm(ctx.tx, customerId));
+  if (noCoveringContract && enforcement['enforcement.customer_contract_before_tickets'] === 'refuse' && ctx.source !== 'integration' && input.raisedBy !== 'pm') {
+    const startsOn = await nextCoveringContractStart(ctx.tx, customerId);
+    if (startsOn) throw new ValidationError(`${cust.name} has no active contract; its contract starts on ${startsOn}`, { rule: 'enforcement.customer_contract_before_tickets', missing: ['an active contract'], fields: ['contract'], contractStartsOn: startsOn, customerId });
+    refuseMissing('enforcement.customer_contract_before_tickets', ['contract'], { name: cust.name });
+  }
+  const flags = { ...(liveness.flag ? { onboarding: true } : {}), ...(noCoveringContract ? { noCoveringContract: true } : {}) };
 
   // Routing. A request raised from a catalog item follows the item's fulfilment team: before the rules under `item_team_first`
   // (the default), after them under `rules_first`, where the item's team applies only when no rule matched (a customer-scoped
@@ -350,7 +370,7 @@ export async function createTicket(ctx: Ctx, input: CreateTicketInput): Promise<
       isMajor: !customer && type === 'incident' && !!input.isMajor && ctx.can('tickets:major', customerId),
       externalRef: input.externalRef ?? null,
       tags: input.tags ?? [],
-      customFields: input.customFields ?? {},
+      customFields: withReservedFlags(input.customFields, flags),
       acknowledgedAt: assigneeId ? now : null,
       createdBy: userIdOf(ctx),
       updatedBy: userIdOf(ctx),
@@ -685,6 +705,8 @@ export async function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInpu
   const values: Partial<typeof schema.tickets.$inferInsert> = {};
   const keys: (keyof UpdateTicketInput)[] = ['title', 'description', 'siteId', 'serviceId', 'contractId', 'categoryId', 'subcategoryId', 'priorityId', 'impactId', 'urgencyId', 'sourceId', 'requesterUserId', 'requesterContactId', 'primaryCiId', 'primaryAssetId', 'tags', 'customFields', 'formData', 'securitySeverityId', 'parentTicketId', 'slaPolicyId', 'externalRef', 'resolutionNotes'];
   for (const k of keys) if (patch[k] !== undefined) (values as Record<string, unknown>)[k] = patch[k];
+  // The onboarding guards' flags are the server's: a patched `customFields` keeps the stored ones and cannot add its own.
+  if (patch.customFields !== undefined) values.customFields = withReservedFlags(patch.customFields as Record<string, unknown> | null, t.customFields as Record<string, unknown> | null);
   if (patch.parentTicketId && patch.parentTicketId === t.id) throw new ValidationError('A ticket cannot be its own parent');
 
   const category = patch.categoryId !== undefined ? await requireOption(ctx.tx, 'ticket_category', patch.categoryId, 'category') : null;

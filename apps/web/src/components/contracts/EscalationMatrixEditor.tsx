@@ -9,15 +9,22 @@ type Row = { level: string; name: string; contactId: string; userId: string; aft
 
 const toRows = (value: EscalationLevel[]): Row[] => value.map((v) => ({ level: String(v.level ?? 1), name: v.name ?? '', contactId: v.contactId ?? '', userId: v.userId ?? '', afterMinutes: v.afterMinutes != null ? String(v.afterMinutes) : '' }));
 
-/** Table editor for the escalation matrix (level, name, customer contact, MSP user, after minutes). */
-export function EscalationMatrixEditor({ value, contacts, canEdit, onSave, saving }: { value: EscalationLevel[]; contacts: Pick<Contact, 'id' | 'name' | 'title'>[]; canEdit: boolean; onSave: (levels: EscalationLevel[]) => void; saving?: boolean }) {
+/**
+ * Table editor for the escalation matrix (level, name, customer contact, MSP user, after minutes). `suggested` prefills an
+ * empty matrix (the stepper's primary and escalation contacts); the rows then read as unsaved until Save.
+ */
+export function EscalationMatrixEditor({ value, contacts, canEdit, onSave, saving, suggested }: { value: EscalationLevel[]; contacts: Pick<Contact, 'id' | 'name' | 'title'>[]; canEdit: boolean; onSave: (levels: EscalationLevel[]) => void; saving?: boolean; suggested?: EscalationLevel[] }) {
   const engineers = useEngineers();
-  const [rows, setRows] = useState<Row[]>(toRows(value));
-  const [dirty, setDirty] = useState(false);
+  const prefill = canEdit && value.length === 0 && !!suggested?.length;
+  const [rows, setRows] = useState<Row[]>(toRows(prefill ? suggested! : value));
+  const [dirty, setDirty] = useState(prefill);
+  const suggestedKey = JSON.stringify(suggested ?? []);
   useEffect(() => {
-    setRows(toRows(value));
-    setDirty(false);
-  }, [value]);
+    const fill = canEdit && value.length === 0 && !!suggested?.length;
+    setRows(toRows(fill ? suggested! : value));
+    setDirty(fill);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the suggestion is compared by content, not identity
+  }, [value, canEdit, suggestedKey]);
   const update = (i: number, p: Partial<Row>) => {
     setRows((r) => r.map((row, idx) => (idx === i ? { ...row, ...p } : row)));
     setDirty(true);

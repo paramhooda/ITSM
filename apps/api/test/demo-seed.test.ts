@@ -18,6 +18,7 @@ import { REQUEST_TEMPLATES, CHANGE_TEMPLATES } from '../src/seed/demo/ticket-tem
 import { READY_TO_ACTIVATE_KEYS, DESTRUCTIVE_LOW_RISK_KEYS, CHANGE_TEMPLATE_KEYS } from '../src/seed/catalog';
 import { shippedEnforcementRules, ENFORCEMENT_RULES } from '@itsm/shared';
 import { customersWithoutApproverCount } from '../src/modules/config/service';
+import { loadOnboarding } from '../src/modules/customers/onboarding';
 
 /**
  * Loads the demonstration dataset into the test database when it is empty
@@ -316,7 +317,8 @@ describe('demo dataset', () => {
     expect(await count('tickets', "t join config_options s on s.id = t.status_id where s.key in ('in_progress', 'in_fulfilment', 'under_investigation', 'implementing') and t.assigned_team_id is null and t.assignee_id is null")).toBe(0);
     expect(await count('tickets', "t join config_options s on s.id = t.status_id join change_details cd on cd.ticket_id = t.id where t.type = 'change' and s.key in ('scheduled', 'implementing') and coalesce(t.approval_status, '') not in ('approved', 'not_required') and cd.change_type <> 'emergency'")).toBe(0);
     // Every demo customer has a register, so the CI rule's exemption counts nobody.
-    expect(await count('customers', 'c where c.is_active and not exists (select 1 from cis x where x.customer_id = c.id) and not exists (select 1 from assets a where a.customer_id = c.id)')).toBe(0);
+    // (the two customers not yet live, the one being set up and the prospect, have no register yet and are left to their Setup strip)
+    expect(await count('customers', 'c where c.is_active and c.onboarding_completed_at is not null and not exists (select 1 from cis x where x.customer_id = c.id) and not exists (select 1 from assets a where a.customer_id = c.id)')).toBe(0);
   });
 
   it('satisfies the change, problem and approval rules (commit 5): plans, windows, risk levels and CAB decisions on the changes that need them, records and reviews on the ended ones, root causes, workarounds and fixes on the problems, purposes on every step, complete workflows, notes on every decision on someone else\'s behalf', async () => {
@@ -342,6 +344,38 @@ describe('demo dataset', () => {
     expect(await count('approvals a join users u on u.id = a.decided_by', "where a.status in ('approved', 'rejected') and u.user_type <> 'customer' and coalesce(a.comment, '') = '' and (a.approver_user_id is null or a.approver_user_id <> u.id) and (a.approver_role_key is null or not exists (select 1 from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = u.id and r.key = a.approver_role_key)) and (a.approver_team_id is null or not exists (select 1 from team_members tm where tm.user_id = u.id and tm.team_id = a.approver_team_id))"), 'note on a decision on behalf').toBe(0);
     // The door behind the attention count: no demo customer lacks an approver, so the count is zero and the customer list filter finds nobody.
     expect(await withSystem((tx) => customersWithoutApproverCount(tx))).toBe(0);
+  });
+
+  it('has twelve customers on the product path (commit 7): ten live and complete, one being set up with its sites, contacts, portal users whose welcome waits and a draft contract, one prospect with details only', async () => {
+    expect(await count('customers', `where code in (${CUSTOMER_SEEDS.map((c) => `'${c.code}'`).join(', ')})`)).toBe(12);
+    const live = "c join config_options o on o.id = c.status_id where c.onboarding_completed_at is not null and o.key <> 'prospect'";
+    expect(await count('customers', `${live} and c.code in (${CUSTOMER_SEEDS.filter((c) => !c.onboarding).map((c) => `'${c.code}'`).join(', ')})`)).toBe(10);
+    // The ten live ones were moved in like an import: stamped and audited `onboarding.skip`.
+    expect(await count('audit_log', "where entity_type = 'customer' and action = 'onboarding.skip'")).toBeGreaterThanOrEqual(10);
+    const harbourview = await withSystem(async (tx) => (await tx.execute(sql`select c.id, c.onboarding_completed_at as stamp, o.key as status from customers c join config_options o on o.id = c.status_id where c.code = 'HARBOURVIEW'`)).rows[0] as { id: string; stamp: Date | null; status: string });
+    expect(harbourview).toMatchObject({ stamp: null, status: 'onboarding' });
+    expect(await count('sites', `where customer_id = '${harbourview.id}' and is_active`)).toBe(2);
+    expect(await count('contacts', `where customer_id = '${harbourview.id}' and is_primary`)).toBe(1);
+    expect(await count('users', `where customer_id = '${harbourview.id}' and user_type = 'customer' and status = 'active' and preferences -> 'welcomePending' = 'true'::jsonb`)).toBe(2);
+    expect(await count('customer_teams', `where customer_id = '${harbourview.id}'`)).toBe(2);
+    expect(await count('contracts', `where customer_id = '${harbourview.id}'`)).toBe(1);
+    expect(await count('contracts', `where customer_id = '${harbourview.id}' and status = 'draft'`)).toBe(1);
+    // Nobody at Harbourview may approve yet: the go-live item the strip shows; no later phase gave it tickets, items or visits.
+    expect(await count('tickets', `where customer_id = '${harbourview.id}'`)).toBe(0);
+    expect(await count('cis', `where customer_id = '${harbourview.id}'`)).toBe(0);
+    const onboarding = await runAs((await loadPrincipal((await withSystem((tx) => tx.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, 'admin@msp.local')).limit(1)))[0]!.id))!, { requestId: 'demo-seed-test' }, (ctx) => loadOnboarding(ctx, harbourview.id));
+    expect(onboarding.status).toBe('onboarding');
+    expect(onboarding.live).toBe(false);
+    expect(onboarding.missingRequired).toEqual(expect.arrayContaining(['Someone who may approve', 'Active contract', 'Covered services']));
+    expect(onboarding.activatable).toMatchObject({ name: 'Managed Services (proposal)' });
+    expect(onboarding.pct).toBeGreaterThan(0);
+    expect(onboarding.pct).toBeLessThan(100);
+    const northgate = await withSystem(async (tx) => (await tx.execute(sql`select c.id, c.onboarding_completed_at as stamp, o.key as status from customers c join config_options o on o.id = c.status_id where c.code = 'NORTHGATE'`)).rows[0] as { id: string; stamp: Date | null; status: string });
+    expect(northgate).toMatchObject({ stamp: null, status: 'prospect' });
+    expect(await count('sites', `where customer_id = '${northgate.id}'`)).toBe(0);
+    expect(await count('contracts', `where customer_id = '${northgate.id}'`)).toBe(0);
+    // The account manager sees both to continue the setup.
+    expect(await count('user_customer_access a join users u on u.id = a.user_id', `where u.email = 'vikram.mehta@msp.local' and a.customer_id in ('${harbourview.id}', '${northgate.id}')`)).toBe(2);
   });
 
   it('satisfies the configuration completeness rules (commit 6): every catalog item has a team and a category, active services a default team, hand-made configuration items an owner, active users a role, queue staff a team, active teams a manager, active assignment rules a team or an engineer, active policies targets, programmes a site and a checklist, active escalation rules an action, published articles a category, open alert tickets a classification, major incidents a commander and a review before closing, completed visits their required checklist', async () => {
@@ -387,7 +421,8 @@ describe('demo dataset', () => {
     expect(await count('contracts', `where number like 'CTR-%' and name like 'SOC Services %-%' and name <> 'SOC Services ' || to_char(start_date, 'YYYY') || '-' || to_char(end_date, 'YY')`)).toBe(0);
     expect(await count('contracts', `where number like 'CTR-%' and name ~ '^SOC Services [0-9]{4}$' and name <> 'SOC Services ' || to_char(start_date, 'YYYY')`)).toBe(0);
     expect(await count('contracts', `where number like 'CTR-%' and name ~ '^SOC Services [0-9]{4}'`)).toBe(2);
-    expect(await count('contracts', `where number like 'CTR-%' and status = 'draft' and name <> 'Managed Services ${year + 1} (proposal)'`)).toBe(0);
+    // (the one other draft is the onboarding customer's proposal, on the product path below)
+    expect(await count('contracts', `where number like 'CTR-%' and status = 'draft' and name <> 'Managed Services ${year + 1} (proposal)' and customer_id not in (select id from customers where code = 'HARBOURVIEW')`)).toBe(0);
     // Customers were onboarded before their first signed contract.
     expect(await count('customers', `where code in (${demoCodes}) and (custom_fields->>'onboardedOn')::date > (select min(c.start_date) from contracts c where c.customer_id = customers.id and c.status <> 'draft')`)).toBe(0);
     // Request form dates and the CVE year follow the ticket's own creation date.
@@ -494,8 +529,9 @@ describe('demo dataset', () => {
     // An internal item (hidden from the portal) is raised by the desk, never by a customer user.
     expect(await count(`${requests} join users u on u.id = t.created_by`, `where ${onDemo} and not i.portal_visible and u.user_type = 'customer'`)).toBe(0);
     expect(await count(requests, `where ${onDemo} and not i.portal_visible`)).toBeGreaterThan(0);
-    // Every demo customer has at least one active portal user who can approve: an administrator by role or a user given the Customer approver role.
-    const without = await withSystem(async (tx) => (await tx.execute(sql.raw(`select c.code from customers c where c.code in (${demoCodes}) and not exists (select 1 from users u join user_roles ur on ur.user_id = u.id join roles r on r.id = ur.role_id where u.customer_id = c.id and u.user_type = 'customer' and u.status = 'active' and r.key in ('customer_admin', 'customer_approver') and (ur.customer_id is null or ur.customer_id = c.id))`))).rows as { code: string }[]);
+    // Every live demo customer has at least one active portal user who can approve: an administrator by role or a user given the Customer approver role
+    // (the customer being set up is the exception on purpose: its missing approver is a go-live item on its Setup strip).
+    const without = await withSystem(async (tx) => (await tx.execute(sql.raw(`select c.code from customers c where c.code in (${demoCodes}) and c.onboarding_completed_at is not null and not exists (select 1 from users u join user_roles ur on ur.user_id = u.id join roles r on r.id = ur.role_id where u.customer_id = c.id and u.user_type = 'customer' and u.status = 'active' and r.key in ('customer_admin', 'customer_approver') and (ur.customer_id is null or ur.customer_id = c.id))`))).rows as { code: string }[]);
     expect(without.map((r) => r.code)).toEqual([]);
   });
 

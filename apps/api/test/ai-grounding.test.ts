@@ -286,7 +286,8 @@ describe('actions are propose-then-commit', () => {
     ai.setProviderForTests(propose);
     try {
       const res = await asAdmin((ctx) => ai.chat(ctx, { message: `Raise a P2 for ${ALPHA}: printer on fire` }));
-      expect(res.pendingAction!.preview).toBe(`Create an incident for ${ALPHA} titled "Printer on fire ${S}" with priority P2 - High`);
+      // The preview names the customer's state as well (commit 7): the fixture customer has no contract, so the No covering contract sentence follows.
+      expect(res.pendingAction!.preview).toBe(`Create an incident for ${ALPHA} titled "Printer on fire ${S}" with priority P2 - High ${ALPHA} has no covering contract; the ticket will carry the No covering contract chip and be counted.`);
       const strays = async () => (await withSystem((tx) => tx.select({ id: schema.tickets.id }).from(schema.tickets).where(and(eq(schema.tickets.customerId, ids.a), eq(schema.tickets.title, `Printer on fire ${S}`))))).length;
       expect(await strays()).toBe(0);
 

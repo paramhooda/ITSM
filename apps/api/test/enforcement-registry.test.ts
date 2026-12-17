@@ -75,6 +75,7 @@ const stateKeysOf4: EnforcementKey[] = ['enforcement.team_before_work', 'enforce
 /** The commit 5 rules enforced outside the status core: the approvals planner, the CAB, the decision, the workflow editor. */
 const approvalKeys: EnforcementKey[] = ['enforcement.change_assessment_required', 'enforcement.approval_purpose_required', 'enforcement.approval_customer_approver_required', 'enforcement.workflow_steps_complete', 'enforcement.approve_on_behalf_note_required'];
 /** The commit 6 rules enforced on the configuration services (the review-before-close row sits in the state table): the catalog, services, the CMDB, field visits, programmes, the major incident panel, users, teams, assignment rules. */
+const onboardingKeys: EnforcementKey[] = ['enforcement.customer_account_manager_required', 'enforcement.customer_site_required', 'enforcement.customer_contact_required', 'enforcement.customer_live_before_tickets', 'enforcement.customer_contract_before_tickets', 'enforcement.customer_approver_required', 'enforcement.contract_services_required', 'enforcement.contract_sla_required', 'enforcement.customer_team_required', 'enforcement.customer_contract_required', 'enforcement.contract_support_hours_required'];
 const configurationKeys: EnforcementKey[] = ['enforcement.catalog_item_team_required', 'enforcement.catalog_item_category_required', 'enforcement.service_team_required', 'enforcement.ci_owner_required', 'enforcement.visit_checklist_complete', 'enforcement.pm_program_site_required', 'enforcement.major_commander_required', 'enforcement.user_role_required', 'enforcement.team_manager_required', 'enforcement.assignment_rule_team_required', 'enforcement.msp_user_team_required', 'enforcement.msp_user_team_roles'];
 
 let fx: PairFixture;
@@ -120,13 +121,14 @@ describe('enforcement registry: invariants', () => {
       expect(r.description.length, r.key).toBeGreaterThan(20);
     }
     expect(ENFORCEMENT_RULE_LIST.length).toBe(52);
-    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys, ...approvalKeys, ...configurationKeys].sort());
+    expect(shipped.map((r) => r.key).sort()).toEqual([...creationKeys, 'enforcement.ticket_description_min_chars', ...stateKeys, ...approvalKeys, ...configurationKeys, ...onboardingKeys].sort());
     for (const key of stateKeys) {
       expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(stateKeysOf4.includes(key) ? 4 : key === 'enforcement.major_review_before_close' ? 6 : 5);
       expect(STATE_RULES.some((r) => r.key === key), `${key} in STATE_RULES`).toBe(true);
     }
     for (const key of approvalKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(5);
     for (const key of configurationKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(6);
+    for (const key of onboardingKeys) expect(ENFORCEMENT_RULES[key].enforcedIn).toBe(7);
     expect(STATE_RULES.map((r) => r.key)).toEqual(stateKeys);
   });
 
@@ -356,10 +358,11 @@ describe('enforcement registry: settings validation and reset', () => {
   it('the reset writes every shipped default and the flipped lifecycle values over relaxed rows, never a later commit\'s key, and audits the keys; a per-key reset touches that key alone', async () => {
     const planned = enforcementResetValues('enforcement');
     expect(planned.map((r) => r.key).sort()).toEqual([...shipped.map((r) => r.key), ...shippedFlips.map((f) => f.key)].sort());
-    // The two change flips shipped with commit 5; a commit 7 key is not a shipped setting yet.
+    // The two change flips shipped with commit 5; every rule ships by commit 7, so only a key outside the registry is refused.
     expect(planned.some((r) => r.key === 'changes.require_assessment_for_approval' && r.value === true)).toBe(true);
     expect(planned.some((r) => r.key === 'changes.block_blackout_scheduling' && r.value === true)).toBe(true);
-    expect(() => enforcementResetValues('enforcement', ['enforcement.customer_account_manager_required'])).toThrow(/Not a shipped enforcement setting/);
+    expect(planned.some((r) => r.key === 'enforcement.customer_live_before_tickets' && r.value === 'portal')).toBe(true);
+    expect(() => enforcementResetValues('enforcement', ['enforcement.not_a_rule'])).toThrow(/Not a shipped enforcement setting/);
     const relaxedAll = Object.fromEntries(shipped.map((r) => [r.key, r.relaxed]));
     await asAdmin((ctx) => updateSettings(ctx, { ...relaxedAll, 'tickets.transition_rules': 'standard' }));
     const relaxedRows = await rows();

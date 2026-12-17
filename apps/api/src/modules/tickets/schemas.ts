@@ -205,7 +205,8 @@ export type MajorListQuery = z.infer<typeof majorListQuerySchema>;
 
 export const scopeOverrideSchema = z.object({ scopeStatus: z.enum(SCOPE_STATUSES), scopeNote: z.string().max(2000).nullable().optional(), scopeContractId: nullableUuid });
 
-export const scopePreviewSchema = z.object({ customerId: uuid, serviceId: nullableUuid, siteId: nullableUuid, ticketCategoryId: nullableUuid, primaryCiId: nullableUuid });
+/** `type` decides whether the contract rule (incidents and requests) applies to the preview's explanation; default incident. */
+export const scopePreviewSchema = z.object({ customerId: uuid, serviceId: nullableUuid, siteId: nullableUuid, ticketCategoryId: nullableUuid, primaryCiId: nullableUuid, type: z.enum(TICKET_TYPES).optional() });
 /** The new-ticket form's routing preview (what the routing would decide for the ticket being typed, shown under the Team field before Create); `sourceId` defaults to the `engineer` source as a staff ticket does on Create. */
 export const assignmentPreviewSchema = z.object({ ticketType: z.enum(TICKET_TYPES), customerId: uuid, categoryId: nullableUuid, subcategoryId: nullableUuid, serviceId: nullableUuid, siteId: nullableUuid, priorityId: nullableUuid, sourceId: nullableUuid });
 export type AssignmentPreviewInput = z.infer<typeof assignmentPreviewSchema>;
@@ -341,6 +342,10 @@ export const listQuerySchema = paginationSchema.merge(sortSchema).extend({
   majorReviewMissing: boolQ,
   /** Only tickets with no classification or an area alone (with `sourceId`, the door of "Alert tickets without a classification"). */
   unclassified: boolQ,
+  /** Only tickets raised for a customer that was still being set up (`customFields.onboarding`; the door of "Tickets on customers still being set up" on Administration → Overview). */
+  onboarding: boolQ,
+  /** Only incidents and requests created with no covering contract (`customFields.noCoveringContract`; the door of "Tickets with no covering contract"). */
+  noCoveringContract: boolQ,
   /** The ticket source (a comma list of `ticket_source` option ids: monitoring, SIEM, the API). */
   sourceId: csvOf(uuid).optional(),
   /** Customer satisfaction: rated, low (at or below the low-rating threshold), pending (survey awaiting an answer), unrated (ended without a rating). */

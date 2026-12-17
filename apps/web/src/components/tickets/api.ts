@@ -2,6 +2,25 @@ import { get, post, put, patch, del } from '@/api/client';
 import type { TicketDetail, TicketListRow, TicketStats, TimelineEntry, SimilarTicket, SavedView, TimeEntry, Task, Approval, SlaMetricSummary, ProblemDetails, ChangeDetails, MyApproval, MajorDetail, MajorUpdate, MajorList, PendingBody, WaitingOn, RequestApprovalBody } from './types';
 
 /**
+ * `POST /tickets/scope-preview`: the scope classification the ticket would get, and what the two onboarding guards would do
+ * (`customer_live_before_tickets`, `customer_contract_before_tickets`) in outcomes and in sentences, so the form explains the
+ * customer's state before Create with the same words the API refuses or flags with.
+ */
+export interface ScopePreview {
+  status: string;
+  reason: string;
+  contract: { id: string; number: string; name: string; slaPolicyName: string | null } | null;
+  customerLive: boolean;
+  customerStatusKey: string | null;
+  customerActive: boolean;
+  /** When the only covering contract starts (YYYY-MM-DD), null when none or already in term. */
+  contractStartsOn: string | null;
+  guards: { live: { value: 'none' | 'portal' | 'all'; outcome: 'ok' | 'flag' | 'refuse' }; contract: { value: 'none' | 'warn' | 'refuse'; outcome: 'ok' | 'flag' | 'refuse'; startsOn: string | null } };
+  /** Sentences without a trailing full stop, in the order the guards run. */
+  explanations: string[];
+}
+
+/**
  * The status endpoint's body: a wait needs `pendingReason` (and `waitingOn` for On Hold); a cancel or a staff reopen
  * needs `comment`; a change's Mark implemented or Failed gives the implementation record with the move
  * (`implementationNotes`, `actualStart`, `actualEnd`, under `enforcement.change_implementation_notes_required`).
@@ -71,7 +90,7 @@ export const ticketsApi = {
   scope: (id: string, body: Record<string, unknown>) => post<TicketDetail>(`/tickets/${id}/scope`, body),
   /** What the routing would decide for the ticket being typed (the Team field's suggestion): the team, how it was chosen and the rule's name. */
   assignmentPreview: (body: Record<string, unknown>) => post<AssignmentPreview>('/tickets/assignment-preview', body),
-  scopePreview: (body: Record<string, unknown>) => post<{ status: string; reason: string; contract: { id: string; number: string; name: string; slaPolicyName: string | null } | null }>('/tickets/scope-preview', body),
+  scopePreview: (body: Record<string, unknown>) => post<ScopePreview>('/tickets/scope-preview', body),
   timeline: (id: string) => get<{ items: TimelineEntry[] }>(`/tickets/${id}/timeline`),
   comment: (id: string, body: CommentBody) => post(`/tickets/${id}/comments`, body),
   slas: (id: string) => get<{ items: SlaMetricSummary[] }>(`/tickets/${id}/slas`),

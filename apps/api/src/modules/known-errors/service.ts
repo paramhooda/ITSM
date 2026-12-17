@@ -523,7 +523,7 @@ async function portalRowOf(ctx: Ctx, customerId: string, ticketId: string): Prom
 }
 
 export async function listPortalKnownErrors(ctx: Ctx, q: PortalListQuery): Promise<{ items: PortalKnownError[]; total: number; page: number; pageSize: number; services: { id: string; name: string }[] }> {
-  const scope = resolvePortalCustomer(ctx, 'portal:kedb', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:kedb', q.customerId);
   const conds = portalBase(scope.customerId);
   if (q.status === 'active') conds.push(ACTIVE);
   else if (q.status === 'resolved') conds.push(sql`${KE_STATUS} = 'resolved'`);
@@ -540,14 +540,14 @@ export async function listPortalKnownErrors(ctx: Ctx, q: PortalListQuery): Promi
 
 /** An unpublished, retired or foreign entry answers 404 (never 403, so nothing leaks about its existence). */
 export async function getPortalKnownError(ctx: Ctx, ticketId: string, requested?: string | null): Promise<PortalKnownError> {
-  const scope = resolvePortalCustomer(ctx, 'portal:kedb', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:kedb', requested);
   const row = await portalRowOf(ctx, scope.customerId, ticketId);
   if (!row) throw new NotFoundError('Known error');
   return row;
 }
 
 export async function suggestPortalKnownErrors(ctx: Ctx, q: PortalSuggestQuery): Promise<{ items: PortalKnownError[] }> {
-  const scope = resolvePortalCustomer(ctx, 'portal:kedb', q.customerId);
+  const scope = await resolvePortalCustomer(ctx, 'portal:kedb', q.customerId);
   const term = q.q.trim();
   if (term.length < 2) return { items: [] };
   const conds = [...portalBase(scope.customerId), ACTIVE, sql`(to_tsvector('simple', coalesce(t.title, '') || ' ' || coalesce(pd.customer_summary, '') || ' ' || coalesce(pd.customer_workaround, '')) @@ plainto_tsquery('simple', ${term}) OR similarity(t.title, ${term}) > 0.2)`];

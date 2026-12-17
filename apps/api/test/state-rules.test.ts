@@ -568,7 +568,7 @@ describe('the configuration item rule and its exemption', () => {
     expect((await resolve(t.id)).statusId).toBe(st.resolved!.id);
     const att = await asAdmin((ctx) => attention(ctx));
     const item = att.items.find((i) => i.key === 'customers_without_cmdb');
-    expect(item).toMatchObject({ tone: 'info', to: '/customers/accounts?cmdb=none' });
+    expect(item).toMatchObject({ tone: 'info', to: '/customers/accounts?cmdb=none&onboarding=complete' });
     expect(item!.count).toBeGreaterThanOrEqual(1);
     const list = await asAdmin((ctx) => listCustomers(ctx, customerListQuery.parse({ cmdb: 'none', pageSize: '500' })));
     expect(list.items.map((c) => c.id)).toContain(ids.bare);

@@ -5,7 +5,8 @@ import { toast } from 'sonner';
 import { AlertTriangle, Flame, Save, X, ShieldCheck, ShieldQuestion, Layers } from 'lucide-react';
 import { missingLine } from '@itsm/shared';
 import { PageHeader, Button, Card, Field, Input, Textarea, Select, Checkbox, Badge, MissingLine } from '@/components/ui';
-import { useLookups, useEngineers, useCustomersLookup, useEnforcement, type ConfigOption } from '@/hooks/useLookups';
+import { useLookups, useEngineers, useCustomersLookup, useEnforcement, type ConfigOption, type CustomerLookupItem } from '@/hooks/useLookups';
+import { customerStateWords } from '@/components/customers/onboarding';
 import { useAuthStore } from '@/stores/auth';
 import { get } from '@/api/client';
 import { cn } from '@/lib/utils';
@@ -89,10 +90,13 @@ export default function TicketCreatePage() {
   const [search] = useSearchParams();
   const qc = useQueryClient();
   const user = useAuthStore((s) => s.user)!;
+  const can = useAuthStore((s) => s.can);
   const isCustomer = user.userType === 'customer';
   const { options, byId, lookups } = useLookups();
   const engineers = useEngineers();
-  const customers = useCustomersLookup();
+  // Under `customer_live_before_tickets = all` the picker lists live customers only (the API refuses the rest); under `portal` the staff form still lists them and says so.
+  const liveRule = useEnforcement()['enforcement.customer_live_before_tickets'];
+  const customers = useCustomersLookup({ live: liveRule === 'all' });
   const [f, setF] = useState<FormState>(() => ({
     ...empty((search.get('type') as TicketType) || 'incident', isCustomer ? (user.customerId ?? '') : idParam(search.get('customerId'))),
     title: textParam(search.get('title'), 300),
@@ -118,7 +122,9 @@ export default function TicketCreatePage() {
   const patch = (p: Partial<FormState>) => setF((s) => ({ ...s, ...p }));
   const enforcement = useEnforcement();
 
-  const customerItems = itemsOf<{ id: string; name: string; code: string }>(customers.data);
+  const customerItems = itemsOf<CustomerLookupItem>(customers.data);
+  const pickedCustomer = customerItems.find((c) => c.id === f.customerId);
+  const customerState = pickedCustomer ? customerStateWords(pickedCustomer) : null;
   const sites = useQuery({ queryKey: ['customers', f.customerId, 'sites'], queryFn: () => get<unknown>(`/customers/${f.customerId}/sites`).then((d) => itemsOf<{ id: string; name: string; code: string }>(d)), enabled: !!f.customerId, retry: false });
   const contracts = useQuery({ queryKey: ['contracts', 'lookup', f.customerId], queryFn: () => get<unknown>('/contracts', { customerId: f.customerId, status: 'active', pageSize: 100 }).then((d) => itemsOf<{ id: string; number: string; name: string }>(d)), enabled: !!f.customerId && !isCustomer, retry: false });
   // The chosen request type by id (prefilled from a link or picked in the CatalogItemPicker, which seeds this cache); the list itself is browsed inside the picker.
@@ -309,6 +315,12 @@ export default function TicketCreatePage() {
               {!isCustomer && (
                 <Field label="Customer" required /* ui-lint: schema-required (a column of the ticket, not a rule) */>
                   <Select value={f.customerId} onChange={(e) => patch({ customerId: e.target.value })} placeholder="Select customer…" options={customerItems.map((c) => ({ value: c.id, label: `${c.name} (${c.code})` }))} />
+                  {customerState && pickedCustomer && (
+                    <div className="text-[12.5px] text-amber-700 flex flex-wrap items-center gap-x-2" data-testid="customer-state" data-rule="enforcement.customer_live_before_tickets" role="status">
+                      <span>{pickedCustomer.name} {customerState}.</span>
+                      {can('customers:manage') && <Link to={`/customers/${pickedCustomer.id}/setup`} className="font-medium text-brand-700 hover:underline">Continue setup</Link>}
+                    </div>
+                  )}
                 </Field>
               )}
               <Field label="Site">
@@ -500,6 +512,9 @@ export default function TicketCreatePage() {
                 <ScopeBadge status={scopeStatus} detail={scope.data?.contract?.number} />
                 <div className="text-[12.5px] text-muted">{scope.data?.reason}</div>
                 {scope.data?.contract?.slaPolicyName && <div className="text-[12px] text-subtle">SLA policy: {scope.data.contract.slaPolicyName}</div>}
+                {(scope.data?.explanations ?? []).map((line) => (
+                  <div key={line} className="text-[12.5px] text-amber-700" data-testid="scope-explanation" data-rule="enforcement.customer_contract_before_tickets">{line}.</div>
+                ))}
                 <div className="text-[11.5px] text-subtle inline-flex items-center gap-1">
                   <AlertTriangle className="h-3 w-3" /> Scope is informational and never blocks work.
                 </div>

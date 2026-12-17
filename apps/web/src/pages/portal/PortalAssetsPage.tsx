@@ -12,6 +12,7 @@ import { fmtNumber, titleCase } from '@/lib/format';
 import { dotClass } from '@/lib/utils';
 import { CoverageBadge } from '@/components/assets/CoverageBadge';
 import { assetDevice } from '@/components/portal/DevicePicker';
+import { usePortalMutationsRefused } from '@/components/portal/useOnboarding';
 import { portalApi, pk, ASSET_EXPIRING_OPTIONS, ASSET_EXPIRING_LABELS, type PortalAsset, type PortalCi, type AssetExpiring } from '@/components/portal/api';
 import { CRITICALITY_COLORS, CI_STATUS_COLORS, LIFECYCLE_COLORS } from '@/lib/statusColors';
 import { ASSET_LIFECYCLE } from '@itsm/shared';
@@ -51,6 +52,7 @@ export default function PortalAssetsPage() {
   // The configuration item types by name: `/config/lookups` serves a customer the portal subset only, so the Type pill reads `/portal/options`.
   const portalOptions = useQuery({ queryKey: pk.options, queryFn: portalApi.options, staleTime: 5 * 60_000, enabled: tab === 'cis' });
   const me = useQuery({ queryKey: pk.me, queryFn: portalApi.me, staleTime: 5 * 60_000 });
+  const notLive = usePortalMutationsRefused();
   const sites = useMemo(() => me.data?.sites ?? [], [me.data]);
   const [exporting, setExporting] = useState(false);
   const sort = state.sort || (tab === 'assets' ? 'tag' : 'name');
@@ -219,7 +221,7 @@ export default function PortalAssetsPage() {
       </ListShell>
 
       {/* Report an issue arrives with the device filled in (the id in the link, its words in the router state) and a summary to edit. */}
-      <Drawer open={!!state.asset} onClose={() => set({ asset: undefined }, false)} title={selected ? selected.tag : 'Asset'} width="max-w-md" footer={<Button variant="outline" icon={<Ticket className="h-4 w-4" />} disabled={!selected} data-testid="asset-report-issue" onClick={() => selected && navigate(`/portal/tickets/new?${new URLSearchParams({ assetId: selected.id, title: `Problem with ${selected.tag}`, ...(selected.siteId ? { siteId: selected.siteId } : {}) })}`, { state: { device: assetDevice(selected) } })}>Report an issue</Button>}>
+      <Drawer open={!!state.asset} onClose={() => set({ asset: undefined }, false)} title={selected ? selected.tag : 'Asset'} width="max-w-md" footer={notLive ? undefined : <Button variant="outline" icon={<Ticket className="h-4 w-4" />} disabled={!selected} data-testid="asset-report-issue" onClick={() => selected && navigate(`/portal/tickets/new?${new URLSearchParams({ assetId: selected.id, title: `Problem with ${selected.tag}`, ...(selected.siteId ? { siteId: selected.siteId } : {}) })}`, { state: { device: assetDevice(selected) } })}>Report an issue</Button>}>
         {selected ? (
           <div className="flex flex-col gap-5">
             <div>

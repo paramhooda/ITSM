@@ -25,7 +25,7 @@ const DAY = 86_400_000;
  * voluntary rating is never fatigue.
  */
 export async function answerPortalSurvey(ctx: Ctx, ticketId: string, body: AnswerBody, channel: SurveyChannel = 'portal'): Promise<SurveyView> {
-  resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
+  await resolvePortalCustomer(ctx, 'portal:tickets', null, { mutation: true });
   const t = await loadTicket(ctx, ticketId);
   requireAction(ctx, t, 'tickets:resolve', 'portal:tickets');
   const status = await optionById(ctx.tx, t.statusId);
@@ -53,7 +53,7 @@ export async function answerPortalSurvey(ctx: Ctx, ticketId: string, body: Answe
 
 /** The organisation's tickets still waiting for a rating (newest first, at most five), for the portal home and the "To rate" chip. */
 export async function pendingForPortal(ctx: Ctx, requested?: string | null) {
-  const scope = resolvePortalCustomer(ctx, 'portal:tickets', requested);
+  const scope = await resolvePortalCustomer(ctx, 'portal:tickets', requested);
   const [count, items] = [await pendingSurveyCount(ctx.tx, scope.customerId), await pendingSurveyItems(ctx.tx, scope.customerId, null, 5)];
   return { count, items };
 }

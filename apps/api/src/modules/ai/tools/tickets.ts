@@ -9,6 +9,7 @@ import { addComment, timeline, addLink, removeLink, setCis, listTasks, createTas
 import { listForTicket as approvalsForTicket } from '@/modules/tickets/approvals';
 import { escalationHistory } from '@/modules/tickets/escalation';
 import { scopePreview } from '@/modules/tickets/scope';
+import { loadLiveCustomer, ticketGuardPreview } from '@/modules/customers/onboarding';
 import { optionByKey, optionById, isWait, type TicketRow } from '@/modules/tickets/common';
 import { applicableStatuses, assertStateRequirements, assertWaitEntry, statusByKey, RESOLVE_KEY } from '@/modules/tickets/status';
 import { loadLifecycleSettings, reasonRequired } from '@/modules/tickets/settings';
@@ -261,7 +262,7 @@ export const TICKETS: ReturnType<typeof define>[] = [
   define({
     name: 'scope_preview',
     toolset: 'tickets',
-    description: 'Whether work for a customer, service, site, category or CI falls inside their contract scope, and which contract and SLA policy would apply.',
+    description: 'Whether work for a customer, service, site, category or CI falls inside their contract scope, which contract and SLA policy would apply, and what the customer\'s state means for a new ticket (still being set up: the Onboarding flag or a refusal; no covering contract: the No covering contract flag or a refusal, with the date the contract starts).',
     inputSchema: z.object({ customer: z.string().max(200), service: z.string().max(200).optional(), site: z.string().max(200).optional(), category: z.string().max(80).optional(), ci: z.string().max(200).optional() }),
     requires: ['tickets:read'],
     portal: null,
@@ -437,6 +438,13 @@ export const TICKETS: ReturnType<typeof define>[] = [
       );
       const lines = [parts.join(' ')];
       if (missing.length) lines.push(`${missingLine([...new Set(missing.flatMap((m) => m.labels))])} (${creationWhat(input.type)} will be refused until they are given).`);
+      // The customer's state, named before the person confirms: a customer still being set up (the Onboarding chip, or the refusal
+      // under `all`) and the covering contract (the No covering contract chip, or the refusal with the start date), as `createTicket` decides them.
+      const liveCustomer = await loadLiveCustomer(ctx.tx, customerId);
+      if (liveCustomer) {
+        const guards = await ticketGuardPreview(ctx.tx, liveCustomer, enforcement, { door: 'staff', exempt: ctx.source === 'integration', type: input.type });
+        for (const sentence of guards.explanations) lines.push(`${sentence}.`);
+      }
       return { text: lines.join(' '), lines };
     },
   }),

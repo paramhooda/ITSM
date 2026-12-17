@@ -262,8 +262,24 @@ export function useEngineers() {
   return useQuery({ queryKey: ['engineers'], queryFn: () => get<{ id: string; name: string; email: string; title?: string | null; teamIds: string[] }[]>('/iam/directory/engineers'), staleTime: 60_000 });
 }
 
-export function useCustomersLookup() {
+/** A row of the minimal customer picker (`GET /customers?fields=min`): the state fields let a form say "still being set up" the moment the customer is known. */
+export interface CustomerLookupItem {
+  id: string;
+  code: string;
+  name: string;
+  onboardingCompletedAt: string | null;
+  statusKey: string | null;
+  live: boolean;
+}
+
+/**
+ * The MSP-wide customer picker. `live: true` hides the customers still being set up and the prospects
+ * (`enforcement.customer_live_before_tickets` = `all`); only the ticket form passes it, and only under that value, so
+ * assets, CIs, visits and contracts can still be attached to a customer being set up.
+ */
+export function useCustomersLookup(opts: { live?: boolean } = {}) {
   // Customer (portal) users never need the MSP-wide customer picker.
   const isCustomer = useAuthStore((s) => s.user?.userType === 'customer');
-  return useQuery({ queryKey: ['customers', 'lookup'], queryFn: () => get<{ items: { id: string; code: string; name: string }[] }>('/customers', { pageSize: 500, sort: 'name', order: 'asc', fields: 'min' }), staleTime: 60_000, enabled: !isCustomer });
+  const live = opts.live === true;
+  return useQuery({ queryKey: ['customers', 'lookup', live ? 'live' : 'all'], queryFn: () => get<{ items: CustomerLookupItem[] }>('/customers', { pageSize: 500, sort: 'name', order: 'asc', fields: 'min', ...(live ? { live: 'true' } : {}) }), staleTime: 60_000, enabled: !isCustomer });
 }

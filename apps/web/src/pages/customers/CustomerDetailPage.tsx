@@ -11,11 +11,14 @@ import { RecordLayout, RecordHeader, RecordRibbon, RecordForm, RecordAttention, 
 import { customerAttention } from '@/components/record/attention';
 import { formatValue } from '@/components/audit/AuditTrail';
 import { useListState } from '@/hooks/useListState';
-import { useLookups } from '@/hooks/useLookups';
+import { useLookups, useEnforcement } from '@/hooks/useLookups';
 import { useAuthStore } from '@/stores/auth';
 import { useUiStore } from '@/stores/ui';
 import { fmtDate, fmtDateTime, relativeTime, titleCase, fmtBytes, fmtPct } from '@/lib/format';
 import { CustomerForm, type CustomerPayload } from '@/components/customers/CustomerForm';
+import { PortalUserForm, type PortalUserPayload } from '@/components/customers/PortalUserForm';
+import { SetupStrip } from '@/components/customers/SetupStrip';
+import { customerStateWords, type OnboardingState } from '@/components/customers/onboarding';
 import { SiteForm, type SitePayload } from '@/components/customers/SiteForm';
 import { ContactForm, type ContactPayload } from '@/components/customers/ContactForm';
 import { OverviewPanel } from '@/components/customers/OverviewPanel';
@@ -23,7 +26,7 @@ import { OptionalAttachmentList } from '@/components/customers/OptionalModules';
 import { ContractForm, type ContractPayload } from '@/components/contracts/ContractForm';
 import { ContractStatusBadge, ExpiryCountdown } from '@/components/contracts/ContractBits';
 import { ScopeTable } from '@/components/contracts/ScopeTable';
-import { formatAddress, type CustomerDetail, type CustomerOverview, type Site, type Contact, type PortalUser } from '@/components/customers/types';
+import { formatAddress, type CustomerDetail, type CustomerOverview, type Site, type Contact, type PortalUser, type CreatedPortalUser } from '@/components/customers/types';
 import type { ContractListItem, ContractDetail, ContractService, ScopeGroup, Paginated } from '@/components/contracts/types';
 
 const errMsg = (e: unknown) => (e as ApiError)?.message ?? 'Request failed';
@@ -47,6 +50,8 @@ export default function CustomerDetailPage() {
   const overview = useQuery({ queryKey: ['customers', id, 'overview'], queryFn: () => get<CustomerOverview>(`/customers/${id}/overview`), enabled: !!id });
   const sites = useQuery({ queryKey: ['customers', id, 'sites', false], queryFn: () => get<Site[]>(`/customers/${id}/sites`), enabled: !!id });
   const contacts = useQuery({ queryKey: ['customers', id, 'contacts', false], queryFn: () => get<Contact[]>(`/customers/${id}/contacts`), enabled: !!id });
+  // The setup checklist (staff only): the Setup strip, the header badge and the tabs' empty states read it.
+  const onboarding = useQuery({ queryKey: ['customers', id, 'onboarding'], queryFn: () => get<OnboardingState>(`/customers/${id}/onboarding`), enabled: !!id && !isCustomer });
   const audit = useAuditStream('customer', id);
   const canManage = can('customers:manage');
 
@@ -77,7 +82,10 @@ export default function CustomerDetailPage() {
   const c = customer.data;
   const goTo = (tab: string) => setParams({ tab }, false);
   // What needs attention (MSP staff only): open P1s, contracts running out, hot entitlements, SLA breaches, gaps in the account setup.
-  const attention = isCustomer ? [] : customerAttention(c, overview.data, sites.data, contacts.data);
+  const setup = onboarding.data;
+  const live = setup?.live ?? true;
+  const attention = isCustomer ? [] : customerAttention(c, overview.data, sites.data, contacts.data, { live });
+  const setupTo = canManage && setup && !setup.live ? `/customers/${id}/setup` : undefined;
 
   // ---- header: one primary action, lifecycle in the overflow menu
   const primary = canManage ? <Button size="sm" variant="outline" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditing(true)}>Edit</Button> : undefined;
@@ -90,6 +98,8 @@ export default function CustomerDetailPage() {
   const controls = (
     <>
       {c.statusLabel && <Badge color={c.statusColor ?? undefined} dot>{c.statusLabel}</Badge>}
+      {setup && !setup.live && setup.status !== 'prospect' && <Badge color="blue" data-testid="header-setup-badge" title={`${setup.pct}% of the required setup items done`}>Setup {setup.pct}%</Badge>}
+      {setup && !setup.live && setup.status === 'prospect' && c.statusKey !== 'prospect' && <Badge color="gray" data-testid="header-setup-badge">Prospect</Badge>}
       {!c.isActive && <Badge color="gray">Inactive</Badge>}
     </>
   );
@@ -111,7 +121,7 @@ export default function CustomerDetailPage() {
         { label: 'Industry', value: c.industryLabel },
         { label: 'Account manager', value: manager, hint: c.accountManagerEmail ?? undefined },
         { label: 'Timezone', value: c.timezone },
-        { label: 'Website', value: c.website ? <a href={/^https?:\/\//.test(c.website) ? c.website : `https://${c.website}`} target="_blank" rel="noreferrer" className="hover:underline inline-flex items-center gap-1">{c.website} <ExternalLink className="h-3 w-3 text-subtle" /></a> : null },
+        { label: 'Website', value: c.website ? <a href={/^https?:\/\//.test(c.website) ? c.website : `https://${c.website}`} target="_blank" rel="noreferrer" className="hover:underline break-all">{c.website} <ExternalLink className="inline h-3 w-3 text-subtle" /></a> : null },
         { label: 'Phone', value: c.phone ? <a href={`tel:${c.phone}`} className="hover:underline">{c.phone}</a> : null },
         { label: 'Email', value: c.email ? <a href={`mailto:${c.email}`} className="hover:underline">{c.email}</a> : null },
         { label: 'Tags', value: c.tags.length ? <span className="flex flex-wrap gap-1">{c.tags.map((t) => <Badge key={t} color="slate">{t}</Badge>)}</span> : null },
@@ -125,15 +135,15 @@ export default function CustomerDetailPage() {
   // ---- related lists (keys unchanged so ?tab= deep links keep working)
   const tabs = [
     { key: 'overview', label: 'Summary', content: <SummaryTab id={id} /> },
-    { key: 'sites', label: 'Sites', count: c.counts.sites, content: <SitesTab id={id} canManage={canManage} /> },
-    { key: 'contacts', label: 'Contacts', count: c.counts.contacts, content: <ContactsTab id={id} canManage={canManage} /> },
-    { key: 'contracts', label: 'Contracts', count: c.counts.contracts, content: <ContractsTab id={id} /> },
-    { key: 'scope', label: 'Services & Scope', content: <ScopeTab id={id} /> },
-    { key: 'tickets', label: 'Tickets', count: c.counts.totalTickets, content: <TicketsTab id={id} /> },
+    { key: 'sites', label: 'Sites', count: c.counts.sites, content: <SitesTab id={id} canManage={canManage} setupTo={setupTo && `${setupTo}?step=2`} /> },
+    { key: 'contacts', label: 'Contacts', count: c.counts.contacts, content: <ContactsTab id={id} canManage={canManage} setupTo={setupTo && `${setupTo}?step=2`} /> },
+    { key: 'contracts', label: 'Contracts', count: c.counts.contracts, content: <ContractsTab id={id} setupTo={setupTo && `${setupTo}?step=4`} /> },
+    { key: 'scope', label: 'Services & Scope', content: <ScopeTab id={id} setupTo={setupTo && `${setupTo}?step=5`} /> },
+    { key: 'tickets', label: 'Tickets', count: c.counts.totalTickets, content: <TicketsTab customer={c} live={live} setupTo={setupTo} /> },
     { key: 'assets', label: 'Assets / CIs', count: c.counts.assets + c.counts.cis, content: <AssetsTab customer={c} /> },
     { key: 'documents', label: 'Documents', content: <DocumentsTab id={id} canManage={canManage} /> },
     { key: 'teams', label: 'Teams', count: c.teams.length, content: <TeamsTab customer={c} canManage={canManage} /> },
-    { key: 'users', label: 'Portal users', count: c.counts.users, content: <UsersTab id={id} /> },
+    { key: 'users', label: 'Portal users', count: c.counts.users, content: <UsersTab id={id} canManage={canManage} live={live} setupTo={setupTo && `${setupTo}?step=3`} /> },
   ];
 
   // ---- rail: who looks after the account, who to call, where everything else lives
@@ -205,6 +215,7 @@ export default function CustomerDetailPage() {
         }
         main={
           <>
+            {!isCustomer && <SetupStrip customerId={id} state={setup} canManage={canManage} />}
             {!isCustomer && <RecordAttention items={attention} />}
             <RecordForm sections={sections} />
             <RelatedTabs tabs={tabs} />
@@ -264,7 +275,14 @@ function SummaryTab({ id }: { id: string }) {
   return <OverviewPanel overview={q.data} customerId={id} />;
 }
 
-function SitesTab({ id, canManage }: { id: string; canManage: boolean }) {
+/** The empty state's door into the guided setup while the customer is still being set up. */
+function SetupLink({ to, label = 'Continue setup' }: { to: string | undefined; label?: string }) {
+  const navigate = useNavigate();
+  if (!to) return null;
+  return <Button size="sm" variant="outline" onClick={() => navigate(to)} data-testid="empty-setup">{label}</Button>;
+}
+
+function SitesTab({ id, canManage, setupTo }: { id: string; canManage: boolean; setupTo?: string }) {
   const qc = useQueryClient();
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<Site | 'new' | null>(null);
@@ -297,7 +315,7 @@ function SitesTab({ id, canManage }: { id: string; canManage: boolean }) {
   ];
   return (
     <Card padded={false} actions={<><Checkbox label="Show inactive" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />{canManage && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setEditing('new')}>Add site</Button>}</>}>
-      <DataTable columns={columns} rows={q.data ?? []} loading={q.isLoading} dense empty={<EmptyState title="No sites" />} />
+      <DataTable columns={columns} rows={q.data ?? []} loading={q.isLoading} dense empty={<EmptyState title="No sites" description={setupTo ? 'Where the customer is: step 2 of the guided setup adds the first site.' : undefined} action={<SetupLink to={setupTo} />} />} />
       <Dialog open={editing !== null} onClose={() => setEditing(null)} title={editing === 'new' ? 'Add site' : 'Edit site'} width="max-w-2xl">
         {editing && <SiteForm initial={editing === 'new' ? undefined : editing} onSubmit={(b) => save.mutate(b)} onCancel={() => setEditing(null)} submitting={save.isPending} />}
       </Dialog>
@@ -306,7 +324,7 @@ function SitesTab({ id, canManage }: { id: string; canManage: boolean }) {
   );
 }
 
-function ContactsTab({ id, canManage }: { id: string; canManage: boolean }) {
+function ContactsTab({ id, canManage, setupTo }: { id: string; canManage: boolean; setupTo?: string }) {
   const qc = useQueryClient();
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<Contact | 'new' | null>(null);
@@ -344,7 +362,7 @@ function ContactsTab({ id, canManage }: { id: string; canManage: boolean }) {
   ];
   return (
     <Card padded={false} actions={<><Checkbox label="Show inactive" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />{canManage && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setEditing('new')}>Add contact</Button>}</>}>
-      <DataTable columns={columns} rows={q.data ?? []} loading={q.isLoading} dense empty={<EmptyState title="No contacts" />} />
+      <DataTable columns={columns} rows={q.data ?? []} loading={q.isLoading} dense empty={<EmptyState title="No contacts" description={setupTo ? 'Who to call: step 2 of the guided setup adds the primary contact.' : undefined} action={<SetupLink to={setupTo} />} />} />
       <Dialog open={editing !== null} onClose={() => setEditing(null)} title={editing === 'new' ? 'Add contact' : 'Edit contact'} width="max-w-2xl">
         {editing && <ContactForm initial={editing === 'new' ? undefined : editing} sites={sites.data ?? []} onSubmit={(b) => save.mutate(b)} onCancel={() => setEditing(null)} submitting={save.isPending} />}
       </Dialog>
@@ -353,7 +371,7 @@ function ContactsTab({ id, canManage }: { id: string; canManage: boolean }) {
   );
 }
 
-function ContractsTab({ id }: { id: string }) {
+function ContractsTab({ id, setupTo }: { id: string; setupTo?: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
@@ -375,7 +393,7 @@ function ContractsTab({ id }: { id: string }) {
   ];
   return (
     <Card padded={false} actions={can('contracts:manage') && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>New contract</Button>}>
-      <DataTable columns={columns} rows={q.data?.items ?? []} loading={q.isLoading} dense onRowClick={(r) => navigate(`/contracts/${r.id}`)} empty={<EmptyState title="No contracts" description="Coverage, SLA, entitlements and scope start with a contract." />} />
+      <DataTable columns={columns} rows={q.data?.items ?? []} loading={q.isLoading} dense onRowClick={(r) => navigate(`/contracts/${r.id}`)} empty={<EmptyState title="No contracts" description="Coverage, SLA, entitlements and scope start with a contract." action={<SetupLink to={setupTo} />} />} />
       <Drawer open={creating} onClose={() => setCreating(false)} title="New contract" width="max-w-3xl">
         {creating && <ContractForm mode="create" customerId={id} onSubmit={(b) => create.mutate(b)} onCancel={() => setCreating(false)} submitting={create.isPending} />}
       </Drawer>
@@ -390,11 +408,11 @@ interface CustomerScopeEntry {
   groups: ScopeGroup[];
 }
 
-function ScopeTab({ id }: { id: string }) {
+function ScopeTab({ id, setupTo }: { id: string; setupTo?: string }) {
   const q = useQuery({ queryKey: ['customers', id, 'scope'], queryFn: () => get<CustomerScopeEntry[]>(`/customers/${id}/scope`) });
   if (q.isLoading) return <LoadingBlock />;
   if (q.isError) return <ErrorBlock error={q.error} retry={() => q.refetch()} />;
-  if (!q.data?.length) return <Card><EmptyState title="No active contract" description="Covered services and scope appear once a contract is active." /></Card>;
+  if (!q.data?.length) return <Card><EmptyState title="No active contract" description="Covered services and scope appear once a contract is active." action={<SetupLink to={setupTo} />} /></Card>;
   return (
     <div className="flex flex-col gap-3">
       {q.data.map(({ contract, services, sites, groups }) => (
@@ -444,8 +462,14 @@ interface TicketRow {
   lastActivityAt?: string | null;
 }
 
-function TicketsTab({ id }: { id: string }) {
+function TicketsTab({ customer, live, setupTo }: { customer: CustomerDetail; live: boolean; setupTo?: string }) {
+  const id = customer.id;
   const navigate = useNavigate();
+  const can = useAuthStore((s) => s.can);
+  const enforcement = useEnforcement();
+  // Under `customer_live_before_tickets = all` the API refuses a ticket for a customer not yet live, so the button goes; under `portal` staff may still raise one and the line says what state the customer is in.
+  const stateWords = live ? null : customerStateWords({ live, statusKey: customer.statusKey, onboardingCompletedAt: customer.onboardingCompletedAt });
+  const newTicketHidden = !live && enforcement['enforcement.customer_live_before_tickets'] === 'all';
   const q = useQuery({
     queryKey: ['customers', id, 'tickets'],
     queryFn: async () => {
@@ -467,7 +491,22 @@ function TicketsTab({ id }: { id: string }) {
     { key: 'createdAt', header: 'Created', render: (t) => <span className="text-muted" title={fmtDateTime(t.createdAt)}>{relativeTime(t.createdAt)}</span> },
   ];
   return (
-    <Card padded={false} title="Latest tickets" actions={<Button size="sm" variant="outline" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => navigate(`/tickets?customerId=${id}`)}>All tickets</Button>}>
+    <Card
+      padded={false}
+      title="Latest tickets"
+      actions={
+        <div className="flex flex-wrap items-center gap-2 justify-end">
+          {stateWords && (
+            <span className="text-[12.5px] text-amber-700" data-testid="tickets-state-line">
+              {customer.name} {stateWords}{newTicketHidden ? '; tickets open at go-live' : ''}.{' '}
+              {setupTo && <Link to={setupTo} className="font-medium text-brand-700 hover:underline">Continue setup</Link>}
+            </span>
+          )}
+          {can('tickets:create') && !newTicketHidden && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => navigate(`/tickets/new?customerId=${id}`)} data-testid="customer-new-ticket">New ticket</Button>}
+          <Button size="sm" variant="outline" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => navigate(`/tickets?customerId=${id}`)}>All tickets</Button>
+        </div>
+      }
+    >
       {q.isError ? <ErrorBlock error={q.error} retry={() => q.refetch()} /> : <DataTable columns={columns} rows={q.data?.items ?? []} loading={q.isLoading} dense onRowClick={(t) => navigate(`/tickets/${t.id}`)} empty={<EmptyState icon={<Ticket className="h-5 w-5" />} title="No tickets" />} />}
     </Card>
   );
@@ -534,10 +573,26 @@ function TeamsTab({ customer, canManage }: { customer: CustomerDetail; canManage
   );
 }
 
-function UsersTab({ id }: { id: string }) {
+function UsersTab({ id, canManage, live, setupTo }: { id: string; canManage: boolean; live: boolean; setupTo?: string }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const can = useAuthStore((s) => s.can);
+  const enforcement = useEnforcement();
+  const [adding, setAdding] = useState(false);
+  const [temp, setTemp] = useState<{ email: string; password: string } | null>(null);
   const q = useQuery({ queryKey: ['customers', id, 'users'], queryFn: () => get<PortalUser[]>(`/customers/${id}/users`) });
+  const contacts = useQuery({ queryKey: ['customers', id, 'contacts', false], queryFn: () => get<Contact[]>(`/customers/${id}/contacts`), enabled: adding });
+  // The account manager's door (`POST /customers/:id/users`): the welcome goes out at once for a live customer, at go-live otherwise.
+  const add = useMutation({
+    mutationFn: (b: PortalUserPayload) => post<CreatedPortalUser>(`/customers/${id}/users`, b),
+    onSuccess: (u) => {
+      qc.invalidateQueries({ queryKey: ['customers'] });
+      setAdding(false);
+      if (u.temporaryPassword) setTemp({ email: u.email, password: u.temporaryPassword });
+      toast.success(u.welcomeDeferred ? `${u.name} added; the welcome goes out at go-live` : `${u.name} added and welcomed`);
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
   const columns: Column<PortalUser>[] = [
     { key: 'name', header: 'Name', render: (u) => <div><div className="font-medium">{u.name}</div>{u.title && <div className="text-xs text-muted">{u.title}</div>}</div> },
     { key: 'email', header: 'Email' },
@@ -547,9 +602,26 @@ function UsersTab({ id }: { id: string }) {
   ];
   const users = q.data ?? [];
   const summary = users.length > 0 ? `${users.length} users · ${users.filter((u) => u.status === 'active').length} active · ${users.filter((u) => u.roles.some((r) => r.key === 'customer_admin')).length} admins` : null;
+  const approverRequired = enforcement['enforcement.customer_approver_required'] === true && !users.some((u) => u.canApprove || u.roles.some((r) => r.key === 'customer_admin'));
   return (
-    <Card padded={false} title={summary} actions={can('admin:users') && <Button size="sm" variant="outline" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => navigate(`/admin/users?customerId=${id}`)}>Manage in administration</Button>}>
-      <DataTable columns={columns} rows={users} loading={q.isLoading} dense onRowClick={can('admin:users') ? (u) => navigate(`/admin/users/${u.id}`) : undefined} empty={<EmptyState title="No portal users" description="Created in Administration → Users with the customer user type." />} />
+    <Card
+      padded={false}
+      title={summary}
+      actions={
+        <div className="flex flex-wrap items-center gap-2 justify-end">
+          {canManage && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setAdding(true)} data-testid="add-portal-user">Add portal user</Button>}
+          {can('admin:users') && <Button size="sm" variant="outline" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => navigate(`/admin/users?customerId=${id}`)}>Manage in administration</Button>}
+        </div>
+      }
+    >
+      <DataTable columns={columns} rows={users} loading={q.isLoading} dense onRowClick={can('admin:users') ? (u) => navigate(`/admin/users/${u.id}`) : undefined} empty={<EmptyState title="No portal users" description={canManage ? 'Who signs in to the portal and who may approve; add one here or in step 3 of the guided setup.' : 'Created in Administration → Users with the customer user type.'} action={<SetupLink to={setupTo} />} />} />
+      <Dialog open={adding} onClose={() => setAdding(false)} title="Add portal user" width="max-w-2xl">
+        {adding && <PortalUserForm contacts={contacts.data ?? []} approverRequired={approverRequired} customerLive={live} onSubmit={(b) => add.mutate(b)} onCancel={() => setAdding(false)} submitting={add.isPending} />}
+      </Dialog>
+      <Dialog open={!!temp} onClose={() => setTemp(null)} title="Temporary password" footer={<Button onClick={() => setTemp(null)}>Done</Button>}>
+        <p className="text-[13px] text-muted mb-3">The welcome e-mail went to {temp?.email}. The password is shown once; share it only if the e-mail does not arrive.</p>
+        <code className="block font-mono text-[15px] tracking-wide px-3 py-2 rounded-lg bg-surface-2 border border-default select-all" data-testid="temp-password">{temp?.password}</code>
+      </Dialog>
     </Card>
   );
 }

@@ -127,6 +127,9 @@ export function ticketAttention(t: TicketDetail, now: Clock, act: TicketAttentio
   }
 
   if (t.approvalStatus === 'pending' && !opts.inBanner) items.push({ key: 'approval', tone: 'info', text: 'Approval pending', action: { label: 'Approvals', to: '?tab=approvals' } });
+  // The onboarding guards' flags (commit 7): raised while the customer was still being set up, or with no covering contract; both stay with the ticket.
+  if (t.customFields?.onboarding === true) items.push({ key: 'onboarding', tone: 'info', text: 'Raised while the customer was still being set up', action: { label: 'Customer', to: `/customers/${t.customerId}` } });
+  if (t.customFields?.noCoveringContract === true) items.push({ key: 'no-covering-contract', tone: 'warn', text: 'No covering contract when raised', action: { label: 'Contracts', to: `/customers/${t.customerId}?tab=contracts` } });
   // A change the questionnaire rates high that nobody has approved yet.
   if (t.type === 'change' && t.change?.riskLevel === 'high' && t.approvalStatus !== 'approved' && t.approvalStatus !== 'not_required') items.push({ key: 'change-risk', tone: 'warn', text: `High-risk change${t.change.riskScore != null ? ` (${t.change.riskScore}/100)` : ''} not yet approved`, action: { label: 'Plan', to: '?tab=plan' } });
   // Scheduling: the live clashes of the window (a blackout is the louder one), an unscored window, and the CAB slot.
@@ -268,7 +271,7 @@ export function assetAttention(a: AssetAttentionInput, act: { onLinkCi?: () => v
  * Flags for an account. `overview`, `sites` and `contacts` are the page's separate queries;
  * pass `undefined` while they load and the rules that need them stay silent.
  */
-export function customerAttention(c: CustomerDetail, overview: CustomerOverview | undefined, sites: Site[] | undefined, contacts: Contact[] | undefined): AttentionItem[] {
+export function customerAttention(c: CustomerDetail, overview: CustomerOverview | undefined, sites: Site[] | undefined, contacts: Contact[] | undefined, opts: { live?: boolean } = {}): AttentionItem[] {
   const items: AttentionItem[] = [];
 
   if (overview) {
@@ -295,8 +298,11 @@ export function customerAttention(c: CustomerDetail, overview: CustomerOverview 
     if (overview.sla30d.breached > 0) items.push({ key: 'sla-30d', tone: 'warn', text: `${plural(overview.sla30d.breached, 'SLA breach', 'SLA breaches')} in the last 30 days`, action: { label: 'Tickets', to: ticketListPath({ customerId: c.id, status: 'any', slaOutcome: 'breached', slaEndedFrom: overview.sla30d.period.from, slaEndedTo: overview.sla30d.period.to }) } });
   }
 
-  if (sites && !sites.some((s) => s.isPrimary && s.isActive)) items.push({ key: 'no-primary-site', tone: 'info', text: 'No primary site', action: { label: 'Sites', to: '?tab=sites' } });
-  if (contacts && !contacts.some((x) => x.isPrimary && x.isActive)) items.push({ key: 'no-primary-contact', tone: 'info', text: 'No primary contact', action: { label: 'Contacts', to: '?tab=contacts' } });
+  // While the customer is still being set up the Setup strip owns these gaps (commit 7); the chips return once it is live.
+  if (opts.live !== false) {
+    if (sites && !sites.some((s) => s.isPrimary && s.isActive)) items.push({ key: 'no-primary-site', tone: 'info', text: 'No primary site', action: { label: 'Sites', to: '?tab=sites' } });
+    if (contacts && !contacts.some((x) => x.isPrimary && x.isActive)) items.push({ key: 'no-primary-contact', tone: 'info', text: 'No primary contact', action: { label: 'Contacts', to: '?tab=contacts' } });
+  }
 
   return items;
 }

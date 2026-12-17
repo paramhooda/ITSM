@@ -25,6 +25,8 @@ export interface PortalMe {
     teams: { id: string; name: string; teamType: string }[];
   };
   permissions: string[];
+  /** The organisation's onboarding state: `live` false while it is being set up or parked as a prospect (the shell says "not live yet"); mutations are refused while `mutationsRefused`. Absent on a staff preview. */
+  onboarding?: { live: boolean; status: 'live' | 'onboarding' | 'prospect' | 'inactive'; mutationsRefused: boolean };
   /** The navigator badges: the same numbers as the ticket list's tiles and chips (`GET /portal/tickets/stats` over the whole organisation). */
   counts: { open: number; awaiting: number; resolved: number; closed: number; toRate: number; all: number; pendingApprovals: number; upcomingVisits: number };
   preview: boolean;

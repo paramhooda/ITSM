@@ -154,6 +154,9 @@ export function contractSeeds(now: Date): ContractSeed[] {
   const plusYears = (d: string, n: number) => shiftDate(addMonths(d, 12 * n), -1);
   const yearOf = (d: string) => Number(d.slice(0, 4));
   const jan1 = (y: number) => `${y}-01-01`;
+  // The onboarding customer's proposal starts three weeks out (never on the first of January: that date is the renewal proposal's, which the seed test pins).
+  let proposalStart = isoDate(addDays(now, 21));
+  if (proposalStart.endsWith('-01-01')) proposalStart = shiftDate(proposalStart, 1);
   const dec31 = (y: number) => `${y}-12-31`;
   const signed = (d: string, days: number) => shiftDate(d, -days);
   const term = (startDate: string, years = 1) => ({ startDate, endDate: plusYears(startDate, years) });
@@ -199,6 +202,8 @@ export function contractSeeds(now: Date): ContractSeed[] {
     // Riverside University
     { key: 'rvu_net', customerKey: 'riverside', name: 'Campus Network Support', typeKey: 'network_support', status: 'active', ...t3, noticePeriodDays: 60, policy: POLICY_BUSINESS, services: [{ key: 'network_management' }, { key: 'noc_monitoring' }], entitlements: [...STD_ENTS(100, 40), { typeKey: 'site_visits', name: 'Campus visits', quantity: 6, period: 'yearly', warn: 80 }], scope: NETWORK_SCOPE, signedAt: signed(t3.startDate, 13), ownerKey: 'lakshmi', description: 'Support for the campus core/distribution network and 120 access points on business hours.', exclusions: 'Student devices, ISP links, ERP application.' },
     { key: 'rvu_ms_next', customerKey: 'riverside', name: `Managed Services ${Y + 1} (proposal)`, typeKey: 'managed_services', status: 'draft', startDate: jan1(Y + 1), endDate: dec31(Y + 1), noticePeriodDays: 60, services: [{ key: 'noc_monitoring' }, { key: 'server_management' }, { key: 'backup_management' }, { key: 'end_user_support' }], entitlements: STD_ENTS(120, 60), scope: MANAGED_SCOPE, ownerKey: 'vikram', description: 'Proposed expansion to full managed services including end user support for faculty. Awaiting university purchase committee.' },
+    // Harbourview Logistics (being set up): the draft the stepper's step 4 leaves behind, under the 9x5 policy with its hours, covered services still to be named on step 5.
+    { key: 'hbv_ms', customerKey: 'harbourview', name: 'Managed Services (proposal)', typeKey: 'managed_services', status: 'draft', startDate: proposalStart, endDate: shiftDate(proposalStart, 364), noticePeriodDays: 60, policy: POLICY_STANDARD, services: [], entitlements: STD_ENTS(80, 40), scope: [], ownerKey: 'lakshmi', description: 'Managed services for the Kochi head office and the Vallarpadam warehouse on business hours; the covered services, the scope and the signed copy are still to come.' },
     // Crestline Hotels
     { key: 'crl_ms', customerKey: 'crestline', name: 'Managed IT Services (UK)', typeKey: 'managed_services', status: 'active', ...t6, noticePeriodDays: 90, policy: POLICY_BUSINESS, calendar: CAL_UK, services: [{ key: 'noc_monitoring', calendar: CAL_UK }, { key: 'network_management', calendar: CAL_UK }, { key: 'server_management', calendar: CAL_UK }, { key: 'backup_management', calendar: CAL_UK }], entitlements: STD_ENTS(120, 50), scope: MANAGED_SCOPE, signedAt: signed(t6.startDate, 31), ownerKey: 'lakshmi', description: 'Managed services for London head office and two hotels on UK business hours, delivered remotely.', exclusions: 'Property management system (Opera) vendor support, guest Wi-Fi provider.' },
   ];

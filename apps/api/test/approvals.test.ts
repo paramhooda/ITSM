@@ -1025,9 +1025,9 @@ describe('the approval rules (Administration → Settings → Enforcement, commi
       // The remedy the message names: a role instead.
       const started = await asAdmin((ctx) => approvals.requestApproval(ctx, t.id, { approver: { kind: 'role', ref: 'service_manager' }, purpose: 'Approve the licence' }));
       expect(firstStep(started.items)).toBeDefined();
-      // The door: the attention count and the list filter name the same organisations.
+      // The door: the attention count and the list filter name the same organisations (live ones: a customer still being set up shows its missing approver on its Setup strip, not here).
       const count = await withSystem((tx) => customersWithoutApproverCount(tx));
-      const listed = await asAdmin((ctx) => listCustomers(ctx, customerListQuery.parse({ approver: 'none', pageSize: 200 })));
+      const listed = await asAdmin((ctx) => listCustomers(ctx, customerListQuery.parse({ approver: 'none', onboarding: 'complete', pageSize: 200 })));
       expect(listed.total).toBe(count);
       expect(listed.items.some((c) => c.id === noApprover.customer)).toBe(true);
       expect(listed.items.some((c) => c.id === ids.customer)).toBe(false);

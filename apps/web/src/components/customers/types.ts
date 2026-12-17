@@ -21,6 +21,14 @@ export interface CustomerListItem {
   timezone: string;
   tags: string[];
   isActive: boolean;
+  /** When the guided setup was completed (or skipped); null while the customer is still being set up. Grandfathered rows carry their creation time. */
+  onboardingCompletedAt: string | null;
+  /** The status option's key (`active`, `onboarding`, `prospect`, …), null when unset. */
+  statusKey: string | null;
+  /** Set up (or skipped) and not a prospect: the one predicate the ticket, portal and welcome guards read. */
+  live: boolean;
+  /** The list's Setup column: required items done, 100 once live. */
+  setupPct: number;
   openTickets: number;
   activeContracts: number;
   sites: number;
@@ -39,7 +47,7 @@ export interface CustomerCounts {
   users: number;
 }
 
-export interface CustomerDetail extends Omit<CustomerListItem, 'openTickets' | 'activeContracts' | 'sites'> {
+export interface CustomerDetail extends Omit<CustomerListItem, 'openTickets' | 'activeContracts' | 'sites' | 'setupPct'> {
   notes: string | null;
   customFields: Record<string, unknown>;
   accountManagerEmail: string | null;
@@ -136,6 +144,17 @@ export interface PortalUser {
   lastLoginAt: string | null;
   createdAt: string;
   roles: { key: string; name: string }[];
+  /** Holds the approval right for the organisation (`canApproveFor`, the predicate the approvals planner and go-live share). */
+  canApprove?: boolean;
+}
+
+/** `POST /customers/:id/users` (the account manager's door): the new row plus what happened to the welcome. */
+export interface CreatedPortalUser extends PortalUser {
+  contactId: string | null;
+  /** The welcome waits for go-live (the customer is not live yet): no password to hand over. */
+  welcomeDeferred: boolean;
+  /** Shown once when the welcome went out at once (a live customer). */
+  temporaryPassword?: string;
 }
 
 export const ADDRESS_FIELDS: { key: string; label: string; span?: 2 }[] = [

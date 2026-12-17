@@ -138,6 +138,7 @@ export const OPTION_SEEDS: Record<string, OptionSeed[]> = {
   customer_status: [
     { key: 'active', label: 'Active', color: 'green', isDefault: true },
     { key: 'onboarding', label: 'Onboarding', color: 'blue' },
+    { key: 'prospect', label: 'Prospect', color: 'gray' },
     { key: 'suspended', label: 'Suspended', color: 'amber' },
     { key: 'churned', label: 'Churned', color: 'gray' },
   ],

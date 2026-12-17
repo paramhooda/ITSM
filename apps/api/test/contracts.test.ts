@@ -18,11 +18,12 @@ import { evaluateScope, selectContractForTicket } from '@/modules/contracts/scop
 import { periodWindow } from '@/modules/contracts/entitlements';
 import { addDays, todayStr } from '@/modules/contracts/common';
 import { runContractsDaily } from '@/jobs/processors/contracts';
-import { relaxConfigRules } from './_settings';
+import { relaxConfigRules, withSetting } from './_settings';
+import { ValidationError } from '@/core/errors';
 
 const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`;
 let admin: Principal;
-const ids = { customer: '', customer2: '', site1: '', site2: '', serviceA: '', serviceB: '', contract: '', inScopeItem: '', outScopeItem: '', categoryX: '', quarterly: '', slaPolicy: '' };
+const ids = { customer: '', customer2: '', customer3: '', site1: '', site2: '', serviceA: '', serviceB: '', contract: '', inScopeItem: '', outScopeItem: '', categoryX: '', quarterly: '', slaPolicy: '' };
 const as = <T>(fn: Parameters<typeof runAs<T>>[2]) => runAs(admin, { requestId: 'test', source: 'api' }, fn);
 const today = todayStr();
 
@@ -42,14 +43,19 @@ describe('contracts, scope and entitlements', () => {
     const [category] = await withSystem((tx) => tx.select({ id: schema.configOptions.id }).from(schema.configOptions).where(and(eq(schema.configOptions.type, 'ticket_category'), eq(schema.configOptions.key, 'network__switch_incident'))).limit(1));
     expect(category, 'network__switch_incident must be seeded').toBeTruthy();
     ids.categoryX = category.id;
-    const [policy] = await withSystem((tx) => tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).limit(1));
-    ids.slaPolicy = policy?.id ?? '';
+    // A 24x7 policy: a contract under it needs no support hours (the business-hours case is tested in the lifecycle block).
+    const [policy] = await withSystem((tx) => tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.key, 'gold_24x7')).limit(1));
+    expect(policy, 'the gold_24x7 policy must be seeded').toBeTruthy();
+    ids.slaPolicy = policy.id;
 
     await as(async (ctx) => {
-      const customer = await customers.createCustomer(ctx, { name: `Test Co ${suffix}`, accountManagerId: admin.id });
+      // Live customers (this file tests contracts, not the onboarding flow): `onboarding: 'skip'` stamps them.
+      const customer = await customers.createCustomer(ctx, { name: `Test Co ${suffix}`, accountManagerId: admin.id, onboarding: 'skip' });
       ids.customer = customer.id;
-      const other = await customers.createCustomer(ctx, { name: `Other Co ${suffix}` });
+      const other = await customers.createCustomer(ctx, { name: `Other Co ${suffix}`, onboarding: 'skip' });
       ids.customer2 = other.id;
+      // The activation cases' own customer: its drafts never reach the summary case's counts.
+      ids.customer3 = (await customers.createCustomer(ctx, { name: `Activation Co ${suffix}`, onboarding: 'skip' })).id;
       ids.site1 = (await sites.createSite(ctx, customer.id, { name: 'Site One', code: 'S1' })).id;
       ids.site2 = (await sites.createSite(ctx, customer.id, { name: 'Site Two', code: 'S2' })).id;
       ids.serviceA = (await services.createService(ctx, { name: `Service A ${suffix}` })).id;
@@ -60,7 +66,7 @@ describe('contracts, scope and entitlements', () => {
         status: 'active',
         startDate: addDays(today, -30),
         endDate: addDays(today, 335),
-        slaPolicyId: ids.slaPolicy || undefined,
+        slaPolicyId: ids.slaPolicy,
         services: [{ serviceId: ids.serviceA }],
         siteIds: [ids.site1],
         scopeItems: [
@@ -78,7 +84,7 @@ describe('contracts, scope and entitlements', () => {
 
   afterAll(async () => {
     await withSystem(async (tx) => {
-      if (ids.customer || ids.customer2) await tx.delete(schema.customers).where(inArray(schema.customers.id, [ids.customer, ids.customer2].filter(Boolean)));
+      if (ids.customer || ids.customer2 || ids.customer3) await tx.delete(schema.customers).where(inArray(schema.customers.id, [ids.customer, ids.customer2, ids.customer3].filter(Boolean)));
       if (ids.serviceA || ids.serviceB) await tx.delete(schema.services).where(inArray(schema.services.id, [ids.serviceA, ids.serviceB].filter(Boolean)));
     });
     // The restore runs here, inside the describe that owns the pool: a top-level afterAll would run after this closeDb.
@@ -241,7 +247,7 @@ describe('contracts, scope and entitlements', () => {
 
   describe('daily job', () => {
     it('flags contracts inside the notice window as expiring and notifies once', async () => {
-      const soon = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer, name: 'Expiring soon', status: 'active', startDate: addDays(today, -300), endDate: addDays(today, 5) }));
+      const soon = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer, name: 'Expiring soon', status: 'active', startDate: addDays(today, -300), endDate: addDays(today, 5), slaPolicyId: ids.slaPolicy, services: [{ serviceId: ids.serviceA }] }));
       const stats = await runContractsDaily();
       expect(stats.expiring).toBeGreaterThanOrEqual(1);
       const [row] = await withSystem((tx) => tx.select().from(schema.contracts).where(eq(schema.contracts.id, soon.id)));
@@ -255,7 +261,7 @@ describe('contracts, scope and entitlements', () => {
     });
 
     it('expires contracts past their end date', async () => {
-      const past = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer, name: 'Past', status: 'active', startDate: addDays(today, -400), endDate: addDays(today, -1) }));
+      const past = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer, name: 'Past', status: 'active', startDate: addDays(today, -400), endDate: addDays(today, -1), slaPolicyId: ids.slaPolicy, services: [{ serviceId: ids.serviceA }] }));
       await runContractsDaily();
       const [row] = await withSystem((tx) => tx.select().from(schema.contracts).where(eq(schema.contracts.id, past.id)));
       expect(row.status).toBe('expired');
@@ -265,6 +271,64 @@ describe('contracts, scope and entitlements', () => {
   });
 
   describe('lifecycle', () => {
+    const refusal = async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (e) {
+        return e as ValidationError;
+      }
+      throw new Error('expected a refusal');
+    };
+    const draft = (name: string, extra: Partial<Parameters<typeof contracts.createContract>[1]> = {}) =>
+      as((ctx) => contracts.createContract(ctx, { customerId: ids.customer3, name, status: 'draft', startDate: addDays(today, -1), endDate: addDays(today, 364), ...extra }));
+
+    it('activation needs the covered services, an SLA policy and, under a business-hours policy, the support hours; each rule is relaxable and the fields complete it', async () => {
+      const [nineToFive] = await withSystem((tx) => tx.select({ id: schema.slaPolicies.id }).from(schema.slaPolicies).where(eq(schema.slaPolicies.key, 'standard_9x5')).limit(1));
+      const [business] = await withSystem((tx) => tx.select({ id: schema.businessCalendars.id }).from(schema.businessCalendars).where(eq(schema.businessCalendars.is24x7, false)).limit(1));
+      expect(nineToFive && business, 'the 9x5 policy and a business calendar must be seeded').toBeTruthy();
+      // 47: no services.
+      const bare = await draft('Bare draft', { slaPolicyId: ids.slaPolicy });
+      let r = await refusal(as((ctx) => contracts.activateContract(ctx, bare.id)));
+      expect(r).toBeInstanceOf(ValidationError);
+      expect(r.details).toMatchObject({ rule: 'enforcement.contract_services_required', missing: ['covered services'], fields: ['services'] });
+      expect(r.message).toBe('Add the services the contract covers before activating it');
+      await withSetting('enforcement.contract_services_required', false, async () => {
+        // Relaxed, the policy on the contract satisfies the SLA rule and the 24x7 policy needs no hours.
+        expect((await as((ctx) => contracts.activateContract(ctx, bare.id))).status).toBe('active');
+      });
+      // 48: services but no policy anywhere.
+      const noPolicy = await draft('No policy', { services: [{ serviceId: ids.serviceA }] });
+      r = await refusal(as((ctx) => contracts.activateContract(ctx, noPolicy.id)));
+      expect(r.details).toMatchObject({ rule: 'enforcement.contract_sla_required', missing: ['an SLA policy'] });
+      // A policy on every covered service satisfies it.
+      await as((ctx) => contracts.setContractServices(ctx, noPolicy.id, [{ serviceId: ids.serviceA, slaPolicyId: ids.slaPolicy }]));
+      expect((await as((ctx) => contracts.activateContract(ctx, noPolicy.id))).status).toBe('active');
+      // 60: a 9x5 policy with no support hours on the contract or the service.
+      const nineFive = await draft('Nine to five', { slaPolicyId: nineToFive.id, services: [{ serviceId: ids.serviceA }] });
+      r = await refusal(as((ctx) => contracts.activateContract(ctx, nineFive.id)));
+      expect(r.details).toMatchObject({ rule: 'enforcement.contract_support_hours_required', missing: ['support hours'], fields: ['supportHoursCalendarId'] });
+      await withSetting('enforcement.contract_support_hours_required', false, async () => {
+        const again = await refusal(as((ctx) => contracts.activateContract(ctx, nineFive.id)).then(() => Promise.reject(new Error('activated'))));
+        expect(again.message).toBe('activated');
+      });
+      const [row] = await withSystem((tx) => tx.select({ status: schema.contracts.status }).from(schema.contracts).where(eq(schema.contracts.id, nineFive.id)));
+      expect(row.status).toBe('active');
+      // The hours named on the contract satisfy it (the 9x5 case the stepper prefills from the policy's calendar).
+      const withHours = await draft('Nine to five with hours', { slaPolicyId: nineToFive.id, supportHoursCalendarId: business.id, services: [{ serviceId: ids.serviceA }] });
+      expect((await as((ctx) => contracts.activateContract(ctx, withHours.id))).status).toBe('active');
+    });
+
+    it('a contract created in a covering status meets the same rule as Activate, so the API bypass is closed without narrowing the schema', async () => {
+      const r = await refusal(as((ctx) => contracts.createContract(ctx, { customerId: ids.customer3, name: 'Created active, empty', status: 'active', startDate: addDays(today, -1), endDate: addDays(today, 364) })));
+      expect(r).toBeInstanceOf(ValidationError);
+      expect(r.details).toMatchObject({ rule: 'enforcement.contract_services_required' });
+      const complete = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer3, name: 'Created active, complete', status: 'active', startDate: addDays(today, -1), endDate: addDays(today, 364), slaPolicyId: ids.slaPolicy, services: [{ serviceId: ids.serviceA }] }));
+      expect(complete.status).toBe('active');
+      // A draft is never checked: it covers nothing yet.
+      const d = await as((ctx) => contracts.createContract(ctx, { customerId: ids.customer3, name: 'Created draft, empty', status: 'draft', startDate: addDays(today, -1), endDate: addDays(today, 364) }));
+      expect(d.status).toBe('draft');
+    });
+
     it('renews into a draft successor carrying coverage, scope and entitlements', async () => {
       const renewed = await as((ctx) => contracts.renewContract(ctx, ids.contract, { startDate: addDays(today, 336), endDate: addDays(today, 700), carryEntitlements: true }));
       expect(renewed.status).toBe('draft');
